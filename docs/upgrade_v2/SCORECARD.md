@@ -1,11 +1,11 @@
 # LIFE OS — EVIDENCE-BASED SCORECARD (Rubric E4)
 
-- **Generated:** 2026-11-27T22:41:03+07:00
-- **HEAD:** `agy/v3.27.4-security-stabilization` @ `804d60d6c8920a41b0edb90279fef76facc50a39`
+- **Generated:** 2026-11-28T00:24:03+07:00
+- **HEAD:** `agy/v3.27.4-security-stabilization` @ `d96f4b3f0b321febf964142d4b652b8b590fe1e2`
 - **Release Decision:** **`BETA_ONLY / HOLD_PRODUCTION_RELEASE`**
-- **Scored Subset Average (E4 Weighted):** `7.95/10`
-- **Verified Coverage:** `89.54%` (`548/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
-- **Open P0:** `4` | **Blocked P0:** `4`
+- **Scored Subset Average (E4 Weighted):** `7.99/10`
+- **Verified Coverage:** `93.79%` (`574/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
+- **Open P0:** `0` | **Blocked P0:** `4`
 
 ## Wave Progress (W0–W7)
 
@@ -18,7 +18,7 @@
 | **W4** | 77 / 79 | 0 | 2 |
 | **W5** | 17 / 19 | 0 | 2 |
 | **W6** | 14 / 17 | 0 | 3 |
-| **W7** | 0 / 11 | 6 | 5 |
+| **W7** | 6 / 11 | 0 | 5 |
 
 ## Module & Cross-Cutting Group Scores
 
@@ -38,7 +38,7 @@
 | **M12** | 7 / 7 | 0 | 0 | 100.0% | 8.18 |
 | **M13** | 5 / 5 | 0 | 0 | 100.0% | 8.53 |
 | **M14** | 7 / 7 | 0 | 0 | 100.0% | 8.2 |
-| **M15** | 0 / 5 | 3 | 1 | 0.0% | UNKNOWN |
+| **M15** | 4 / 5 | 0 | 1 | 78.3% | 9.0 |
 | **M16** | 7 / 7 | 0 | 0 | 100.0% | 8.47 |
 | **M17** | 6 / 8 | 0 | 2 | 75.0% | 8.33 |
 | **M18** | 5 / 5 | 0 | 0 | 100.0% | 7.89 |
@@ -53,7 +53,7 @@
 | **X09** | 7 / 7 | 0 | 1 | 100.0% | 7.67 |
 | **X10** | 5 / 5 | 0 | 1 | 100.0% | 5.23 |
 | **X11** | 4 / 5 | 0 | 1 | 85.7% | 7.28 |
-| **X12** | 3 / 5 | 0 | 1 | 57.9% | 8.0 |
+| **X12** | 4 / 5 | 0 | 1 | 73.7% | 8.0 |
 | **X13** | 2 / 4 | 0 | 2 | 55.6% | 9.0 |
-| **X14** | 2 / 5 | 1 | 2 | 31.6% | 9.0 |
+| **X14** | 3 / 5 | 0 | 2 | 57.9% | 9.0 |
 | **X15** | 5 / 5 | 0 | 0 | 100.0% | 8.23 |

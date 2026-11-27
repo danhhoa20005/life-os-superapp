@@ -1,13 +1,14 @@
 {
   "schema_version": "1.0",
-  "active_wave": "W0",
+  "active_wave": "W7_COMPLETE_HOLD_FOR_OWNER_GATES",
   "active_batch_id": "",
-  "last_verified_sha": "804d60d6c8920a41b0edb90279fef76facc50a39",
-  "last_gate_run_id": "GATE-20261127-223641-FLUTTER",
+  "last_verified_sha": "d96f4b3",
+  "last_gate_run_id": "GATE-20261128-001730-FLUTTER",
   "flutter_tests_floor": 487,
   "emulator_tests_floor": 61,
   "max_retries_per_task": 3,
   "completed_waves": [],
   "session_handoff_notes": "Initialized Master Spec v2 (186 tasks, 42 E2Es, 15 Gates) on v3.27.4 verified baseline.",
-  "updated_at": "2026-11-27T22:40:11+07:00"
+  "updated_at": "2026-11-27T17:24:03.180011+00:00",
+  "notes": "All locally actionable waves W0-W7 complete (174/186 VERIFIED_AUTOMATED, 0 OPEN, 12 BLOCKED external owner/device gates). Release decision remains BETA_ONLY / HOLD_PRODUCTION_RELEASE until owner unlocks external gates."
 }

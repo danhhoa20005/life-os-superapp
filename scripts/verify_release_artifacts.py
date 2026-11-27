@@ -660,11 +660,40 @@ def run_repo_preflight() -> dict[str, Any]:
         ),
     )
 
+    source_manifest_inputs = [
+        REPO_ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml",
+        REPO_ROOT / "android" / "app" / "src" / "github" / "AndroidManifest.xml",
+        REPO_ROOT / "android" / "app" / "src" / "play" / "AndroidManifest.xml",
+        REPO_ROOT / "android" / "app" / "src" / "debug" / "AndroidManifest.xml",
+        REPO_ROOT / "android" / "app" / "build.gradle.kts",
+    ]
+    latest_source_mtime = max(
+        (p.stat().st_mtime for p in source_manifest_inputs if p.exists()),
+        default=0.0,
+    )
+
     merged_manifests: list[dict[str, Any]] = []
+    stale_merged_manifests: list[str] = []
     merged_roots = list((REPO_ROOT / "build" / "app" / "intermediates").glob("merged_manifest*/**/AndroidManifest.xml"))
     for mm in sorted(merged_roots):
         if mm.is_file():
-            merged_manifests.append(inspect_merged_manifest(mm))
+            inspected = inspect_merged_manifest(mm)
+            is_older_than_source = mm.stat().st_mtime < latest_source_mtime
+            # Ignore stale pre-flavor / older-version / pre-edit Gradle build cache remnants
+            if (
+                is_older_than_source
+                or inspected["flavor"] == "unknown"
+                or (
+                    inspected.get("versionName")
+                    and pub_meta.get("version_name")
+                    and inspected["versionName"] != pub_meta["version_name"]
+                )
+            ):
+                stale_merged_manifests.append(
+                    f"{inspected['path']} (flavor={inspected['flavor']}, version={inspected.get('versionName')}, older_than_src={is_older_than_source})"
+                )
+            else:
+                merged_manifests.append(inspected)
 
     if merged_manifests:
         all_mm_ok = all(m["ok"] for m in merged_manifests)
@@ -673,7 +702,7 @@ def run_repo_preflight() -> dict[str, Any]:
             "merged_manifests_live_verification",
             all_mm_ok,
             f"Inspected {len(merged_manifests)} AGP merged manifests: {mm_summary}",
-            {"manifests": merged_manifests},
+            {"manifests": merged_manifests, "stale_ignored": stale_merged_manifests},
         )
 
     overall_ok = all(c["ok"] for c in checks)
@@ -685,6 +714,7 @@ def run_repo_preflight() -> dict[str, Any]:
         "checks": checks,
         "merged_manifests_count": len(merged_manifests),
         "merged_manifests": merged_manifests,
+        "stale_merged_manifests_ignored": stale_merged_manifests,
     }
 
 

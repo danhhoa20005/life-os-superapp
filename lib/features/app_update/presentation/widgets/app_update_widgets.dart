@@ -189,7 +189,7 @@ class AppUpdateBanner extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Kênh: GitHub Releases · Gói: ${manifest.expectedPackageName}',
+                        'Kênh tải trực tiếp chính thức · Gói: ${manifest.expectedPackageName}',
                         softWrap: true,
                         style: TextStyle(
                           color: Colors.white.withValues(alpha: 0.88),
@@ -469,8 +469,8 @@ class AppUpdateSettingsCard extends StatelessWidget {
                   children: [
                     Text(
                       isPlayManaged
-                          ? 'Kênh phân phối: Google Play (ENABLE_GITHUB_OTA=false)'
-                          : 'Kênh phân phối: GitHub Releases (xác minh SHA-256 + signing lineage)',
+                          ? 'Kênh phân phối: Google Play (quản lý qua cửa hàng)'
+                          : 'Kênh phân phối: Bản tải trực tiếp chính thức (xác minh SHA-256 & chữ ký số)',
                       softWrap: true,
                       style: TextStyle(fontSize: 12, color: c.textSecondary),
                     ),

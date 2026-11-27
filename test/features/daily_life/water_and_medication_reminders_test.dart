@@ -137,8 +137,11 @@ void main() {
           completedStatus,
           now: noonRef,
         );
+        final expectedTomorrow = noonRef.add(const Duration(days: 1));
         expect(nextDayOnly.length, 1);
-        expect(nextDayOnly.first.triggerAt.day, noonRef.day + 1);
+        expect(nextDayOnly.first.triggerAt.year, expectedTomorrow.year);
+        expect(nextDayOnly.first.triggerAt.month, expectedTomorrow.month);
+        expect(nextDayOnly.first.triggerAt.day, expectedTomorrow.day);
         expect(nextDayOnly.first.triggerAt.hour, 6);
         expect(nextDayOnly.first.triggerAt.minute, 30);
       },

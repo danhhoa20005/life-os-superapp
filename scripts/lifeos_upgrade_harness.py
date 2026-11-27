@@ -64,8 +64,8 @@ VALID_STATUSES = {
 SEVERITY_WEIGHTS = {"P0": 5, "P1": 3, "P2": 1, "P3": 1}
 WAVE_ORDER = ["W0", "W1", "W2", "W3", "W4", "W5", "W6", "W7"]
 
-# Baseline test floors (anti-regression & anti-silent-skip guard — ratcheted at W6 Complete)
-MIN_FLUTTER_TESTS_FLOOR = 668
+# Baseline test floors (anti-regression & anti-silent-skip guard — ratcheted at W7 Complete)
+MIN_FLUTTER_TESTS_FLOOR = 692
 MIN_EMULATOR_TESTS_FLOOR = 73
 MAX_CONSECUTIVE_RETRIES = 3
 

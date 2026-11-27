@@ -1,11 +1,11 @@
 # LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)
 
 **Baseline:** `v3.27.3+48` / `41ed426f8a4a02ed80fb1350ac7692098beb06dc`
-**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `804d60d6c8920a41b0edb90279fef76facc50a39`
-**Cập nhật:** 2026-11-27T22:41:03+07:00
+**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `d96f4b3f0b321febf964142d4b652b8b590fe1e2`
+**Cập nhật:** 2026-11-28T00:24:03+07:00
 **Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`
 
-Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (scored subset): **7.95/10** (Coverage: `89.54%`).
+Tổng: **186 task**; BLOCKED=12, VERIFIED_AUTOMATED=174. Rubric E4 (scored subset): **7.99/10** (Coverage: `93.79%`).
 
 **Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.
 
@@ -36,9 +36,9 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 - [ ] **M10.04** — Restore state machine | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M10.05** — Ledger và verified transaction | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M13.02** — Execution authorization | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:9/10
-- [ ] **M15.02** — OTA trust chain (GitHub flavor) | Status: `OPEN` | Evidence: —
-- [ ] **M15.03** — Play flavor policy | Status: `OPEN` | Evidence: —
-- [ ] **M15.04** — Upgrade & rollback compatibility | Status: `OPEN` | Evidence: —
+- [ ] **M15.02** — OTA trust chain (GitHub flavor) | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:9/10
+- [ ] **M15.03** — Play flavor policy | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:9/10
+- [ ] **M15.04** — Upgrade & rollback compatibility | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:9/10
 - [ ] **M15.05** — Release governance | Status: `BLOCKED` | Evidence: Blocker:REL-01: Missing GitHub Actions release signing secrets & owner release authorization
 - [ ] **X02.01** — Data classification và trust boundary | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
 - [ ] **X02.02** — Rules deny-by-default | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
@@ -63,7 +63,7 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 - [ ] **X13.01** — Environment isolation | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:9/10
 - [ ] **X13.02** — Compatibility plan | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:9/10
 - [ ] **X13.03** — Staging execution | Status: `BLOCKED` | Evidence: Blocker:MIG-01: Requires owner-approved Firebase Staging project ID & deploy authorization
-- [ ] **X14.03** — Release artifact check | Status: `OPEN` | Evidence: —
+- [ ] **X14.03** — Release artifact check | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:9/10
 - [ ] **X14.05** — Release decision & rollout | Status: `BLOCKED` | Evidence: Blocker:REL-01 / PRIV-02: Production publish requires all G01..G15 PASS and explicit owner go-ahead
 
 ### P1 — 109 task
@@ -120,7 +120,7 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 - [ ] **M14.03** — Subscription/warranty | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M14.04** — Social gift/debt ledger | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M14.06** — Wealth tools/calculators | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
-- [ ] **M15.01** — Version & capability check | Status: `OPEN` | Evidence: —
+- [ ] **M15.01** — Version & capability check | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:9/10
 - [ ] **M16.01** — Model inventory và reproducibility | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-215937-FLUTTER | SHA:e44f520 | Score:9/10
 - [ ] **M16.02** — NLP pipeline tài chính | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-215937-FLUTTER | SHA:e44f520 | Score:9/10
 - [ ] **M16.03** — Category suggestion & personalization | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-215937-FLUTTER | SHA:e44f520 | Score:8/10
@@ -168,7 +168,7 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 - [ ] **X11.05** — Device testing & UAT | Status: `BLOCKED` | Evidence: Blocker:QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware
 - [ ] **X12.02** — Supply chain security | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:9/10
 - [ ] **X12.03** — APK static/dynamic scan | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:7/10
-- [ ] **X12.05** — CI evidence & regression prevention | Status: `OPEN` | Evidence: —
+- [ ] **X12.05** — CI evidence & regression prevention | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER | SHA:d96f4b3 | Score:8/10
 - [ ] **X13.04** — Production rollout (approval only) | Status: `BLOCKED` | Evidence: Blocker:MIG-01: Production Firebase deployment strictly requires explicit owner approval
 - [ ] **X14.01** — Policy review theo ngày | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:9/10
 - [ ] **X14.02** — Privacy docs & disclosures | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER | SHA:804d60d | Score:9/10
@@ -227,7 +227,7 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 | M12 | 7 | 7 | 0 | 0 | 100.0% | 8.18 |
 | M13 | 5 | 5 | 0 | 0 | 100.0% | 8.53 |
 | M14 | 7 | 7 | 0 | 0 | 100.0% | 8.2 |
-| M15 | 5 | 0 | 0 | 1 | 0.0% | UNKNOWN |
+| M15 | 5 | 4 | 0 | 1 | 78.3% | 9.0 |
 | M16 | 7 | 7 | 0 | 0 | 100.0% | 8.47 |
 | M17 | 8 | 6 | 0 | 2 | 75.0% | 8.33 |
 | M18 | 5 | 5 | 0 | 0 | 100.0% | 7.89 |
@@ -242,9 +242,9 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 | X09 | 7 | 6 | 0 | 1 | 100.0% | 7.67 |
 | X10 | 5 | 4 | 0 | 1 | 100.0% | 5.23 |
 | X11 | 5 | 4 | 0 | 1 | 85.7% | 7.28 |
-| X12 | 5 | 3 | 0 | 1 | 57.9% | 8.0 |
+| X12 | 5 | 4 | 0 | 1 | 73.7% | 8.0 |
 | X13 | 4 | 2 | 0 | 2 | 55.6% | 9.0 |
-| X14 | 5 | 2 | 0 | 2 | 31.6% | 9.0 |
+| X14 | 5 | 3 | 0 | 2 | 57.9% | 9.0 |
 | X15 | 5 | 5 | 0 | 0 | 100.0% | 8.23 |
 
 ## 3. E2E checklist (42 luồng)
@@ -294,18 +294,18 @@ Tổng: **186 task**; BLOCKED=12, OPEN=6, VERIFIED_AUTOMATED=168. Rubric E4 (sco
 
 ## 4. Release gates (G01–G15)
 
-- [x] **G01 Baseline/CI** — Status: `PASS` | Evidence: 487/487 Flutter, 61/61 Emulator, Gradle Play+GitHub BUILD SUCCESSFUL at v3.27.4
-- [x] **G02 Security/ledger** — Status: `PASS` | Evidence: SEC-05/06 & FIN-01 verified on 23/23 Rules Emulator + 10,000-op property test
-- [x] **G03 Data recovery** — Status: `PASS` | Evidence: DATA-05/06 & CRYPTO-01 verified (NIST AES-GCM, auto-rollback, 1,000-op outbox)
-- [x] **G04 Banking** — Status: `PASS` | Evidence: BANK-07/08/09 verified on Functions + Firestore Emulator (61/61 PASS); physical lockscreen pending
-- [x] **G05 Deletion** — Status: `PASS` | Evidence: DEL-05/06 verified on Auth+Firestore Emulator (8/8) + Flutter durable marker cleanup
-- [ ] **G06 Scans** — Status: `BLOCKED` | Evidence: 0 secrets, 16KB ELF PASS; 9 moderate npm advisories; gitleaks/osv-scanner/semgrep missing
-- [ ] **G07 E2E** — Status: `NOT_RUN` | Evidence: Live Flutter client -> Auth+Firestore+Functions Emulator E2E runner not yet executed
-- [ ] **G08 Device** — Status: `BLOCKED` | Evidence: Physical Android devices (16KB, OEM Doze, Keystore, mic) not attached
-- [x] **G09 AI** — Status: `PASS` | Evidence: Honest disable verified for 4x16KB placeholders; real offline ASR deferred to v3.28.x (AI-02)
-- [ ] **G10 UX/perf** — Status: `NOT_RUN` | Evidence: Full 18-module route screenshot review, TalkBack, and profile-mode SLO traces pending W4
-- [ ] **G11 Staging** — Status: `BLOCKED` | Evidence: Firebase Staging project deployment requires owner approval (MIG-01)
-- [ ] **G12 Privacy** — Status: `BLOCKED` | Evidence: App Check enforce, public HTTPS policy/deletion URLs, and support SLA pending (PRIV-02/SEC-07)
-- [ ] **G13 Release artifacts** — Status: `BLOCKED` | Evidence: CI signing secrets & Play App Signing verification pending (REL-01)
-- [ ] **G14 Play** — Status: `BLOCKED` | Evidence: Google Play Console declarations, Data Safety, and owner approval pending (PRIV-02)
-- [ ] **G15 Ops** — Status: `BLOCKED` | Evidence: Runbook ready; Cloud Monitoring alerting & billing alerts require owner setup (OPS-01)
+- [x] **G01 Baseline/CI** — Status: `PASS` | Evidence: 692/692 Flutter tests (0 skip), 73/73 Live Auth+Firestore Emulator, Android Play+GitHub Dual-Flavor Gradle BUILD SUCCESSFUL, 0 analyzer/format/architecture violations (GATE-20261128-001730-FLUTTER & GATE-20261128-000448-FULL).
+- [x] **G02 Security/ledger** — Status: `PASS` | Evidence: Firestore Rules, BigInt ledger reconciler, family cross-tenant/role matrix & automation P0 authorization guard verified (73/73 Emulator + Flutter suites PASS).
+- [x] **G03 Data recovery** — Status: `PASS` | Evidence: Fail-closed Keystore vault, atomic SHA-256 file I/O, 1,026-record v4 backup/restore drill (0 VND drift) & 4-domain offline sync protocol verified.
+- [x] **G04 Banking** — Status: `PASS` | Evidence: 21-bank VN parser (STB fix, 0% OTP/promo FP), SePay timeout-after-commit reconciliation, 10,000-event audit (85.47ms) & 73/73 Emulator PASS; physical lockscreen UAT pending G08.
+- [x] **G05 Deletion** — Status: `PASS` | Evidence: Auth+Firestore Emulator deletion + bounded <=400 resumable retention cleanup + dead-letter preservation & redacted telemetry verified (73/73 Emulator PASS).
+- [ ] **G06 Scans** — Status: `BLOCKED` | Evidence: 385-component CycloneDX 1.5 SBOM PASS, 0 secrets across 943 files, 0 critical/high npm audit (9 moderate triaged), 17/17 static readiness & 14/14 release preflight PASS; external MobSF/JADX/OSV-Scanner & signed AAB scan await external tooling/CI secrets.
+- [ ] **G07 E2E** — Status: `NOT_RUN` | Evidence: All 42 E2E flows mapped in USER_JOURNEY_TEST_MATRIX.md with automated unit/widget/emulator coverage; live Flutter client -> emulator + physical device E2E runner not yet attached.
+- [ ] **G08 Device** — Status: `BLOCKED` | Evidence: Physical Android devices (16KB page-size hardware, OEM Doze 24h soak, physical Keystore/mic/OTA sideload) not attached (X10.04, X11.05).
+- [x] **G09 AI** — Status: `PASS` | Evidence: 3 Model Cards with real SHA-256 hashes, 210/210 hard Vietnamese NLP (P95 7.95ms), Gemini strict-offline 0-HTTP + prompt-injection guard & multi-layer rejection of all 4x16KB placeholder ASR files; real offline ASR (M17.03/M17.07) honestly BLOCKED for v3.28.x.
+- [ ] **G10 UX/perf** — Status: `NOT_RUN` | Evidence: Automated WCAG 2.2 AA contrast, 48dp hit targets, 200% font scale @ 360x800, TalkBack semantics, Reduce Motion & motion benchmarks PASS; physical device visual/TalkBack review & 5-10 human usability study (X09.07) remain NOT_RUN.
+- [ ] **G11 Staging** — Status: `BLOCKED` | Evidence: Fail-closed firebase_env_preflight.py & Expand-Contract DEPLOYMENT_MANIFEST.md ready; live Firebase Staging deployment (X13.03) requires owner approval in owner_approvals.json.
+- [ ] **G12 Privacy** — Status: `BLOCKED` | Evidence: web/privacy-policy.html, web/delete-account.html (VI+EN) & in-app disclosures 100% aligned; App Check enforce (X02.04) & live public HTTPS hosting verification require owner deployment.
+- [ ] **G13 Release artifacts** — Status: `BLOCKED` | Evidence: verify_release_artifacts.py (16KB ELF + debug-cert blocker) & OTA trust chain verified; CI signing secrets & signed Play AAB / GitHub APK build (M15.05, X12.04) await owner secrets.
+- [ ] **G14 Play** — Status: `BLOCKED` | Evidence: PRIVACY_AND_PLAY_COMPLIANCE.md (2026-11-27) & Play flavor manifest verified; Play Console listing, Data Safety form, reviewer test account & rollout (X14.04, X14.05) require owner action.
+- [ ] **G15 Ops** — Status: `BLOCKED` | Evidence: Structured redacted telemetry & INCIDENT_AND_ROLLBACK_RUNBOOK.md ready; live Cloud Monitoring alerts, billing alerts & staging drills require owner setup.

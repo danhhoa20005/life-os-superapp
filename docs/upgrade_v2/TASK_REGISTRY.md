@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T22:41:03+07:00
+- **Generated:** 2026-11-28T00:24:03+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `804d60d6c8920a41b0edb90279fef76facc50a39`
-- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `6` · VERIFIED_AUTOMATED: `168`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `d96f4b3f0b321febf964142d4b652b8b590fe1e2`
+- **Summary:** Total `186` | BLOCKED: `12` · VERIFIED_AUTOMATED: `174`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -95,10 +95,10 @@
 | **M14.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Travel packing và chi phí | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M14.06** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Wealth tools/calculators | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M14.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Utility Hub và lifecycle | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
-| **M15.01** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Version & capability check | `-` | — |
-| **M15.02** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | OTA trust chain (GitHub flavor) | `-` | — |
-| **M15.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Play flavor policy | `-` | — |
-| **M15.04** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Upgrade & rollback compatibility | `-` | — |
+| **M15.01** | W7 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Version & capability check | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
+| **M15.02** | W7 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | OTA trust chain (GitHub flavor) | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
+| **M15.03** | W7 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Play flavor policy | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
+| **M15.04** | W7 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Upgrade & rollback compatibility | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
 | **M15.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release governance | `-` | REL-01: Missing GitHub Actions release signing secrets & owner release authorization |
 | **M16.01** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Model inventory và reproducibility | `e44f520` | GATE-20261127-215937-FLUTTER |
 | **M16.02** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | NLP pipeline tài chính | `e44f520` | GATE-20261127-215937-FLUTTER |
@@ -178,14 +178,14 @@
 | **X12.02** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Supply chain security | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X12.03** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 7 | 0 | APK static/dynamic scan | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X12.04** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Signed release pipeline | `-` | REL-01: Signed CI release pipeline requires owner-provisioned keystore secrets |
-| **X12.05** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | CI evidence & regression prevention | `-` | — |
+| **X12.05** | W7 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 8 | 0 | CI evidence & regression prevention | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
 | **X13.01** | W6 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Environment isolation | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X13.02** | W6 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Compatibility plan | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X13.03** | W6 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Staging execution | `-` | MIG-01: Requires owner-approved Firebase Staging project ID & deploy authorization |
 | **X13.04** | W6 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Production rollout (approval only) | `-` | MIG-01: Production Firebase deployment strictly requires explicit owner approval |
 | **X14.01** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Policy review theo ngày | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X14.02** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Privacy docs & disclosures | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
-| **X14.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Release artifact check | `-` | — |
+| **X14.03** | W7 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Release artifact check | `d96f4b3` | GATE-20261128-000448-FULL, GATE-20261128-001730-FLUTTER |
 | **X14.04** | W7 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Store listing & reviewer path | `-` | PRIV-02: Store listing, Data Safety form, and reviewer test account require Play Console access |
 | **X14.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release decision & rollout | `-` | REL-01 / PRIV-02: Production publish requires all G01..G15 PASS and explicit owner go-ahead |
 | **X15.01** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Structured telemetry | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
