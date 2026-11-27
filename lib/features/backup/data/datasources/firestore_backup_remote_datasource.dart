@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../core/backup/lifeos_backup_restore_engine.dart';
 import '../../../../core/error/app_exception.dart';
+import '../../../../core/error/error_mapper.dart';
 import '../../../../core/utils/vnd_amount.dart';
 import '../../../transactions/data/models/transaction_models.dart';
 import '../../../transactions/domain/entities/ledger_integrity_engine.dart';
@@ -175,135 +176,201 @@ class FirestoreBackupRemoteDataSource {
     return docs;
   }
 
+  static String _safeErrorMessage(Object error) =>
+      ErrorMapper.map(error).message;
+
+  static String _walletConsistencySignature(List<WalletEntity> wallets) {
+    final sorted = List<WalletEntity>.from(wallets)
+      ..sort((a, b) => a.id.compareTo(b.id));
+    return sorted.map((w) => '${w.id}:${w.balanceMinor}').join('|');
+  }
+
+  static String _txConsistencySignature(List<TransactionEntity> txs) {
+    final sortedIds =
+        txs
+            .map((t) => '${t.id}:${t.amountMinor}:${t.reversedById ?? ''}')
+            .toList()
+          ..sort();
+    return '${txs.length}:${sha256.convert(utf8.encode(sortedIds.join('|')))}';
+  }
+
   Future<Map<String, List<Map<String, dynamic>>>> fetchAllOwnerCollections({
     required String ownerId,
   }) async {
-    final walletsRes = await _transactionRepository.fetchAllWalletsPaginated(
-      userId: ownerId,
-      pageSize: _pageSize,
-    );
-    if (walletsRes is Err<List<WalletEntity>>) {
-      throw AppException(
-        code: walletsRes.failure.code,
-        message: walletsRes.failure.message,
+    const maxAttempts = 3;
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
+      final walletsRes = await _transactionRepository.fetchAllWalletsPaginated(
+        userId: ownerId,
+        pageSize: _pageSize,
       );
-    }
-    final wallets = (walletsRes as Success<List<WalletEntity>>).value;
+      if (walletsRes is Err<List<WalletEntity>>) {
+        throw AppException(
+          code: walletsRes.failure.code,
+          message: walletsRes.failure.message,
+        );
+      }
+      final wallets = (walletsRes as Success<List<WalletEntity>>).value;
 
-    final categoriesRes = await _transactionRepository
-        .fetchAllCategoriesPaginated(userId: ownerId, pageSize: _pageSize);
-    if (categoriesRes is Err<List<CategoryEntity>>) {
-      throw AppException(
-        code: categoriesRes.failure.code,
-        message: categoriesRes.failure.message,
-      );
-    }
-    final categories = (categoriesRes as Success<List<CategoryEntity>>).value;
-
-    final txRes = await _transactionRepository.fetchAllTransactionsPaginated(
-      userId: ownerId,
-      pageSize: _pageSize,
-    );
-    if (txRes is Err<List<TransactionEntity>>) {
-      throw AppException(
-        code: txRes.failure.code,
-        message: txRes.failure.message,
-      );
-    }
-    final transactions = (txRes as Success<List<TransactionEntity>>).value;
-
-    final result = <String, List<Map<String, dynamic>>>{
-      BackupCollectionCatalog.wallets: wallets.map(_walletEntityToMap).toList(),
-      BackupCollectionCatalog.categories: categories
-          .map(_categoryEntityToMap)
-          .toList(),
-      BackupCollectionCatalog.transactions: transactions
-          .map(_transactionEntityToMap)
-          .toList(),
-    };
-
-    for (final entry in _firestoreCollectionByBackupKey.entries) {
-      final key = entry.key;
-      if (result.containsKey(key)) continue;
-      final colDocs = await _fetchCollectionPaginated(
-        _userCol(ownerId, entry.value),
-      );
-      if (key == BackupCollectionCatalog.events) {
-        result[key] = colDocs
-            .where((d) => d.data()['syncStatus']?.toString() != 'pendingDelete')
-            .map((d) => _sanitizeFirestoreDoc(d.id, d.data()))
-            .toList();
-      } else if (key == BackupCollectionCatalog.documents) {
-        result[key] = colDocs.map((d) {
-          final map = _sanitizeFirestoreDoc(d.id, d.data());
-          final hadLocalFile =
-              (map['localAttachmentPath']?.toString().isNotEmpty ?? false) ||
-              (map['localAttachmentStorageKey']?.toString().isNotEmpty ??
-                  false);
-          map.remove('localAttachmentPath');
-          if (hadLocalFile) {
-            map['localAttachmentOmitted'] = true;
-          }
-          return map;
-        }).toList();
-      } else {
-        result[key] = colDocs
-            .map((d) => _sanitizeFirestoreDoc(d.id, d.data()))
-            .toList();
+      if (_onBeforeStage != null) {
+        await _onBeforeStage('export_after_wallets');
       }
 
-      if (key == BackupCollectionCatalog.vehicles) {
-        final maintList = <Map<String, dynamic>>[];
-        for (final vDoc in colDocs) {
-          final mDocs = await _fetchCollectionPaginated(
-            vDoc.reference.collection('maintenances'),
-          );
-          for (final mDoc in mDocs) {
-            final mMap = _sanitizeFirestoreDoc(mDoc.id, mDoc.data());
-            mMap['vehicleId'] = vDoc.id;
-            maintList.add(mMap);
-          }
+      final categoriesRes = await _transactionRepository
+          .fetchAllCategoriesPaginated(userId: ownerId, pageSize: _pageSize);
+      if (categoriesRes is Err<List<CategoryEntity>>) {
+        throw AppException(
+          code: categoriesRes.failure.code,
+          message: categoriesRes.failure.message,
+        );
+      }
+      final categories = (categoriesRes as Success<List<CategoryEntity>>).value;
+
+      final txRes = await _transactionRepository.fetchAllTransactionsPaginated(
+        userId: ownerId,
+        pageSize: _pageSize,
+      );
+      if (txRes is Err<List<TransactionEntity>>) {
+        throw AppException(
+          code: txRes.failure.code,
+          message: txRes.failure.message,
+        );
+      }
+      final transactions = (txRes as Success<List<TransactionEntity>>).value;
+
+      final result = <String, List<Map<String, dynamic>>>{
+        BackupCollectionCatalog.wallets: wallets
+            .map(_walletEntityToMap)
+            .toList(),
+        BackupCollectionCatalog.categories: categories
+            .map(_categoryEntityToMap)
+            .toList(),
+        BackupCollectionCatalog.transactions: transactions
+            .map(_transactionEntityToMap)
+            .toList(),
+      };
+
+      for (final entry in _firestoreCollectionByBackupKey.entries) {
+        final key = entry.key;
+        if (result.containsKey(key)) continue;
+        final colDocs = await _fetchCollectionPaginated(
+          _userCol(ownerId, entry.value),
+        );
+        if (key == BackupCollectionCatalog.events) {
+          result[key] = colDocs
+              .where(
+                (d) => d.data()['syncStatus']?.toString() != 'pendingDelete',
+              )
+              .map((d) => _sanitizeFirestoreDoc(d.id, d.data()))
+              .toList();
+        } else if (key == BackupCollectionCatalog.documents) {
+          result[key] = colDocs.map((d) {
+            final map = _sanitizeFirestoreDoc(d.id, d.data());
+            final hadLocalFile =
+                (map['localAttachmentPath']?.toString().isNotEmpty ?? false) ||
+                (map['localAttachmentStorageKey']?.toString().isNotEmpty ??
+                    false);
+            map.remove('localAttachmentPath');
+            if (hadLocalFile) {
+              map['localAttachmentOmitted'] = true;
+            }
+            return map;
+          }).toList();
+        } else {
+          result[key] = colDocs
+              .map((d) => _sanitizeFirestoreDoc(d.id, d.data()))
+              .toList();
         }
-        result[BackupCollectionCatalog.vehicleMaintenances] = maintList;
+
+        if (key == BackupCollectionCatalog.vehicles) {
+          final maintList = <Map<String, dynamic>>[];
+          for (final vDoc in colDocs) {
+            final mDocs = await _fetchCollectionPaginated(
+              vDoc.reference.collection('maintenances'),
+            );
+            for (final mDoc in mDocs) {
+              final mMap = _sanitizeFirestoreDoc(mDoc.id, mDoc.data());
+              mMap['vehicleId'] = vDoc.id;
+              maintList.add(mMap);
+            }
+          }
+          result[BackupCollectionCatalog.vehicleMaintenances] = maintList;
+        }
+
+        if (key == BackupCollectionCatalog.personalFunds) {
+          final contribs = <Map<String, dynamic>>[];
+          final expenses = <Map<String, dynamic>>[];
+          final audits = <Map<String, dynamic>>[];
+          for (final fDoc in colDocs) {
+            final cDocs = await _fetchCollectionPaginated(
+              fDoc.reference.collection('contributions'),
+            );
+            for (final cDoc in cDocs) {
+              final cMap = _sanitizeFirestoreDoc(cDoc.id, cDoc.data());
+              cMap['fundId'] = fDoc.id;
+              contribs.add(cMap);
+            }
+            final eDocs = await _fetchCollectionPaginated(
+              fDoc.reference.collection('expenses'),
+            );
+            for (final eDoc in eDocs) {
+              final eMap = _sanitizeFirestoreDoc(eDoc.id, eDoc.data());
+              eMap['fundId'] = fDoc.id;
+              expenses.add(eMap);
+            }
+            final aDocs = await _fetchCollectionPaginated(
+              fDoc.reference.collection('fund_audits'),
+            );
+            for (final aDoc in aDocs) {
+              final aMap = _sanitizeFirestoreDoc(aDoc.id, aDoc.data());
+              aMap['fundId'] = fDoc.id;
+              audits.add(aMap);
+            }
+          }
+          result[BackupCollectionCatalog.fundContributions] = contribs;
+          result[BackupCollectionCatalog.fundExpenses] = expenses;
+          result[BackupCollectionCatalog.fundAudits] = audits;
+        }
       }
 
-      if (key == BackupCollectionCatalog.personalFunds) {
-        final contribs = <Map<String, dynamic>>[];
-        final expenses = <Map<String, dynamic>>[];
-        final audits = <Map<String, dynamic>>[];
-        for (final fDoc in colDocs) {
-          final cDocs = await _fetchCollectionPaginated(
-            fDoc.reference.collection('contributions'),
-          );
-          for (final cDoc in cDocs) {
-            final cMap = _sanitizeFirestoreDoc(cDoc.id, cDoc.data());
-            cMap['fundId'] = fDoc.id;
-            contribs.add(cMap);
-          }
-          final eDocs = await _fetchCollectionPaginated(
-            fDoc.reference.collection('expenses'),
-          );
-          for (final eDoc in eDocs) {
-            final eMap = _sanitizeFirestoreDoc(eDoc.id, eDoc.data());
-            eMap['fundId'] = fDoc.id;
-            expenses.add(eMap);
-          }
-          final aDocs = await _fetchCollectionPaginated(
-            fDoc.reference.collection('fund_audits'),
-          );
-          for (final aDoc in aDocs) {
-            final aMap = _sanitizeFirestoreDoc(aDoc.id, aDoc.data());
-            aMap['fundId'] = fDoc.id;
-            audits.add(aMap);
-          }
-        }
-        result[BackupCollectionCatalog.fundContributions] = contribs;
-        result[BackupCollectionCatalog.fundExpenses] = expenses;
-        result[BackupCollectionCatalog.fundAudits] = audits;
+      if (_onBeforeStage != null) {
+        await _onBeforeStage('export_after_collections');
+      }
+
+      // Bounded consistency verification: ensure wallets & transactions did not
+      // mutate between the start and end of the snapshot read.
+      final verifyWalletsRes = await _transactionRepository
+          .fetchAllWalletsPaginated(userId: ownerId, pageSize: _pageSize);
+      final verifyTxRes = await _transactionRepository
+          .fetchAllTransactionsPaginated(userId: ownerId, pageSize: _pageSize);
+      final walletsStable =
+          verifyWalletsRes is Success<List<WalletEntity>> &&
+          _walletConsistencySignature(wallets) ==
+              _walletConsistencySignature(verifyWalletsRes.value);
+      final txsStable =
+          verifyTxRes is Success<List<TransactionEntity>> &&
+          _txConsistencySignature(transactions) ==
+              _txConsistencySignature(verifyTxRes.value);
+
+      if (walletsStable && txsStable) {
+        return BackupArchiveCodec.sanitizeCollectionsForExport(
+          ownerId: ownerId,
+          collections: result,
+        );
+      }
+
+      if (attempt == maxAttempts) {
+        throw const AppException(
+          code: 'CONFLICT_FAILURE',
+          message:
+              'Dữ liệu đang thay đổi liên tục khi xuất sao lưu. Vui lòng thử lại.',
+        );
       }
     }
-
-    return result;
+    throw const AppException(
+      code: 'CONFLICT_FAILURE',
+      message:
+          'Dữ liệu đang thay đổi liên tục khi xuất sao lưu. Vui lòng thử lại.',
+    );
   }
 
   Future<BackupOwnerDataSummary> loadOwnerSummary({
@@ -1164,6 +1231,12 @@ class FirestoreBackupRemoteDataSource {
     );
     final concurrencyToken = preRestoreSnapshot.concurrencyToken;
 
+    final rollbackChunkCount = await _persistRollbackSnapshotChunks(
+      targetUserId: targetUserId,
+      snapshot: preRestoreSnapshot,
+    );
+
+    final startedAt = DateTime.now();
     final checkpointRef = _userCol(
       targetUserId,
       'daily_preferences',
@@ -1177,8 +1250,12 @@ class FirestoreBackupRemoteDataSource {
       'archiveSha256': preview.archiveSha256,
       'concurrencyToken': concurrencyToken,
       'scopedCollections': plan.scopedCollections.toList()..sort(),
-      'startedAt': Timestamp.fromDate(DateTime.now()),
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
+      'plannedCount': plan.plannedWriteUnits,
+      'committedCount': 0,
+      'rollbackChunkCount': rollbackChunkCount,
+      'startedAt': Timestamp.fromDate(startedAt),
+      'updatedAt': Timestamp.fromDate(startedAt),
+      'expiresAt': Timestamp.fromDate(startedAt.add(const Duration(days: 7))),
     });
 
     // Track doc IDs intentionally touched by this restore session for concurrency guard.
@@ -1280,7 +1357,9 @@ class FirestoreBackupRemoteDataSource {
           statsFor(BackupCollectionCatalog.wallets).committedCount++;
         } catch (e) {
           aborted = true;
-          failureMessages.add('Gián đoạn khi khôi phục ví "${w.name}": $e');
+          failureMessages.add(
+            'Gián đoạn khi khôi phục ví "${w.name}": ${_safeErrorMessage(e)}',
+          );
         }
         completedUnits++;
         reportProgress(
@@ -1320,7 +1399,9 @@ class FirestoreBackupRemoteDataSource {
         statsFor(BackupCollectionCatalog.wallets).committedCount++;
       } catch (e) {
         aborted = true;
-        failureMessages.add('Gián đoạn khi tạo ví "${w.name}": $e');
+        failureMessages.add(
+          'Gián đoạn khi tạo ví "${w.name}": ${_safeErrorMessage(e)}',
+        );
       }
       completedUnits++;
       reportProgress(
@@ -1386,7 +1467,7 @@ class FirestoreBackupRemoteDataSource {
         } catch (e) {
           aborted = true;
           failureMessages.add(
-            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": $e',
+            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": ${_safeErrorMessage(e)}',
           );
         }
         completedUnits++;
@@ -1431,7 +1512,7 @@ class FirestoreBackupRemoteDataSource {
         } catch (e) {
           aborted = true;
           failureMessages.add(
-            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": $e',
+            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": ${_safeErrorMessage(e)}',
           );
         }
         completedUnits++;
@@ -1480,7 +1561,7 @@ class FirestoreBackupRemoteDataSource {
         } catch (e) {
           aborted = true;
           failureMessages.add(
-            'Gián đoạn khi khôi phục đảo bút toán "${rev.targetId}": $e',
+            'Gián đoạn khi khôi phục đảo bút toán "${rev.targetId}": ${_safeErrorMessage(e)}',
           );
         }
         completedUnits++;
@@ -1592,7 +1673,7 @@ class FirestoreBackupRemoteDataSource {
         } catch (e) {
           aborted = true;
           failureMessages.add(
-            'Gián đoạn khi ghi ${BackupCollectionCatalog.labelFor(colKey)} "$targetId": $e',
+            'Gián đoạn khi ghi ${BackupCollectionCatalog.labelFor(colKey)} "$targetId": ${_safeErrorMessage(e)}',
           );
         }
         completedUnits++;
@@ -1634,15 +1715,45 @@ class FirestoreBackupRemoteDataSource {
       final status = rb.succeeded
           ? 'rolled_back'
           : 'partial_failure_needs_recovery';
+      final safeReason = ErrorMapper.redactMessage(
+        reason,
+        fallback: 'Khôi phục gián đoạn giữa chừng.',
+      );
       await checkpointRef.set({
         'status': status,
         'rollbackSucceeded': rb.succeeded,
-        'rollbackReason': reason,
+        'rollbackReason': safeReason,
         if (rb.errors.isNotEmpty) 'rollbackErrors': rb.errors,
         if (failureMessages.isNotEmpty) 'failureMessages': failureMessages,
         if (pruneErrors.isNotEmpty) 'pruneErrors': pruneErrors,
+        'committedCount': 0,
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       }, SetOptions(merge: true));
+      if (rb.succeeded) {
+        await _deleteRollbackSnapshotChunks(
+          targetUserId: targetUserId,
+          chunkCount: rollbackChunkCount,
+        );
+      }
+      await _appendRestoreJobHistory(
+        targetUserId: targetUserId,
+        record: BackupRestoreJobRecord(
+          jobId: importSessionId,
+          mode: mode,
+          lifecycleStatus: rb.succeeded
+              ? BackupRestoreLifecycleStatus.rolledBack
+              : BackupRestoreLifecycleStatus.failed,
+          checkpointStatus: status,
+          plannedCount: totalPlannedUnits,
+          committedCount: 0,
+          skippedCount: skippedTotal,
+          failedCount: failedTotal > 0 ? failedTotal : totalPlannedUnits,
+          warnings: warnings,
+          unknownFailureCount: rb.errors.length,
+          safeErrorMessage: safeReason,
+          recordedAtUtc: DateTime.now().toUtc(),
+        ),
+      );
       return (rollbackSucceeded: rb.succeeded, rollbackErrors: rb.errors);
     }
 
@@ -1653,6 +1764,7 @@ class FirestoreBackupRemoteDataSource {
         // Resumable additive merge preserves committed progress and reports partial failure.
         await checkpointRef.set({
           'status': 'partial',
+          'committedCount': committedTotal,
           'failureMessages': failureMessages,
           'updatedAt': Timestamp.fromDate(DateTime.now()),
         }, SetOptions(merge: true));
@@ -1660,7 +1772,7 @@ class FirestoreBackupRemoteDataSource {
         final rb = await performRollback(
           reason: failureMessages.isNotEmpty
               ? failureMessages.first
-              : 'Mid-restore write interrupted',
+              : 'Khôi phục bị gián đoạn khi ghi dữ liệu.',
         );
         warnings.add(
           rb.rollbackSucceeded
@@ -1670,15 +1782,19 @@ class FirestoreBackupRemoteDataSource {
         if (!rb.rollbackSucceeded) {
           throw AppException(
             code: 'RESTORE_ROLLBACK_FAILED',
-            message:
-                'Khôi phục thất bại và quá trình hoàn tác cũng gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+            message: ErrorMapper.redactMessage(
+              'Khôi phục thất bại và quá trình hoàn tác gặp lỗi.',
+              fallback: 'Khôi phục thất bại và quá trình hoàn tác gặp lỗi.',
+            ),
+            correlationId: importSessionId,
           );
         }
         if (throwOnWriteRollback) {
           throw AppException(
             code: 'RESTORE_ROLLED_BACK',
             message:
-                'Khôi phục bị gián đoạn giữa chừng (${failureMessages.join('; ')}); dữ liệu đã được hoàn tác an toàn.',
+                'Khôi phục bị gián đoạn giữa chừng; dữ liệu đã được hoàn tác an toàn.',
+            correlationId: importSessionId,
           );
         }
         final postChecks = await _buildBalanceChecks(
@@ -1706,6 +1822,7 @@ class FirestoreBackupRemoteDataSource {
           rolledBack: true,
           rollbackSucceeded: true,
           checkpointStatus: 'rolled_back',
+          debugJobId: importSessionId,
         );
       }
     }
@@ -1729,8 +1846,9 @@ class FirestoreBackupRemoteDataSource {
               ? 'CONFLICT_FAILURE'
               : 'RESTORE_ROLLBACK_FAILED',
           message: rb.rollbackSucceeded
-              ? '$concurrencyError Đã tự động hoàn tác về trạng thái trước khôi phục.'
-              : '$concurrencyError Hoàn tác cũng gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+              ? 'Phát hiện dữ liệu thay đổi đồng thời; đã hoàn tác an toàn.'
+              : 'Phát hiện xung đột đồng thời và hoàn tác gặp lỗi.',
+          correlationId: importSessionId,
         );
       }
     }
@@ -1753,14 +1871,15 @@ class FirestoreBackupRemoteDataSource {
       );
       if (pruneErrors.isNotEmpty) {
         failureMessages.addAll(pruneErrors);
-        final rb = await performRollback(reason: pruneErrors.join('; '));
+        final rb = await performRollback(reason: pruneErrors.first);
         throw AppException(
           code: rb.rollbackSucceeded
               ? 'RESTORE_PRUNE_ROLLED_BACK'
               : 'RESTORE_ROLLBACK_FAILED',
           message: rb.rollbackSucceeded
-              ? 'Lỗi dọn bản ghi cũ (${pruneErrors.first}) — đã hoàn tác toàn bộ về trạng thái ban đầu.'
-              : 'Lỗi dọn bản ghi cũ và hoàn tác thất bại: ${rb.rollbackErrors.join('; ')}',
+              ? 'Lỗi dọn bản ghi cũ — đã hoàn tác toàn bộ về trạng thái ban đầu.'
+              : 'Lỗi dọn bản ghi cũ và hoàn tác thất bại.',
+          correlationId: importSessionId,
         );
       }
     }
@@ -1794,8 +1913,9 @@ class FirestoreBackupRemoteDataSource {
               ? 'RESTORE_VERIFICATION_ROLLED_BACK'
               : 'RESTORE_ROLLBACK_FAILED',
           message: rb.rollbackSucceeded
-              ? 'Xác minh sau ghi thất bại ($verificationError) — đã hoàn tác toàn bộ về trạng thái ban đầu.'
-              : 'Xác minh sau ghi thất bại và hoàn tác gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+              ? 'Xác minh sau ghi thất bại — đã hoàn tác toàn bộ về trạng thái ban đầu.'
+              : 'Xác minh sau ghi thất bại và hoàn tác gặp lỗi.',
+          correlationId: importSessionId,
         );
       }
     }
@@ -1809,15 +1929,25 @@ class FirestoreBackupRemoteDataSource {
       finalCheckpointStatus = 'completed_with_balance_mismatch';
       await checkpointRef.set({
         'status': finalCheckpointStatus,
+        'committedCount': committedTotal,
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       }, SetOptions(merge: true));
+      await _deleteRollbackSnapshotChunks(
+        targetUserId: targetUserId,
+        chunkCount: rollbackChunkCount,
+      );
     } else {
       finalCheckpointStatus = 'completed';
       await checkpointRef.set({
         'status': 'completed',
+        'committedCount': committedTotal,
         'completedAt': Timestamp.fromDate(DateTime.now()),
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       }, SetOptions(merge: true));
+      await _deleteRollbackSnapshotChunks(
+        targetUserId: targetUserId,
+        chunkCount: rollbackChunkCount,
+      );
     }
 
     final migratedCount = preview.schemaVersion < 3
@@ -1860,6 +1990,31 @@ class FirestoreBackupRemoteDataSource {
       detailsVi.addAll(failureMessages.take(3));
     }
 
+    await _appendRestoreJobHistory(
+      targetUserId: targetUserId,
+      record: BackupRestoreJobRecord(
+        jobId: importSessionId,
+        mode: mode,
+        lifecycleStatus: writesClean
+            ? BackupRestoreLifecycleStatus.completed
+            : BackupRestoreLifecycleStatus.partialFailure,
+        checkpointStatus: finalCheckpointStatus,
+        plannedCount: totalPlannedUnits,
+        committedCount: committedTotal,
+        skippedCount: skippedTotal,
+        failedCount: failedTotal,
+        warnings: warnings,
+        unknownFailureCount: 0,
+        safeErrorMessage: failureMessages.isNotEmpty
+            ? ErrorMapper.redactMessage(
+                failureMessages.first,
+                fallback: 'Khôi phục bị gián đoạn.',
+              )
+            : null,
+        recordedAtUtc: DateTime.now().toUtc(),
+      ),
+    );
+
     return BackupRestoreExecutionReport(
       mode: mode,
       plannedCount: totalPlannedUnits,
@@ -1874,6 +2029,7 @@ class FirestoreBackupRemoteDataSource {
       detailsVi: detailsVi,
       pruneErrors: pruneErrors,
       checkpointStatus: finalCheckpointStatus,
+      debugJobId: importSessionId,
     );
   }
 
@@ -2151,8 +2307,41 @@ class FirestoreBackupRemoteDataSource {
         );
         for (final cur in currentDocs) {
           if (!origDocs.containsKey(cur.id)) {
+            if (colName == 'transactions') {
+              final d = cur.data();
+              final ver = (d['verification'] ?? '').toString().toLowerCase();
+              final src = (d['sourceKind'] ?? '').toString();
+              if (ver == 'verified' ||
+                  src == 'bankWebhook' ||
+                  src == 'bankApi') {
+                continue;
+              }
+            }
             if (_onBeforeRollbackWrite != null) {
               await _onBeforeRollbackWrite(colName, cur.id);
+            }
+            if (colName == 'vehicles') {
+              for (final sub in const ['maintenances', 'fuel_logs']) {
+                final subDocs = await _fetchCollectionPaginated(
+                  cur.reference.collection(sub),
+                );
+                for (final sd in subDocs) {
+                  await sd.reference.delete();
+                }
+              }
+            } else if (colName == 'personal_funds') {
+              for (final sub in const [
+                'contributions',
+                'expenses',
+                'fund_audits',
+              ]) {
+                final subDocs = await _fetchCollectionPaginated(
+                  cur.reference.collection(sub),
+                );
+                for (final sd in subDocs) {
+                  await sd.reference.delete();
+                }
+              }
             }
             await cur.reference.delete();
           }
@@ -2167,7 +2356,9 @@ class FirestoreBackupRemoteDataSource {
           ).doc(origEntry.key).set(_deepCloneFirestoreMap(origEntry.value));
         }
       } catch (e) {
-        errors.add('Lỗi hoàn tác collection "$colName": $e');
+        errors.add(
+          'Lỗi hoàn tác collection "$colName": ${_safeErrorMessage(e)}',
+        );
       }
     }
 
@@ -2206,7 +2397,7 @@ class FirestoreBackupRemoteDataSource {
           }
         } catch (e) {
           errors.add(
-            'Lỗi hoàn tác subcollection "vehicles/${vEntry.key}/$subName": $e',
+            'Lỗi hoàn tác subcollection "vehicles/${vEntry.key}/$subName": ${_safeErrorMessage(e)}',
           );
         }
       }
@@ -2247,13 +2438,498 @@ class FirestoreBackupRemoteDataSource {
           }
         } catch (e) {
           errors.add(
-            'Lỗi hoàn tác subcollection "personal_funds/${fEntry.key}/$subName": $e',
+            'Lỗi hoàn tác subcollection "personal_funds/${fEntry.key}/$subName": ${_safeErrorMessage(e)}',
           );
         }
       }
     }
 
     return (succeeded: errors.isEmpty, errors: errors);
+  }
+
+  static const int _rollbackChunkSize = 150;
+
+  Future<int> _persistRollbackSnapshotChunks({
+    required String targetUserId,
+    required _PreRestoreSnapshot snapshot,
+  }) async {
+    final entries = <Map<String, dynamic>>[];
+    for (final colEntry in snapshot.topLevel.entries) {
+      for (final docEntry in colEntry.value.entries) {
+        entries.add(<String, dynamic>{
+          'kind': 'top',
+          'col': colEntry.key,
+          'id': docEntry.key,
+          'data': _deepCloneFirestoreMap(docEntry.value),
+        });
+      }
+    }
+    for (final vEntry in snapshot.vehicleSubs.entries) {
+      for (final subEntry in vEntry.value.entries) {
+        for (final docEntry in subEntry.value.entries) {
+          entries.add(<String, dynamic>{
+            'kind': 'veh',
+            'parentId': vEntry.key,
+            'sub': subEntry.key,
+            'id': docEntry.key,
+            'data': _deepCloneFirestoreMap(docEntry.value),
+          });
+        }
+      }
+    }
+    for (final fEntry in snapshot.fundSubs.entries) {
+      for (final subEntry in fEntry.value.entries) {
+        for (final docEntry in subEntry.value.entries) {
+          entries.add(<String, dynamic>{
+            'kind': 'fund',
+            'parentId': fEntry.key,
+            'sub': subEntry.key,
+            'id': docEntry.key,
+            'data': _deepCloneFirestoreMap(docEntry.value),
+          });
+        }
+      }
+    }
+    if (entries.isEmpty) return 0;
+
+    var chunkIndex = 0;
+    for (var i = 0; i < entries.length; i += _rollbackChunkSize) {
+      final end = (i + _rollbackChunkSize) < entries.length
+          ? (i + _rollbackChunkSize)
+          : entries.length;
+      final slice = entries.sublist(i, end);
+      await _userCol(
+        targetUserId,
+        'daily_preferences',
+      ).doc('backup_restore_rb_$chunkIndex').set(<String, dynamic>{
+        'chunkIndex': chunkIndex,
+        'entries': slice,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      });
+      chunkIndex++;
+    }
+    return chunkIndex;
+  }
+
+  Future<void> _deleteRollbackSnapshotChunks({
+    required String targetUserId,
+    required int chunkCount,
+  }) async {
+    for (var i = 0; i < chunkCount; i++) {
+      try {
+        await _userCol(
+          targetUserId,
+          'daily_preferences',
+        ).doc('backup_restore_rb_$i').delete();
+      } catch (_) {
+        // Best-effort cleanup after terminal completion/rollback.
+      }
+    }
+  }
+
+  Future<_PreRestoreSnapshot> _loadRollbackSnapshotFromChunks({
+    required String targetUserId,
+    required List<String> scopedCollections,
+    required int chunkCount,
+    required String concurrencyToken,
+  }) async {
+    final topLevel = <String, Map<String, Map<String, dynamic>>>{
+      'wallets': <String, Map<String, dynamic>>{},
+      'transactions': <String, Map<String, dynamic>>{},
+    };
+    for (final key in scopedCollections) {
+      final fsCol = _firestoreCollectionByBackupKey[key];
+      if (fsCol != null) {
+        topLevel.putIfAbsent(fsCol, () => <String, Map<String, dynamic>>{});
+      }
+    }
+    if (scopedCollections.contains(
+      BackupCollectionCatalog.vehicleMaintenances,
+    )) {
+      topLevel.putIfAbsent('vehicles', () => <String, Map<String, dynamic>>{});
+    }
+    if (scopedCollections.contains(BackupCollectionCatalog.fundContributions) ||
+        scopedCollections.contains(BackupCollectionCatalog.fundExpenses) ||
+        scopedCollections.contains(BackupCollectionCatalog.fundAudits)) {
+      topLevel.putIfAbsent(
+        'personal_funds',
+        () => <String, Map<String, dynamic>>{},
+      );
+    }
+
+    final vehicleSubs =
+        <String, Map<String, Map<String, Map<String, dynamic>>>>{};
+    final fundSubs = <String, Map<String, Map<String, Map<String, dynamic>>>>{};
+
+    for (var i = 0; i < chunkCount; i++) {
+      final chunkSnap = await _userCol(
+        targetUserId,
+        'daily_preferences',
+      ).doc('backup_restore_rb_$i').get();
+      if (!chunkSnap.exists) continue;
+      final rawEntries = chunkSnap.data()?['entries'];
+      if (rawEntries is! List) continue;
+      for (final item in rawEntries) {
+        if (item is! Map) continue;
+        final map = Map<String, dynamic>.from(item);
+        final kind = (map['kind'] ?? '').toString();
+        final id = (map['id'] ?? '').toString();
+        final rawData = map['data'];
+        if (id.isEmpty || rawData is! Map) continue;
+        final docData = _deepCloneFirestoreMap(
+          Map<String, dynamic>.from(rawData),
+        );
+        if (kind == 'top') {
+          final col = (map['col'] ?? '').toString();
+          if (col.isEmpty) continue;
+          topLevel.putIfAbsent(col, () => <String, Map<String, dynamic>>{});
+          topLevel[col]![id] = docData;
+        } else if (kind == 'veh') {
+          final parentId = (map['parentId'] ?? '').toString();
+          final sub = (map['sub'] ?? '').toString();
+          if (parentId.isEmpty || sub.isEmpty) continue;
+          vehicleSubs.putIfAbsent(
+            parentId,
+            () => <String, Map<String, Map<String, dynamic>>>{},
+          );
+          vehicleSubs[parentId]!.putIfAbsent(
+            sub,
+            () => <String, Map<String, dynamic>>{},
+          );
+          vehicleSubs[parentId]![sub]![id] = docData;
+        } else if (kind == 'fund') {
+          final parentId = (map['parentId'] ?? '').toString();
+          final sub = (map['sub'] ?? '').toString();
+          if (parentId.isEmpty || sub.isEmpty) continue;
+          fundSubs.putIfAbsent(
+            parentId,
+            () => <String, Map<String, Map<String, dynamic>>>{},
+          );
+          fundSubs[parentId]!.putIfAbsent(
+            sub,
+            () => <String, Map<String, dynamic>>{},
+          );
+          fundSubs[parentId]![sub]![id] = docData;
+        }
+      }
+    }
+
+    return _PreRestoreSnapshot(
+      topLevel: topLevel,
+      vehicleSubs: vehicleSubs,
+      fundSubs: fundSubs,
+      concurrencyToken: concurrencyToken,
+    );
+  }
+
+  static BackupRestoreMode _parseRestoreModeCode(String? code) =>
+      switch (code) {
+        'replace' => BackupRestoreMode.replaceConfirmed,
+        'import_as_new' => BackupRestoreMode.importAsNew,
+        _ => BackupRestoreMode.merge,
+      };
+
+  static BackupRestoreLifecycleStatus _parseLifecycleStatusName(String? name) =>
+      switch (name) {
+        'previewed' => BackupRestoreLifecycleStatus.previewed,
+        'restoring' => BackupRestoreLifecycleStatus.restoring,
+        'rolledBack' => BackupRestoreLifecycleStatus.rolledBack,
+        'completed' => BackupRestoreLifecycleStatus.completed,
+        'partialFailure' => BackupRestoreLifecycleStatus.partialFailure,
+        'failed' => BackupRestoreLifecycleStatus.failed,
+        _ => BackupRestoreLifecycleStatus.idle,
+      };
+
+  Future<BackupPendingRestoreCheckpoint?> loadPendingRestoreCheckpoint({
+    required String ownerId,
+    DateTime? nowOverride,
+  }) async {
+    final snap = await _userCol(
+      ownerId,
+      'daily_preferences',
+    ).doc('backup_restore_checkpoint').get();
+    if (!snap.exists) return null;
+    final data = snap.data() ?? const <String, dynamic>{};
+    final rawStatus = (data['status'] ?? '').toString().trim();
+    const terminalStatuses = <String>{
+      'completed',
+      'completed_with_balance_mismatch',
+      'rolled_back',
+      'dismissed',
+    };
+    if (rawStatus.isEmpty || terminalStatuses.contains(rawStatus)) {
+      return null;
+    }
+
+    final now = (nowOverride ?? DateTime.now()).toUtc();
+    final startedAt = _parseDateTime(data['startedAt']);
+    final updatedAt = _parseDateTime(data['updatedAt']);
+    final expiresAt =
+        _parseDateTime(data['expiresAt']) ??
+        startedAt?.add(const Duration(days: 7));
+    final isExpired = expiresAt != null && now.isAfter(expiresAt);
+    final effectiveStatus = isExpired ? 'expired' : rawStatus;
+
+    final rawFailures = data['failureMessages'];
+    final firstFailure = rawFailures is List && rawFailures.isNotEmpty
+        ? rawFailures.first.toString()
+        : data['rollbackReason']?.toString();
+    final safeMessage = ErrorMapper.redactMessage(
+      firstFailure,
+      fallback: isExpired
+          ? 'Phiên khôi phục trước đã hết hạn và chưa hoàn tất. Bạn có thể hoàn tác hoặc bỏ qua.'
+          : 'Phát hiện phiên khôi phục dữ liệu trước bị gián đoạn ($rawStatus). Bạn có thể tiếp tục hoặc hoàn tác an toàn.',
+    );
+
+    final importSessionId = (data['importSessionId'] ?? '').toString();
+    return BackupPendingRestoreCheckpoint(
+      importSessionId: importSessionId,
+      mode: _parseRestoreModeCode(data['mode']?.toString()),
+      status: effectiveStatus,
+      archiveSha256: (data['archiveSha256'] ?? '').toString(),
+      plannedCount: (data['plannedCount'] as num?)?.toInt() ?? 0,
+      committedCount: (data['committedCount'] as num?)?.toInt() ?? 0,
+      startedAt: startedAt,
+      updatedAt: updatedAt,
+      expiresAt: expiresAt,
+      isExpired: isExpired,
+      canResume: !isExpired && rawStatus == 'partial',
+      canRollback: true,
+      safeMessageVi: safeMessage,
+      debugJobId: importSessionId.isNotEmpty ? importSessionId : null,
+    );
+  }
+
+  Future<BackupRestoreExecutionReport> rollbackPendingCheckpoint({
+    required String ownerId,
+  }) async {
+    final checkpointRef = _userCol(
+      ownerId,
+      'daily_preferences',
+    ).doc('backup_restore_checkpoint');
+    final snap = await checkpointRef.get();
+    if (!snap.exists) {
+      throw const AppException(
+        code: 'NOT_FOUND',
+        message: 'Không có phiên khôi phục nào đang chờ hoàn tác.',
+      );
+    }
+    final data = snap.data() ?? const <String, dynamic>{};
+    final rawStatus = (data['status'] ?? '').toString().trim();
+    if (rawStatus == 'completed' ||
+        rawStatus == 'completed_with_balance_mismatch' ||
+        rawStatus == 'rolled_back' ||
+        rawStatus == 'dismissed') {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Phiên khôi phục này đã kết thúc, không cần hoàn tác.',
+      );
+    }
+
+    final importSessionId = (data['importSessionId'] ?? '').toString();
+    final mode = _parseRestoreModeCode(data['mode']?.toString());
+    final plannedCount = (data['plannedCount'] as num?)?.toInt() ?? 0;
+    final chunkCount = (data['rollbackChunkCount'] as num?)?.toInt() ?? 0;
+    final scopedCollections = data['scopedCollections'] is List
+        ? (data['scopedCollections'] as List).map((e) => e.toString()).toList()
+        : BackupCollectionCatalog.allKeys;
+
+    final snapshot = await _loadRollbackSnapshotFromChunks(
+      targetUserId: ownerId,
+      scopedCollections: scopedCollections,
+      chunkCount: chunkCount,
+      concurrencyToken: (data['concurrencyToken'] ?? '').toString(),
+    );
+
+    final rb = await _restoreFromPreRestoreSnapshots(
+      targetUserId: ownerId,
+      snapshot: snapshot,
+    );
+    final finalStatus = rb.succeeded
+        ? 'rolled_back'
+        : 'partial_failure_needs_recovery';
+    await checkpointRef.set({
+      'status': finalStatus,
+      'rollbackSucceeded': rb.succeeded,
+      'rollbackReason':
+          'Người dùng chủ động hoàn tác phiên khôi phục gián đoạn.',
+      if (rb.errors.isNotEmpty) 'rollbackErrors': rb.errors,
+      'committedCount': 0,
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    }, SetOptions(merge: true));
+
+    if (rb.succeeded) {
+      await _deleteRollbackSnapshotChunks(
+        targetUserId: ownerId,
+        chunkCount: chunkCount,
+      );
+    }
+
+    await _appendRestoreJobHistory(
+      targetUserId: ownerId,
+      record: BackupRestoreJobRecord(
+        jobId: importSessionId,
+        mode: mode,
+        lifecycleStatus: rb.succeeded
+            ? BackupRestoreLifecycleStatus.rolledBack
+            : BackupRestoreLifecycleStatus.failed,
+        checkpointStatus: finalStatus,
+        plannedCount: plannedCount,
+        committedCount: 0,
+        skippedCount: 0,
+        failedCount: rb.errors.length,
+        warnings: const <String>[],
+        unknownFailureCount: rb.errors.length,
+        safeErrorMessage: rb.succeeded
+            ? null
+            : 'Hoàn tác checkpoint gặp sự cố một phần.',
+        recordedAtUtc: DateTime.now().toUtc(),
+      ),
+    );
+
+    if (!rb.succeeded) {
+      throw AppException(
+        code: 'RESTORE_ROLLBACK_FAILED',
+        message: 'Hoàn tác phiên khôi phục gặp lỗi. Vui lòng thử lại.',
+        correlationId: importSessionId,
+      );
+    }
+
+    return BackupRestoreExecutionReport(
+      mode: mode,
+      plannedCount: plannedCount,
+      committedCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      migratedLegacyRecords: 0,
+      perCollectionStats: const <BackupCollectionCommitStats>[],
+      walletBalanceChecks: const <BackupWalletBalanceCheck>[],
+      detailsVi: const <String>[
+        'Đã hoàn tác phiên khôi phục bị gián đoạn về trạng thái trước đó.',
+      ],
+      rolledBack: true,
+      rollbackSucceeded: true,
+      checkpointStatus: 'rolled_back',
+      debugJobId: importSessionId.isNotEmpty ? importSessionId : null,
+    );
+  }
+
+  Future<void> dismissPendingCheckpoint({required String ownerId}) async {
+    final checkpointRef = _userCol(
+      ownerId,
+      'daily_preferences',
+    ).doc('backup_restore_checkpoint');
+    final snap = await checkpointRef.get();
+    if (!snap.exists) return;
+    final chunkCount =
+        (snap.data()?['rollbackChunkCount'] as num?)?.toInt() ?? 0;
+    await checkpointRef.set({
+      'status': 'dismissed',
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    }, SetOptions(merge: true));
+    await _deleteRollbackSnapshotChunks(
+      targetUserId: ownerId,
+      chunkCount: chunkCount,
+    );
+  }
+
+  Future<void> _appendRestoreJobHistory({
+    required String targetUserId,
+    required BackupRestoreJobRecord record,
+  }) async {
+    try {
+      final historyRef = _userCol(
+        targetUserId,
+        'daily_preferences',
+      ).doc('backup_restore_history');
+      final existingSnap = await historyRef.get();
+      final existingJobs = existingSnap.data()?['jobs'] is List
+          ? (existingSnap.data()!['jobs'] as List)
+                .whereType<Map<dynamic, dynamic>>()
+                .map((m) => Map<String, dynamic>.from(m))
+                .toList()
+          : <Map<String, dynamic>>[];
+
+      final nextEntry = <String, dynamic>{
+        'jobId': record.jobId,
+        'mode': record.mode.code,
+        'lifecycleStatus': record.lifecycleStatus.name,
+        'checkpointStatus': record.checkpointStatus,
+        'plannedCount': record.plannedCount,
+        'committedCount': record.committedCount,
+        'skippedCount': record.skippedCount,
+        'failedCount': record.failedCount,
+        'warnings': record.warnings
+            .take(5)
+            .map((w) => ErrorMapper.redactMessage(w, fallback: w))
+            .toList(),
+        'unknownFailureCount': record.unknownFailureCount,
+        if (record.safeErrorMessage != null)
+          'safeErrorMessage': ErrorMapper.redactMessage(
+            record.safeErrorMessage,
+            fallback: 'Khôi phục gặp lỗi.',
+          ),
+        'recordedAtUtc': record.recordedAtUtc.toUtc().toIso8601String(),
+      };
+
+      final merged = <Map<String, dynamic>>[
+        nextEntry,
+        ...existingJobs.where((e) => e['jobId'] != record.jobId),
+      ];
+      if (merged.length > 20) {
+        merged.removeRange(20, merged.length);
+      }
+      await historyRef.set(<String, dynamic>{
+        'id': 'backup_restore_history',
+        'ownerId': targetUserId,
+        'jobs': merged,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      });
+    } catch (_) {
+      // History logging must never fail the primary restore/rollback outcome.
+    }
+  }
+
+  Future<List<BackupRestoreJobRecord>> loadRestoreJobHistory({
+    required String ownerId,
+  }) async {
+    final snap = await _userCol(
+      ownerId,
+      'daily_preferences',
+    ).doc('backup_restore_history').get();
+    if (!snap.exists) return const <BackupRestoreJobRecord>[];
+    final rawJobs = snap.data()?['jobs'];
+    if (rawJobs is! List) return const <BackupRestoreJobRecord>[];
+    final out = <BackupRestoreJobRecord>[];
+    for (final raw in rawJobs) {
+      if (raw is! Map) continue;
+      final m = Map<String, dynamic>.from(raw);
+      final rawWarnings = m['warnings'] is List
+          ? (m['warnings'] as List).map((w) => w.toString()).toList()
+          : const <String>[];
+      final recordedAt =
+          DateTime.tryParse((m['recordedAtUtc'] ?? '').toString())?.toUtc() ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+      out.add(
+        BackupRestoreJobRecord(
+          jobId: (m['jobId'] ?? '').toString(),
+          mode: _parseRestoreModeCode(m['mode']?.toString()),
+          lifecycleStatus: _parseLifecycleStatusName(
+            m['lifecycleStatus']?.toString(),
+          ),
+          checkpointStatus: (m['checkpointStatus'] ?? '').toString(),
+          plannedCount: (m['plannedCount'] as num?)?.toInt() ?? 0,
+          committedCount: (m['committedCount'] as num?)?.toInt() ?? 0,
+          skippedCount: (m['skippedCount'] as num?)?.toInt() ?? 0,
+          failedCount: (m['failedCount'] as num?)?.toInt() ?? 0,
+          warnings: rawWarnings,
+          unknownFailureCount: (m['unknownFailureCount'] as num?)?.toInt() ?? 0,
+          safeErrorMessage: m['safeErrorMessage']?.toString(),
+          recordedAtUtc: recordedAt,
+        ),
+      );
+    }
+    return out;
   }
 
   String _computeSnapshotHash({
@@ -2421,7 +3097,7 @@ class FirestoreBackupRemoteDataSource {
               }
             } catch (e) {
               pruneErrors.add(
-                'Lỗi xóa subcollection "$sub" của xe "${doc.id}": $e',
+                'Lỗi xóa subcollection "$sub" của xe "${doc.id}": ${_safeErrorMessage(e)}',
               );
             }
           }
@@ -2446,7 +3122,7 @@ class FirestoreBackupRemoteDataSource {
               }
             } catch (e) {
               pruneErrors.add(
-                'Lỗi xóa subcollection "$sub" của quỹ "${doc.id}": $e',
+                'Lỗi xóa subcollection "$sub" của quỹ "${doc.id}": ${_safeErrorMessage(e)}',
               );
             }
           }
@@ -2457,7 +3133,9 @@ class FirestoreBackupRemoteDataSource {
           }
           await doc.reference.delete();
         } catch (e) {
-          pruneErrors.add('Lỗi xóa bản ghi cũ "$colKey/${doc.id}": $e');
+          pruneErrors.add(
+            'Lỗi xóa bản ghi cũ "$colKey/${doc.id}": ${_safeErrorMessage(e)}',
+          );
         }
       }
     }
@@ -2477,7 +3155,9 @@ class FirestoreBackupRemoteDataSource {
           }
           await _userCol(targetUserId, 'transactions').doc(tx.id).delete();
         } catch (e) {
-          pruneErrors.add('Lỗi xóa giao dịch cũ "${tx.id}": $e');
+          pruneErrors.add(
+            'Lỗi xóa giao dịch cũ "${tx.id}": ${_safeErrorMessage(e)}',
+          );
         }
       }
     }
@@ -2499,7 +3179,9 @@ class FirestoreBackupRemoteDataSource {
               'Đã giữ lại ví "${w.name}" (chuyển sang lưu trữ) vì còn giao dịch ngân hàng đã xác thực.',
             );
           } catch (e) {
-            pruneErrors.add('Lỗi lưu trữ ví bảo vệ "${w.name}": $e');
+            pruneErrors.add(
+              'Lỗi lưu trữ ví bảo vệ "${w.name}": ${_safeErrorMessage(e)}',
+            );
           }
           continue;
         }
@@ -2509,7 +3191,7 @@ class FirestoreBackupRemoteDataSource {
           }
           await _userCol(targetUserId, 'wallets').doc(w.id).delete();
         } catch (e) {
-          pruneErrors.add('Lỗi xóa ví cũ "${w.name}": $e');
+          pruneErrors.add('Lỗi xóa ví cũ "${w.name}": ${_safeErrorMessage(e)}');
         }
       }
     }
@@ -2534,7 +3216,9 @@ class FirestoreBackupRemoteDataSource {
         await s.reference.delete();
       }
     } catch (e) {
-      pruneErrors.add('Lỗi dọn subcollection "$colKey": $e');
+      pruneErrors.add(
+        'Lỗi dọn subcollection "$colKey": ${_safeErrorMessage(e)}',
+      );
     }
   }
 
@@ -2566,6 +3250,17 @@ class FirestoreBackupRemoteDataSource {
   }) async {
     final txRef = _userCol(targetUserId, 'transactions').doc(tx.targetId);
     final now = DateTime.now();
+    final resolvedCategoryName = tx.categoryName.trim().isEmpty
+        ? 'Chi tiêu khác'
+        : tx.categoryName.trim();
+    final resolvedVerificationStatus = reversedByIdInPlan != null
+        ? LedgerVerificationStatuses.reversed
+        : (tx.verificationStatus ??
+              LedgerVerificationStatuses.fromVerification(tx.verification));
+    final resolvedFingerprint =
+        tx.raw['crossSourceFingerprint']?.toString() ??
+        'restore_${tx.targetId}';
+    final resolvedBalanceAfter = tx.balanceAfterMinor ?? walletBalanceSnapshot;
     final payload = TransactionModel.toFirestoreMap(
       id: tx.targetId,
       operationId: tx.targetId,
@@ -2573,9 +3268,7 @@ class FirestoreBackupRemoteDataSource {
       walletId: tx.mappedWalletId,
       targetWalletId: tx.mappedTargetWalletId,
       categoryId: tx.categoryId,
-      categoryName: tx.categoryName.trim().isEmpty
-          ? 'Chi tiêu khác'
-          : tx.categoryName.trim(),
+      categoryName: resolvedCategoryName,
       kind: tx.kind,
       direction: tx.direction,
       amountMinor: tx.amountMinor,
@@ -2584,19 +3277,14 @@ class FirestoreBackupRemoteDataSource {
       occurredAt: tx.occurredAt,
       sourceKind: tx.sourceKind,
       verification: tx.verification,
-      verificationStatus: reversedByIdInPlan != null
-          ? LedgerVerificationStatuses.reversed
-          : (tx.verificationStatus ??
-                LedgerVerificationStatuses.fromVerification(tx.verification)),
-      crossSourceFingerprint:
-          tx.raw['crossSourceFingerprint']?.toString() ??
-          'restore_${tx.targetId}',
+      verificationStatus: resolvedVerificationStatus,
+      crossSourceFingerprint: resolvedFingerprint,
       reversalOfId: tx.mappedReversalOfId,
       reversedById: reversedByIdInPlan,
       isVehicleMaintenanceHint: tx.isVehicleMaintenanceHint,
       isRefund: tx.isRefund,
       splitLines: tx.splitLines,
-      balanceAfterMinor: walletBalanceSnapshot ?? tx.balanceAfterMinor,
+      balanceAfterMinor: resolvedBalanceAfter,
       observedBalanceMinor: null,
       walletName: tx.raw['walletName']?.toString(),
       now: now,
@@ -2611,8 +3299,41 @@ class FirestoreBackupRemoteDataSource {
       payload['isRecurringCandidate'] = true;
     }
     await txRef.set(payload);
-    final snap = await txRef.get();
-    return TransactionModel.fromFirestore(snap).entity;
+    final resolvedMonthKey =
+        (payload['monthKey'] as String?) ??
+        '${tx.occurredAt.year.toString().padLeft(4, '0')}-${tx.occurredAt.month.toString().padLeft(2, '0')}';
+    return TransactionEntity(
+      id: tx.targetId,
+      operationId: tx.targetId,
+      ownerId: targetUserId,
+      walletId: tx.mappedWalletId,
+      targetWalletId: tx.mappedTargetWalletId,
+      categoryId: tx.categoryId,
+      categoryName: resolvedCategoryName,
+      kind: tx.kind,
+      direction: tx.direction,
+      amountMinor: tx.amountMinor,
+      merchant: tx.merchant,
+      note: tx.note,
+      occurredAt: tx.occurredAt,
+      monthKey: resolvedMonthKey,
+      sourceKind: tx.sourceKind,
+      verification: tx.verification,
+      verificationStatus: resolvedVerificationStatus,
+      crossSourceFingerprint: resolvedFingerprint,
+      reversalOfId: tx.mappedReversalOfId,
+      reversedById: reversedByIdInPlan,
+      isVehicleMaintenanceHint: tx.isVehicleMaintenanceHint,
+      isRefund: tx.isRefund,
+      isRecurringCandidate: tx.isRecurringCandidate,
+      splitLines: tx.splitLines,
+      balanceAfterMinor: resolvedBalanceAfter,
+      balanceType: resolvedBalanceAfter != null
+          ? TransactionBalanceType.estimatedWalletBalance
+          : TransactionBalanceType.unknownBalance,
+      ledgerApplied: tx.ledgerApplied,
+      walletName: tx.raw['walletName']?.toString(),
+    );
   }
 
   Future<WalletEntity> _createMissingWalletDeterministic({

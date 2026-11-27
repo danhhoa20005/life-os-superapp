@@ -5,10 +5,12 @@ import '../../domain/entities/backup_entities.dart';
 enum BackupOperationKind {
   idle,
   loadingSummary,
+  checkingCheckpoint,
   exportingJson,
   exportingCsv,
   previewing,
   restoring,
+  rollingBack,
 }
 
 enum BackupToastTone { success, info, warning, error }
@@ -30,8 +32,13 @@ final class BackupToastFeedback extends Equatable {
 
 final class BackupState extends Equatable {
   final BackupOperationKind operation;
+  final BackupRestoreLifecycleStatus restoreStatus;
   final BackupOwnerDataSummary? summary;
   final String? summaryError;
+  final bool hasPendingRestoreCheckpoint;
+  final String? pendingCheckpointStatus;
+  final BackupPendingRestoreCheckpoint? pendingCheckpoint;
+  final List<BackupRestoreJobRecord> restoreHistory;
   final String? lastExportedArchive;
   final BackupExportBundle? lastExportBundle;
   final BackupShareOutcome? lastShareOutcome;
@@ -44,8 +51,13 @@ final class BackupState extends Equatable {
 
   const BackupState({
     this.operation = BackupOperationKind.idle,
+    this.restoreStatus = BackupRestoreLifecycleStatus.idle,
     this.summary,
     this.summaryError,
+    this.hasPendingRestoreCheckpoint = false,
+    this.pendingCheckpointStatus,
+    this.pendingCheckpoint,
+    this.restoreHistory = const <BackupRestoreJobRecord>[],
     this.lastExportedArchive,
     this.lastExportBundle,
     this.lastShareOutcome,
@@ -61,9 +73,16 @@ final class BackupState extends Equatable {
 
   BackupState copyWith({
     BackupOperationKind? operation,
+    BackupRestoreLifecycleStatus? restoreStatus,
     BackupOwnerDataSummary? summary,
     String? summaryError,
     bool clearSummaryError = false,
+    bool? hasPendingRestoreCheckpoint,
+    String? pendingCheckpointStatus,
+    bool clearPendingCheckpointStatus = false,
+    BackupPendingRestoreCheckpoint? pendingCheckpoint,
+    bool clearPendingCheckpoint = false,
+    List<BackupRestoreJobRecord>? restoreHistory,
     String? lastExportedArchive,
     BackupExportBundle? lastExportBundle,
     BackupShareOutcome? lastShareOutcome,
@@ -82,10 +101,20 @@ final class BackupState extends Equatable {
   }) {
     return BackupState(
       operation: operation ?? this.operation,
+      restoreStatus: restoreStatus ?? this.restoreStatus,
       summary: summary ?? this.summary,
       summaryError: clearSummaryError
           ? null
           : (summaryError ?? this.summaryError),
+      hasPendingRestoreCheckpoint:
+          hasPendingRestoreCheckpoint ?? this.hasPendingRestoreCheckpoint,
+      pendingCheckpointStatus: clearPendingCheckpointStatus
+          ? null
+          : (pendingCheckpointStatus ?? this.pendingCheckpointStatus),
+      pendingCheckpoint: clearPendingCheckpoint
+          ? null
+          : (pendingCheckpoint ?? this.pendingCheckpoint),
+      restoreHistory: restoreHistory ?? this.restoreHistory,
       lastExportedArchive: lastExportedArchive ?? this.lastExportedArchive,
       lastExportBundle: lastExportBundle ?? this.lastExportBundle,
       lastShareOutcome: lastShareOutcome ?? this.lastShareOutcome,
@@ -109,8 +138,13 @@ final class BackupState extends Equatable {
   @override
   List<Object?> get props => [
     operation,
+    restoreStatus,
     summary,
     summaryError,
+    hasPendingRestoreCheckpoint,
+    pendingCheckpointStatus,
+    pendingCheckpoint,
+    restoreHistory,
     lastExportedArchive,
     lastExportBundle,
     lastShareOutcome,

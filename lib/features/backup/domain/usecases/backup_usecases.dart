@@ -3,12 +3,15 @@ import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/usecases/usecase.dart';
 import '../entities/backup_entities.dart';
+import '../repositories/backup_checkpoint_repository.dart';
 import '../repositories/backup_repository.dart';
 
 class LoadBackupOwnerSummaryUseCase
     implements UseCase<BackupOwnerDataSummary, String> {
   final BackupRepository _repository;
   const LoadBackupOwnerSummaryUseCase(this._repository);
+
+  BackupRepository get backupRepository => _repository;
 
   @override
   Future<Result<BackupOwnerDataSummary>> call(String ownerId) {
@@ -152,6 +155,93 @@ class RestoreBackupArchiveUseCase
       mode: params.mode,
       explicitReplaceConfirmation: params.explicitReplaceConfirmation,
       onProgress: params.onProgress,
+    );
+  }
+}
+
+class CheckPendingRestoreCheckpointUseCase
+    implements UseCase<BackupPendingRestoreCheckpoint?, String> {
+  final BackupRepository _repository;
+  const CheckPendingRestoreCheckpointUseCase(this._repository);
+
+  @override
+  Future<Result<BackupPendingRestoreCheckpoint?>> call(String ownerId) {
+    final cleanId = ownerId.trim();
+    if (cleanId.isEmpty) {
+      return Future.value(
+        const Err(ValidationFailure(message: 'Thiếu mã định danh tài khoản.')),
+      );
+    }
+    if (_repository case final BackupCheckpointRepository cpRepo) {
+      return cpRepo.loadPendingCheckpoint(ownerId: cleanId);
+    }
+    return Future.value(const Success<BackupPendingRestoreCheckpoint?>(null));
+  }
+}
+
+class RollbackPendingRestoreCheckpointUseCase
+    implements UseCase<BackupRestoreExecutionReport, String> {
+  final BackupRepository _repository;
+  const RollbackPendingRestoreCheckpointUseCase(this._repository);
+
+  @override
+  Future<Result<BackupRestoreExecutionReport>> call(String ownerId) {
+    final cleanId = ownerId.trim();
+    if (cleanId.isEmpty) {
+      return Future.value(
+        const Err(ValidationFailure(message: 'Thiếu mã định danh tài khoản.')),
+      );
+    }
+    if (_repository case final BackupCheckpointRepository cpRepo) {
+      return cpRepo.rollbackPendingCheckpoint(ownerId: cleanId);
+    }
+    return Future.value(
+      const Err(
+        UnsupportedFailure(
+          message: 'Dịch vụ hiện tại không hỗ trợ hoàn tác checkpoint.',
+        ),
+      ),
+    );
+  }
+}
+
+class DismissPendingRestoreCheckpointUseCase implements UseCase<void, String> {
+  final BackupRepository _repository;
+  const DismissPendingRestoreCheckpointUseCase(this._repository);
+
+  @override
+  Future<Result<void>> call(String ownerId) {
+    final cleanId = ownerId.trim();
+    if (cleanId.isEmpty) {
+      return Future.value(
+        const Err(ValidationFailure(message: 'Thiếu mã định danh tài khoản.')),
+      );
+    }
+    if (_repository case final BackupCheckpointRepository cpRepo) {
+      return cpRepo.dismissPendingCheckpoint(ownerId: cleanId);
+    }
+    return Future.value(const Success<void>(null));
+  }
+}
+
+class LoadBackupRestoreHistoryUseCase
+    implements UseCase<List<BackupRestoreJobRecord>, String> {
+  final BackupRepository _repository;
+  const LoadBackupRestoreHistoryUseCase(this._repository);
+
+  @override
+  Future<Result<List<BackupRestoreJobRecord>>> call(String ownerId) {
+    final cleanId = ownerId.trim();
+    if (cleanId.isEmpty) {
+      return Future.value(
+        const Err(ValidationFailure(message: 'Thiếu mã định danh tài khoản.')),
+      );
+    }
+    if (_repository case final BackupCheckpointRepository cpRepo) {
+      return cpRepo.loadRestoreJobHistory(ownerId: cleanId);
+    }
+    return Future.value(
+      const Success<List<BackupRestoreJobRecord>>(<BackupRestoreJobRecord>[]),
     );
   }
 }
