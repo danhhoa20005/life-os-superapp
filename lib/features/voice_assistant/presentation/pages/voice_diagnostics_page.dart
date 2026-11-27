@@ -9,11 +9,13 @@ import '../../../../core/widgets/lifeos_design_system.dart';
 import '../../data/datasources/voice_native_channel_datasource.dart';
 import '../../domain/entities/voice_engine_capability.dart';
 import '../../domain/entities/voice_model_package.dart';
+import '../../domain/entities/voice_session.dart';
 import '../../domain/services/endpoint_policy.dart';
 import '../../domain/services/voice_diagnostics.dart';
 import '../bloc/voice_assistant_bloc.dart';
 import '../bloc/voice_assistant_event.dart';
 import '../bloc/voice_assistant_state.dart';
+import '../widgets/voice_live_waveform.dart';
 
 /// Developer & Support Voice Diagnostics screen (`Section 14` + `Section 11/12`).
 ///
@@ -42,10 +44,11 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
   Future<void> _runMicrophoneSelfTest() async {
     if (_runningSelfTest) return;
     setState(() => _runningSelfTest = true);
+    VoiceNativeChannelDataSource? localDs;
     try {
       final ds = sl.isRegistered<VoiceNativeChannelDataSource>()
           ? sl<VoiceNativeChannelDataSource>()
-          : VoiceNativeChannelDataSource();
+          : (localDs = VoiceNativeChannelDataSource());
       final voiceState = context.read<VoiceAssistantBloc>().state;
       final hasVerifiedTranscript = voiceState.effectiveText.trim().isNotEmpty;
       final res = await ds.runMicrophoneSelfTest(
@@ -68,6 +71,9 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
         kind: passed ? LifeOsToastKind.success : LifeOsToastKind.warning,
       );
     } finally {
+      if (localDs != null) {
+        await localDs.dispose();
+      }
       if (mounted) {
         setState(() => _runningSelfTest = false);
       }
@@ -84,9 +90,50 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
     );
   }
 
-  String _formatBytesMb(int bytes) {
+  String _formatSizeLabel(int bytes) {
+    if (bytes < 1024 * 1024) {
+      final kb = bytes / 1024;
+      return '${kb.toStringAsFixed(1)} KB';
+    }
     final mb = bytes / (1024 * 1024);
     return '${mb.toStringAsFixed(1)} MB';
+  }
+
+  String _honestStatusSummary(
+    VoiceAssistantState state,
+    VoiceDiagnosticsReport diag,
+  ) {
+    final err = state.session.lastErrorKind;
+    if (state.phase == VoiceSessionPhase.listening) {
+      return 'Đang nghe giọng nói tiếng Việt — tín hiệu được theo dõi theo thời gian thực.';
+    }
+    if (state.phase == VoiceSessionPhase.finalizing ||
+        state.phase == VoiceSessionPhase.preparing) {
+      return 'Đang xử lý câu nói hoặc chuẩn bị luồng thu âm micro...';
+    }
+    if (state.phase == VoiceSessionPhase.requestingPermission) {
+      return 'Đang chờ người dùng cấp quyền Micro từ hệ thống.';
+    }
+    if (state.phase == VoiceSessionPhase.error && err != null) {
+      if (err == VoiceErrorKind.noMatch ||
+          err == VoiceErrorKind.speechTimeout) {
+        return 'Không nghe được câu nói rõ ràng. Bạn có thể bấm Mic nói lại hoặc dùng nhập tay.';
+      }
+      return 'Lỗi micro/nhận diện: ${err.friendlyMessageVi}';
+    }
+    if (diag.isMicPrivacyBlocked == true) {
+      return 'Công tắc riêng tư Micro của hệ điều hành đang BẬT khóa — ứng dụng không thể thu âm cho đến khi bạn mở lại.';
+    }
+    if (!diag.hasMicPermission) {
+      return 'Ứng dụng cần quyền Micro để nghe câu nói của bạn. Bạn chỉ cần bấm nút kiểm tra bên dưới để bật.';
+    }
+    final hasAnyEngine =
+        diag.availableEngines.isNotEmpty ||
+        state.models.any((m) => m.isUsableOffline);
+    if (!hasAnyEngine) {
+      return 'Đã cấp quyền Micro nhưng thiết bị chưa có engine nhận diện giọng nói khả dụng — chế độ Nhập tay vẫn sẵn sàng.';
+    }
+    return '✓ Micro và bộ nhận diện giọng nói tiếng Việt đã được kích hoạt tự động — bạn có thể bấm Mic nói ngay ở bất kỳ đâu trong ứng dụng.';
   }
 
   @override
@@ -169,7 +216,7 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
               ),
               const SizedBox(height: AppSpacing.lg),
 
-              // 1. Simple 1-Tap Consumer Microphone Check & Ready Status
+              // 1. Simple 1-Tap Consumer Microphone Check & Ready Status + 4-Mode Matrix
               _DiagCardShell(
                 title: 'Trạng thái Micro & Giọng nói Tiếng Việt',
                 icon: Icons.mic_rounded,
@@ -177,12 +224,57 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      diag.hasMicPermission
-                          ? '✓ Micro và bộ nhận diện giọng nói tiếng Việt đã được kích hoạt tự động — bạn có thể bấm Mic nói ngay ở bất kỳ đâu trong ứng dụng.'
-                          : 'Ứng dụng cần quyền Micro để nghe câu nói của bạn. Bạn chỉ cần bấm nút kiểm tra bên dưới để bật.',
+                      _honestStatusSummary(state, diag),
+                      key: const Key('voice_diag_honest_status'),
+                      softWrap: true,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: palette.textSecondary,
+                        color:
+                            state.phase == VoiceSessionPhase.error ||
+                                diag.isMicPrivacyBlocked == true
+                            ? palette.error
+                            : palette.textSecondary,
                       ),
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    VoiceLiveWaveform(
+                      sample: state.waveform,
+                      phase: state.phase,
+                      errorKind: state.session.lastErrorKind,
+                      height: 28,
+                      showExtendedStatusCaption: true,
+                    ),
+                    const SizedBox(height: AppSpacing.sm),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        _CapabilityModePill(
+                          label: 'Online hệ thống',
+                          available: diag.availableEngines.any(
+                            (e) =>
+                                e == VoiceEngineId.androidSpeech.wireValue ||
+                                e == VoiceEngineId.systemDialog.wireValue ||
+                                e.startsWith('service:') ||
+                                e == 'system_default',
+                          ),
+                        ),
+                        _CapabilityModePill(
+                          label: 'OS On-Device',
+                          available: diag.availableEngines.any(
+                            (e) =>
+                                e == VoiceEngineId.androidOnDevice.wireValue ||
+                                e == 'on_device_speech_recognizer',
+                          ),
+                        ),
+                        _CapabilityModePill(
+                          label: 'Local Runtime',
+                          available: state.models.any((m) => m.isUsableOffline),
+                        ),
+                        const _CapabilityModePill(
+                          label: 'Nhập tay',
+                          available: true,
+                        ),
+                      ],
                     ),
                     const SizedBox(height: AppSpacing.md),
                     Wrap(
@@ -225,6 +317,7 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
                           '${(_selfTestResult!['passed'] == true && _selfTestResult!['hasSignal'] == true) ? "HOẠT ĐỘNG TỐT" : "CHƯA CÓ TÍN HIỆU"}\n'
                           '• Mở được mic: ${_selfTestResult!['micOpened'] == true ? "Đạt" : "Chưa đạt"}\n'
                           '• Thu được âm thanh: ${_selfTestResult!['hasSignal'] == true ? "Đạt" : "Chưa có tín hiệu"}',
+                          softWrap: true,
                           style: Theme.of(context).textTheme.bodySmall
                               ?.copyWith(
                                 fontFeatures: const [
@@ -256,6 +349,7 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
                           ? 'Các mô hình âm thanh & nhận diện giọng nói tiếng Việt đã được xác thực SHA-256 và sẵn sàng trên thiết bị.'
                           : 'Các bộ chạy Vosk / Sherpa-ONNX / Silero VAD chưa được tích hợp bộ suy luận gốc trong bản dựng này. '
                                 'Chế độ Chỉ Offline sử dụng Android 13+ On-Device SpeechRecognizer (khi thiết bị hỗ trợ) hoặc nhập văn bản trực tiếp.',
+                      softWrap: true,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(
                         color: palette.textSecondary,
                       ),
@@ -265,7 +359,12 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
                       _ModelRowTile(
                         model: model,
                         busy: state.isModelOperationBusy,
-                        sizeLabel: _formatBytesMb(model.spec.sizeBytes),
+                        sizeLabel: _formatSizeLabel(model.spec.sizeBytes),
+                        activeProgress:
+                            state.activeDownloadProgress?.modelId ==
+                                model.spec.id
+                            ? state.activeDownloadProgress
+                            : null,
                         onDownload: () {
                           context.read<VoiceAssistantBloc>().add(
                             VoiceModelDownloadRequested(model.spec),
@@ -274,6 +373,11 @@ class _VoiceDiagnosticsPageState extends State<VoiceDiagnosticsPage> {
                         onRollback: () {
                           context.read<VoiceAssistantBloc>().add(
                             VoiceModelRollbackRequested(model.spec.id),
+                          );
+                        },
+                        onDelete: () {
+                          context.read<VoiceAssistantBloc>().add(
+                            VoiceModelDeleteRequested(model.spec.id),
                           );
                         },
                       ),
@@ -586,19 +690,58 @@ class _DiagRow {
   const _DiagRow(this.label, this.value);
 }
 
+class _CapabilityModePill extends StatelessWidget {
+  final String label;
+  final bool available;
+
+  const _CapabilityModePill({required this.label, required this.available});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = TammySemanticColors.of(context);
+    final fg = available ? palette.primary : palette.textSecondary;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      decoration: BoxDecoration(
+        color: available
+            ? palette.primary.withValues(alpha: 0.1)
+            : palette.surfaceRaised,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: available
+              ? palette.primary.withValues(alpha: 0.35)
+              : palette.border,
+        ),
+      ),
+      child: Text(
+        available ? '✓ $label' : '○ $label',
+        softWrap: true,
+        style: Theme.of(context).textTheme.labelSmall?.copyWith(
+          color: fg,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
 class _ModelRowTile extends StatelessWidget {
   final LocalAsrModelInstallState model;
   final bool busy;
   final String sizeLabel;
+  final LocalAsrDownloadProgress? activeProgress;
   final VoidCallback onDownload;
   final VoidCallback onRollback;
+  final VoidCallback onDelete;
 
   const _ModelRowTile({
     required this.model,
     required this.busy,
     required this.sizeLabel,
+    this.activeProgress,
     required this.onDownload,
     required this.onRollback,
+    required this.onDelete,
   });
 
   @override
@@ -607,10 +750,14 @@ class _ModelRowTile extends StatelessWidget {
     final spec = model.spec;
     final isInstalled = model.isUsableOffline;
     final isBlocked = !spec.commercialAllowed;
+    final isCorrupted = model.status == LocalAsrModelStatus.corrupted;
     final isRuntimeUnavailable =
         model.status == LocalAsrModelStatus.runtimeUnavailable ||
         !spec.runtimeIntegrated ||
         !spec.verifiedInferenceCapable;
+    final showDownloadAction = !isInstalled && !isRuntimeUnavailable;
+    final showDeleteAction =
+        isInstalled || model.hasRollbackBackup || isCorrupted;
 
     return Container(
       margin: const EdgeInsets.only(bottom: AppSpacing.sm),
@@ -619,7 +766,7 @@ class _ModelRowTile extends StatelessWidget {
         color: palette.surfaceRaised,
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: isBlocked
+          color: isBlocked || isCorrupted
               ? palette.warning.withValues(alpha: 0.5)
               : palette.border,
         ),
@@ -634,6 +781,7 @@ class _ModelRowTile extends StatelessWidget {
             children: [
               Text(
                 spec.displayNameVi,
+                softWrap: true,
                 style: Theme.of(
                   context,
                 ).textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w700),
@@ -652,14 +800,30 @@ class _ModelRowTile extends StatelessWidget {
             'Runtime: ${spec.runtimeName} (${spec.runtimeLicenseSpdx}) · '
             'Weights: ${spec.modelLicenseSpdx} · '
             '${spec.supportsStreaming ? "Streaming" : "VAD Chunked (non-streaming)"}',
+            softWrap: true,
             style: Theme.of(
               context,
             ).textTheme.bodySmall?.copyWith(color: palette.textSecondary),
           ),
+          if (activeProgress != null) ...[
+            const SizedBox(height: 6),
+            LinearProgressIndicator(value: activeProgress!.fraction),
+            const SizedBox(height: 2),
+            Text(
+              'Trạng thái: ${activeProgress!.status.name} '
+              '(${(activeProgress!.fraction * 100).round()}%)',
+              softWrap: true,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: palette.primary,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
           if (isBlocked) ...[
             const SizedBox(height: 4),
             Text(
               'Bị chặn trong bản thương mại do giấy phép ${spec.modelLicenseSpdx} (chỉ thử nghiệm nghiên cứu).',
+              softWrap: true,
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: palette.warning,
                 fontWeight: FontWeight.w600,
@@ -689,6 +853,7 @@ class _ModelRowTile extends StatelessWidget {
                   Expanded(
                     child: Text(
                       'Chưa tích hợp bộ chạy offline (Dùng Android trên máy hoặc nhập tay)',
+                      softWrap: true,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: palette.textPrimary,
                         fontWeight: FontWeight.w600,
@@ -698,8 +863,23 @@ class _ModelRowTile extends StatelessWidget {
                 ],
               ),
             ),
+          ] else if (isCorrupted) ...[
+            const SizedBox(height: 6),
+            Text(
+              model.errorMessageVi ??
+                  'Gói mô hình không khớp SHA-256 hoặc bị hỏng.',
+              softWrap: true,
+              style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                color: palette.error,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
           ],
-          if (isInstalled || isBlocked || model.hasRollbackBackup) ...[
+          if (isInstalled ||
+              isBlocked ||
+              showDownloadAction ||
+              showDeleteAction ||
+              model.hasRollbackBackup) ...[
             const SizedBox(height: AppSpacing.sm),
             Wrap(
               spacing: 8,
@@ -722,13 +902,14 @@ class _ModelRowTile extends StatelessWidget {
                     ),
                     child: Text(
                       '✓ Đã tải sẵn & Kích hoạt',
+                      softWrap: true,
                       style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: palette.primary,
                         fontWeight: FontWeight.w700,
                       ),
                     ),
                   ),
-                if (!isInstalled && !isRuntimeUnavailable)
+                if (showDownloadAction)
                   FilledButton.tonal(
                     key: Key('voice_model_download_${spec.id}'),
                     onPressed: (busy || isBlocked) ? null : onDownload,
@@ -740,6 +921,12 @@ class _ModelRowTile extends StatelessWidget {
                   TextButton(
                     onPressed: busy ? null : onRollback,
                     child: const Text('Khôi phục bản cũ'),
+                  ),
+                if (showDeleteAction)
+                  TextButton(
+                    key: Key('voice_model_delete_${spec.id}'),
+                    onPressed: busy ? null : onDelete,
+                    child: const Text('Xóa gói'),
                   ),
               ],
             ),

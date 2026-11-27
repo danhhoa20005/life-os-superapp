@@ -25,6 +25,7 @@ class VoiceSessionStateSnapshot extends Equatable {
   final VoiceRecognitionPreference activePreference;
   final VoiceEndpointMode endpointMode;
   final bool allowOnlineConsent;
+  final bool allowPersistTranscript;
   final String? actionableHintVi;
   final bool isCapabilitiesInitialized;
 
@@ -36,9 +37,15 @@ class VoiceSessionStateSnapshot extends Equatable {
     required this.activePreference,
     required this.endpointMode,
     required this.allowOnlineConsent,
+    this.allowPersistTranscript = true,
     this.actionableHintVi,
     this.isCapabilitiesInitialized = false,
   });
+
+  String? get persistableTranscript =>
+      allowPersistTranscript && transcript.effectiveText.trim().isNotEmpty
+      ? transcript.effectiveText
+      : null;
 
   VoiceSessionStateSnapshot copyWith({
     VoiceSession? session,
@@ -48,6 +55,7 @@ class VoiceSessionStateSnapshot extends Equatable {
     VoiceRecognitionPreference? activePreference,
     VoiceEndpointMode? endpointMode,
     bool? allowOnlineConsent,
+    bool? allowPersistTranscript,
     String? actionableHintVi,
     bool clearActionableHint = false,
     bool? isCapabilitiesInitialized,
@@ -60,6 +68,8 @@ class VoiceSessionStateSnapshot extends Equatable {
       activePreference: activePreference ?? this.activePreference,
       endpointMode: endpointMode ?? this.endpointMode,
       allowOnlineConsent: allowOnlineConsent ?? this.allowOnlineConsent,
+      allowPersistTranscript:
+          allowPersistTranscript ?? this.allowPersistTranscript,
       actionableHintVi: clearActionableHint
           ? null
           : (actionableHintVi ?? this.actionableHintVi),
@@ -77,6 +87,7 @@ class VoiceSessionStateSnapshot extends Equatable {
     activePreference,
     endpointMode,
     allowOnlineConsent,
+    allowPersistTranscript,
     actionableHintVi,
     isCapabilitiesInitialized,
   ];
@@ -148,6 +159,7 @@ class VoiceSessionCoordinator {
   final EndpointPolicyEvaluator _endpointEvaluator;
   final EngineSelectionPolicy _engineSelectionPolicy;
   final TranscriptManager _transcriptManager;
+  final AdaptiveEnergyZcrVad _audioVad;
   final Future<bool> Function({
     required String sessionId,
     required int attemptId,
@@ -173,6 +185,8 @@ class VoiceSessionCoordinator {
   List<VoiceEngineId> _candidateEngines = const <VoiceEngineId>[];
   int _candidateIndex = 0;
   VoiceEnvironmentSnapshot? _lastEnvironment;
+  String? _boundUserId;
+  String? _inFlightFailureKey;
 
   bool _isStartInFlight = false;
   bool _disposed = false;
@@ -201,9 +215,12 @@ class VoiceSessionCoordinator {
     EndpointPolicyEvaluator endpointEvaluator = const EndpointPolicyEvaluator(),
     EngineSelectionPolicy engineSelectionPolicy = const EngineSelectionPolicy(),
     TranscriptManager? transcriptManager,
+    AdaptiveEnergyZcrVad? audioVad,
     VoiceRecognitionPreference initialPreference =
         VoiceRecognitionPreference.hybridAuto,
     bool initialAllowOnlineConsent = true,
+    bool initialAllowPersistTranscript = true,
+    String? initialUserId,
     Future<bool> Function({required String sessionId, required int attemptId})?
     permissionChecker,
     Future<void> Function({required String sessionId, required int attemptId})?
@@ -220,13 +237,25 @@ class VoiceSessionCoordinator {
        _endpointConfig = endpointConfig,
        _endpointEvaluator = endpointEvaluator,
        _engineSelectionPolicy = engineSelectionPolicy,
-       _transcriptManager = transcriptManager ?? TranscriptManager(),
+       _transcriptManager =
+           transcriptManager ??
+           TranscriptManager(
+             VoiceTranscriptState.empty,
+             initialAllowPersistTranscript,
+           ),
+       _audioVad = audioVad ?? AdaptiveEnergyZcrVad(),
+       _boundUserId = initialUserId?.trim().isEmpty ?? true
+           ? null
+           : initialUserId!.trim(),
        _permissionChecker = permissionChecker,
        _permissionRequester = permissionRequester,
        _environmentProvider = environmentProvider,
        _nativeDiagnosticsProvider = nativeDiagnosticsProvider,
        _semanticHintBuilder = semanticHintBuilder,
        _sessionIdGenerator = sessionIdGenerator {
+    if (!initialAllowPersistTranscript) {
+      _transcriptManager.setPersistTranscriptConsent(false);
+    }
     _snapshot = VoiceSessionStateSnapshot(
       session: VoiceSession.idle(mode: initialPreference),
       transcript: _transcriptManager.state,
@@ -235,6 +264,7 @@ class VoiceSessionCoordinator {
       activePreference: initialPreference,
       endpointMode: _endpointConfig.mode,
       allowOnlineConsent: initialAllowOnlineConsent,
+      allowPersistTranscript: initialAllowPersistTranscript,
     );
 
     for (final adapter in _engineRegistry.allAdapters) {
@@ -250,6 +280,10 @@ class VoiceSessionCoordinator {
 
   bool get isDisposed => _disposed;
 
+  int get bufferedAudioSampleCount => _audioVad.ringBuffer.length;
+
+  String? get boundUserId => _boundUserId;
+
   Future<void> initializeDiagnostics() async {
     if (_disposed) return;
     await _refreshDiagnosticsData(locale: _snapshot.session.locale);
@@ -262,9 +296,18 @@ class VoiceSessionCoordinator {
     bool clearTranscript = false,
     bool? allowOnlineConsent,
     String locale = 'vi-VN',
+    String? userId,
   }) async {
     if (_disposed) {
       return VoiceStartResult.rejected(reason: 'coordinator_disposed');
+    }
+    final normalizedUserId = userId?.trim();
+    if (normalizedUserId != null && normalizedUserId.isNotEmpty) {
+      if (_boundUserId != null && _boundUserId != normalizedUserId) {
+        await onUserAccountChangedOrSignedOut(newUserId: normalizedUserId);
+      } else {
+        _boundUserId = normalizedUserId;
+      }
     }
     if (_isStartInFlight || _snapshot.session.phase.blocksNewStart) {
       final busyReason = _snapshot.session.phase == VoiceSessionPhase.finalizing
@@ -286,9 +329,11 @@ class VoiceSessionCoordinator {
       const attemptId = 1;
       _generationToken += 1;
       final genToken = _generationToken;
+      _inFlightFailureKey = null;
 
       _cancelAllTimers();
       _resetAcousticTrackers();
+      _audioVad.reset();
       _transcriptManager.beginTurn(
         sessionId: sessionId,
         attemptId: attemptId,
@@ -342,6 +387,13 @@ class VoiceSessionCoordinator {
               sessionId: sessionId,
               attemptId: attemptId,
             );
+            if (_isStaleSession(sessionId, attemptId, genToken)) {
+              return VoiceStartResult.rejected(
+                reason: 'cancelled_during_permission_request',
+                sessionId: sessionId,
+                attemptId: attemptId,
+              );
+            }
           }
           return VoiceStartResult.accepted(
             sessionId: sessionId,
@@ -489,7 +541,11 @@ class VoiceSessionCoordinator {
     _preparingTimer?.cancel();
 
     // Strict FSM: listening -> finalizing (NEVER directly to review).
-    _transitionPhase(VoiceSessionPhase.finalizing, eventNote: 'stop_requested');
+    _transitionPhase(
+      VoiceSessionPhase.finalizing,
+      processingStage: VoiceProcessingStage.endpointing,
+      eventNote: 'stop_requested',
+    );
     _armFinalizingTimer(sessionId, attemptId, genToken);
 
     if (engineId != null) {
@@ -499,6 +555,41 @@ class VoiceSessionCoordinator {
       }
     }
     return true;
+  }
+
+  /// Feeds a raw PCM16 frame through the bounded ring buffer and adaptive VAD.
+  VadFrameResult? feedPcm16AudioFrame(
+    List<int> samples, {
+    int sampleRateHz = PcmAudioFormatConfig.canonicalSampleRateHz,
+    int channels = PcmAudioFormatConfig.canonicalChannels,
+  }) {
+    if (_disposed) return null;
+    final current = _snapshot.session;
+    if (current.terminalOutcome.isTerminal ||
+        (current.phase != VoiceSessionPhase.listening &&
+            current.phase != VoiceSessionPhase.preparing)) {
+      return null;
+    }
+    final nowMs = _clock.elapsedMilliseconds;
+    final vadRes = _audioVad.processPcm16Frame(
+      samples,
+      sampleRateHz: sampleRateHz,
+      monotonicTimestampMs: nowMs,
+      channels: channels,
+    );
+    _hasReceivedRms = true;
+    if (vadRes.isSpeech) {
+      _hasSpeechStarted = true;
+      _speechStartedMs ??= nowMs;
+      _lastAcousticActivityMs = nowMs;
+    }
+    final waveform = VoiceWaveformSample.fromPcmEnergy(
+      vadRes.energyDbfs,
+      monotonicTimestampMs: nowMs,
+    );
+    _updateSession(_snapshot.session, waveform: waveform);
+    _scheduleAutoEndpointCheckIfNeeded();
+    return vadRes;
   }
 
   Future<bool> cancelSession({
@@ -513,7 +604,12 @@ class VoiceSessionCoordinator {
     }
 
     _generationToken += 1;
+    _inFlightFailureKey = null;
     _cancelAllTimers();
+    _audioVad.reset();
+    if (!_snapshot.allowPersistTranscript) {
+      _transcriptManager.clear();
+    }
 
     final attemptId = _snapshot.session.attemptId;
     final engineId = _snapshot.session.engineId;
@@ -530,6 +626,7 @@ class VoiceSessionCoordinator {
         terminalOutcome: VoiceTerminalOutcome.cancelled,
         isAwaitingExternalActivity: false,
         generationToken: _generationToken,
+        processingStage: VoiceProcessingStage.none,
       ),
       waveform: VoiceWaveformSample.silent(
         monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -628,8 +725,29 @@ class VoiceSessionCoordinator {
 
   /// Handles background/foreground transitions without killing OS permission/dialog flows.
   Future<void> onAppLifecycleChanged(bool isBackgrounded) async {
-    if (_disposed || !isBackgrounded) {
+    if (_disposed) return;
+    if (!isBackgrounded) {
       // Never auto-restart the microphone when returning to foreground.
+      // However, if a session is still active (e.g. external dialog/permission) and
+      // OS mic permission was revoked while backgrounded, abort immediately.
+      final active = _snapshot.session;
+      if (!active.terminalOutcome.isTerminal &&
+          (active.phase == VoiceSessionPhase.listening ||
+              active.phase == VoiceSessionPhase.preparing) &&
+          _permissionChecker != null) {
+        final stillGranted = await _permissionChecker(
+          sessionId: active.sessionId,
+          attemptId: active.attemptId,
+        );
+        if (!stillGranted &&
+            !_isStaleSession(
+              active.sessionId,
+              active.attemptId,
+              active.generationToken,
+            )) {
+          await onMicrophonePermissionRevoked();
+        }
+      }
       return;
     }
     final current = _snapshot.session;
@@ -641,7 +759,9 @@ class VoiceSessionCoordinator {
     }
 
     _generationToken += 1;
+    _inFlightFailureKey = null;
     _cancelAllTimers();
+    _audioVad.reset();
     final sessionId = current.sessionId;
     final attemptId = current.attemptId;
     final engineId = current.engineId;
@@ -668,6 +788,7 @@ class VoiceSessionCoordinator {
           current.phase == VoiceSessionPhase.preparing) {
         _transitionPhase(
           VoiceSessionPhase.finalizing,
+          processingStage: VoiceProcessingStage.endpointing,
           eventNote: 'background_preserve_transcript',
           emitNow: false,
         );
@@ -687,6 +808,7 @@ class VoiceSessionCoordinator {
           lastErrorMessageVi:
               VoiceErrorKind.interruptedByBackground.friendlyMessageVi,
           generationToken: _generationToken,
+          processingStage: VoiceProcessingStage.none,
         ),
         waveform: VoiceWaveformSample.silent(
           monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -712,6 +834,7 @@ class VoiceSessionCoordinator {
         lastErrorMessageVi:
             VoiceErrorKind.interruptedByBackground.friendlyMessageVi,
         generationToken: _generationToken,
+        processingStage: VoiceProcessingStage.none,
       ),
       waveform: VoiceWaveformSample.silent(
         monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -721,8 +844,78 @@ class VoiceSessionCoordinator {
     );
   }
 
-  /// Clears active sessions and in-memory transcript when switching accounts or signing out.
-  Future<void> onUserAccountChangedOrSignedOut() async {
+  /// Aborts active capture cleanly if OS microphone permission is revoked mid-session.
+  Future<void> onMicrophonePermissionRevoked({
+    bool permanentlyDenied = false,
+  }) async {
+    if (_disposed) return;
+    final current = _snapshot.session;
+    final errKind = permanentlyDenied
+        ? VoiceErrorKind.permissionPermanentlyDenied
+        : VoiceErrorKind.permissionDenied;
+
+    _snapshot = _snapshot.copyWith(
+      diagnostics: _snapshot.diagnostics.copyWith(hasMicPermission: false),
+    );
+
+    if (!current.phase.isActiveCapture || current.terminalOutcome.isTerminal) {
+      _emitSnapshot();
+      return;
+    }
+
+    _generationToken += 1;
+    _inFlightFailureKey = null;
+    _cancelAllTimers();
+    _audioVad.reset();
+    _transcriptManager.clear();
+
+    final engineId = current.engineId;
+    if (engineId != null) {
+      final adapter = _engineRegistry.adapterFor(engineId);
+      if (adapter != null) {
+        await adapter.cancelSession(
+          sessionId: current.sessionId,
+          attemptId: current.attemptId,
+        );
+      }
+    }
+
+    _recordTimeline(
+      'permissionRevokedMidSession',
+      VoiceSessionPhase.error,
+      engineId: engineId?.wireValue,
+      errorKind: errKind,
+    );
+    _updateSession(
+      _snapshot.session.copyWith(
+        phase: VoiceSessionPhase.error,
+        terminalOutcome: VoiceTerminalOutcome.error,
+        isAwaitingExternalActivity: false,
+        lastErrorKind: errKind,
+        lastErrorCode: permanentlyDenied
+            ? 'PERMISSION_PERMANENTLY_DENIED'
+            : 'PERMISSION_REVOKED',
+        lastErrorMessageVi: errKind.friendlyMessageVi,
+        generationToken: _generationToken,
+        processingStage: VoiceProcessingStage.none,
+      ),
+      waveform: VoiceWaveformSample.silent(
+        monotonicTimestampMs: _clock.elapsedMilliseconds,
+      ),
+      actionableHintVi: errKind.friendlyMessageVi,
+    );
+  }
+
+  /// Switches active UID safely; cancels session and wipes transcript/audio buffer on A -> B.
+  Future<void> onActiveUserChanged(String? nextUserId) async {
+    final cleaned = nextUserId?.trim();
+    final normalized = (cleaned == null || cleaned.isEmpty) ? null : cleaned;
+    if (normalized == _boundUserId) return;
+    await onUserAccountChangedOrSignedOut(newUserId: normalized);
+  }
+
+  /// Clears active sessions, audio buffers, and in-memory transcript when switching accounts or signing out.
+  Future<void> onUserAccountChangedOrSignedOut({String? newUserId}) async {
     if (_disposed) return;
     final current = _snapshot.session;
     if (current.phase.isActiveCapture &&
@@ -734,10 +927,19 @@ class VoiceSessionCoordinator {
       );
     }
     _generationToken += 1;
+    _inFlightFailureKey = null;
     _cancelAllTimers();
     _resetAcousticTrackers();
+    _audioVad.reset();
     _transcriptManager.clear();
     _timeline.clear();
+    _candidateEngines = const <VoiceEngineId>[];
+    _candidateIndex = 0;
+    _lastEnvironment = null;
+    final cleanedUid = newUserId?.trim();
+    _boundUserId = (cleanedUid == null || cleanedUid.isEmpty)
+        ? null
+        : cleanedUid;
     _updateSession(
       VoiceSession.idle(
         mode: _snapshot.activePreference,
@@ -776,11 +978,16 @@ class VoiceSessionCoordinator {
     if (_disposed || _snapshot.session.phase != VoiceSessionPhase.submitting) {
       return false;
     }
+    _audioVad.reset();
+    if (!_snapshot.allowPersistTranscript) {
+      _transcriptManager.clear();
+    }
     _recordTimeline('completed', VoiceSessionPhase.completed);
     _updateSession(
       _snapshot.session.copyWith(
         phase: VoiceSessionPhase.completed,
         terminalOutcome: VoiceTerminalOutcome.completed,
+        processingStage: VoiceProcessingStage.none,
       ),
       waveform: VoiceWaveformSample.silent(
         monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -814,9 +1021,11 @@ class VoiceSessionCoordinator {
       );
     }
     _generationToken += 1;
+    _inFlightFailureKey = null;
     _cancelAllTimers();
     _resetAcousticTrackers();
-    if (clearTranscript) {
+    _audioVad.reset();
+    if (clearTranscript || !_snapshot.allowPersistTranscript) {
       _transcriptManager.clear();
     }
     _updateSession(
@@ -856,6 +1065,19 @@ class VoiceSessionCoordinator {
     _emitSnapshot();
   }
 
+  void setAllowPersistTranscript(bool allowed) {
+    if (_disposed) return;
+    _transcriptManager.setPersistTranscriptConsent(allowed);
+    if (!allowed) {
+      _audioVad.reset();
+    }
+    _snapshot = _snapshot.copyWith(
+      allowPersistTranscript: allowed,
+      transcript: _transcriptManager.state,
+    );
+    _emitSnapshot();
+  }
+
   Future<void> resetCapabilities() async {
     if (_disposed) return;
     await _capabilityRepository.clearAll();
@@ -873,6 +1095,8 @@ class VoiceSessionCoordinator {
     _disposed = true;
     _generationToken += 1;
     _cancelAllTimers();
+    _audioVad.reset();
+    _transcriptManager.clear();
     for (final sub in _eventSubscriptions) {
       unawaited(sub.cancel());
     }
@@ -1096,6 +1320,9 @@ class VoiceSessionCoordinator {
     if (current.sessionId.isEmpty ||
         event.sessionId != current.sessionId ||
         event.attemptId != current.attemptId ||
+        current.generationToken != _generationToken ||
+        (event.generationToken != null &&
+            event.generationToken != current.generationToken) ||
         current.terminalOutcome.isTerminal) {
       return;
     }
@@ -1194,6 +1421,9 @@ class VoiceSessionCoordinator {
         }
       case VoiceEnvelopeEventType.readyForSpeech:
       case VoiceEnvelopeEventType.beginningOfSpeech:
+        if (_snapshot.session.phase == VoiceSessionPhase.finalizing) {
+          return;
+        }
         _preparingTimer?.cancel();
         final nowMs = coordinatorNowMs;
         final isBeginning =
@@ -1217,6 +1447,7 @@ class VoiceSessionCoordinator {
               phase: VoiceSessionPhase.listening,
               isAwaitingExternalActivity: false,
               readyAtMonotonicMs: readyAt,
+              processingStage: VoiceProcessingStage.none,
             ),
             waveform: nextWaveform,
             emitNow: false,
@@ -1242,8 +1473,11 @@ class VoiceSessionCoordinator {
         }
       case VoiceEnvelopeEventType.rmsChanged:
       case VoiceEnvelopeEventType.pcmEnergy:
+        if (_snapshot.session.phase == VoiceSessionPhase.finalizing) {
+          return;
+        }
         final rmsDb = event.rmsDb;
-        if (rmsDb != null) {
+        if (rmsDb != null && rmsDb.isFinite) {
           _hasReceivedRms = true;
           final sample =
               event.eventType == VoiceEnvelopeEventType.pcmEnergy ||
@@ -1324,6 +1558,7 @@ class VoiceSessionCoordinator {
           _autoEndpointTimer?.cancel();
           _transitionPhase(
             VoiceSessionPhase.finalizing,
+            processingStage: VoiceProcessingStage.endpointing,
             engineId: event.engineId,
             eventNote: 'end_of_speech',
           );
@@ -1347,6 +1582,10 @@ class VoiceSessionCoordinator {
         );
       case VoiceEnvelopeEventType.cancelled:
         _cancelAllTimers();
+        _audioVad.reset();
+        if (!_snapshot.allowPersistTranscript) {
+          _transcriptManager.clear();
+        }
         _recordTimeline(
           'cancelledByEngine',
           VoiceSessionPhase.cancelled,
@@ -1357,6 +1596,7 @@ class VoiceSessionCoordinator {
             phase: VoiceSessionPhase.cancelled,
             terminalOutcome: VoiceTerminalOutcome.cancelled,
             isAwaitingExternalActivity: false,
+            processingStage: VoiceProcessingStage.none,
           ),
           waveform: VoiceWaveformSample.silent(
             monotonicTimestampMs: coordinatorNowMs,
@@ -1406,19 +1646,33 @@ class VoiceSessionCoordinator {
 
   void _handleFinalResultEvent(VoiceEnvelopeEvent event) {
     _cancelAllTimers();
+    _audioVad.reset();
     final coordinatorNowMs = _clock.elapsedMilliseconds;
 
-    // Enforce strict FSM path through finalizing before entering review/error.
+    // Enforce strict FSM path through finalizing (decoding -> parsing) before entering review/error.
     if (_snapshot.session.phase == VoiceSessionPhase.preparing ||
         _snapshot.session.phase == VoiceSessionPhase.requestingPermission ||
         _snapshot.session.phase == VoiceSessionPhase.listening) {
       _transitionPhase(
         VoiceSessionPhase.finalizing,
+        processingStage: VoiceProcessingStage.decoding,
         engineId: event.engineId,
         eventNote: 'final_result_transition',
         emitNow: false,
       );
+    } else if (_snapshot.session.phase == VoiceSessionPhase.finalizing) {
+      _updateSession(
+        _snapshot.session.copyWith(
+          processingStage: VoiceProcessingStage.decoding,
+        ),
+        emitNow: false,
+      );
     }
+
+    _updateSession(
+      _snapshot.session.copyWith(processingStage: VoiceProcessingStage.parsing),
+      emitNow: false,
+    );
 
     _transcriptManager.onFinal(
       sessionId: event.sessionId,
@@ -1445,6 +1699,7 @@ class VoiceSessionCoordinator {
           lastErrorKind: VoiceErrorKind.noMatch,
           lastErrorCode: 'NO_MATCH',
           lastErrorMessageVi: VoiceErrorKind.noMatch.friendlyMessageVi,
+          processingStage: VoiceProcessingStage.none,
         ),
         waveform: VoiceWaveformSample.silent(
           monotonicTimestampMs: coordinatorNowMs,
@@ -1478,6 +1733,7 @@ class VoiceSessionCoordinator {
         finalAtMonotonicMs: coordinatorNowMs,
         isAwaitingExternalActivity: false,
         clearLastError: true,
+        processingStage: VoiceProcessingStage.none,
       ),
       waveform: VoiceWaveformSample.silent(
         monotonicTimestampMs: coordinatorNowMs,
@@ -1493,12 +1749,19 @@ class VoiceSessionCoordinator {
   }) async {
     if (_disposed || _snapshot.session.terminalOutcome.isTerminal) return;
 
+    final current = _snapshot.session;
+    final failureKey =
+        '${current.sessionId}:${current.attemptId}:${current.generationToken}';
+    if (_inFlightFailureKey == failureKey) {
+      return;
+    }
+    _inFlightFailureKey = failureKey;
+
     _preparingTimer?.cancel();
     _finalizingTimer?.cancel();
     _maxUtteranceTimer?.cancel();
     _autoEndpointTimer?.cancel();
 
-    final current = _snapshot.session;
     final engineId = current.engineId;
 
     if (engineId != null && _lastEnvironment != null) {
@@ -1532,6 +1795,7 @@ class VoiceSessionCoordinator {
             errorKind == VoiceErrorKind.clientError ||
             errorKind == VoiceErrorKind.serverError) &&
         _transcriptManager.effectiveText.trim().isNotEmpty) {
+      _audioVad.reset();
       _transcriptManager.onFinal(
         sessionId: current.sessionId,
         attemptId: current.attemptId,
@@ -1551,6 +1815,7 @@ class VoiceSessionCoordinator {
           terminalOutcome: VoiceTerminalOutcome.finalResult,
           finalAtMonotonicMs: _clock.elapsedMilliseconds,
           isAwaitingExternalActivity: false,
+          processingStage: VoiceProcessingStage.none,
         ),
         waveform: VoiceWaveformSample.silent(
           monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -1577,6 +1842,8 @@ class VoiceSessionCoordinator {
         return;
       }
       final nextAttemptId = current.attemptId + 1;
+      _inFlightFailureKey = null;
+      _audioVad.reset();
       _transcriptManager.beginTurn(
         sessionId: current.sessionId,
         attemptId: nextAttemptId,
@@ -1599,6 +1866,7 @@ class VoiceSessionCoordinator {
           isAwaitingExternalActivity: false,
           lastErrorKind: errorKind,
           lastErrorCode: errorCode,
+          processingStage: VoiceProcessingStage.none,
         ),
         actionableHintVi: errorKind.friendlyMessageVi,
       );
@@ -1641,6 +1909,8 @@ class VoiceSessionCoordinator {
         }
         _candidateIndex += 1;
         final nextAttemptId = current.attemptId + 1;
+        _inFlightFailureKey = null;
+        _audioVad.reset();
         _transcriptManager.beginTurn(
           sessionId: current.sessionId,
           attemptId: nextAttemptId,
@@ -1661,6 +1931,7 @@ class VoiceSessionCoordinator {
             fallbackCount: current.fallbackCount + 1,
             lastProcessedSequence: 0,
             isAwaitingExternalActivity: false,
+            processingStage: VoiceProcessingStage.none,
           ),
           emitNow: false,
         );
@@ -1675,6 +1946,26 @@ class VoiceSessionCoordinator {
           attemptId: nextAttemptId,
           genToken: current.generationToken,
         );
+        return;
+      }
+    }
+
+    if (engineId != null &&
+        (errorKind == VoiceErrorKind.permissionDenied ||
+            errorKind == VoiceErrorKind.permissionPermanentlyDenied ||
+            errorKind == VoiceErrorKind.audioFocusLost ||
+            errorKind == VoiceErrorKind.microphoneInUse ||
+            errorKind == VoiceErrorKind.audioError)) {
+      final adapter = _engineRegistry.adapterFor(engineId);
+      await adapter?.cancelSession(
+        sessionId: current.sessionId,
+        attemptId: current.attemptId,
+      );
+      if (_isStaleSession(
+        current.sessionId,
+        current.attemptId,
+        current.generationToken,
+      )) {
         return;
       }
     }
@@ -1700,6 +1991,10 @@ class VoiceSessionCoordinator {
         : errorKind.friendlyMessageVi;
 
     _cancelAllTimers();
+    _audioVad.reset();
+    if (!_snapshot.allowPersistTranscript) {
+      _transcriptManager.clear();
+    }
     _recordTimeline(
       'terminalError',
       VoiceSessionPhase.error,
@@ -1715,6 +2010,7 @@ class VoiceSessionCoordinator {
         lastErrorKind: errorKind,
         lastErrorCode: errorCode ?? errorKind.name.toUpperCase(),
         lastErrorMessageVi: resolvedMessage,
+        processingStage: VoiceProcessingStage.none,
       ),
       waveform: VoiceWaveformSample.silent(
         monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -1753,6 +2049,7 @@ class VoiceSessionCoordinator {
         if (_isStaleSession(sessionId, attemptId, genToken)) return;
         if (_snapshot.session.phase != VoiceSessionPhase.finalizing) return;
 
+        _audioVad.reset();
         final engineId = _snapshot.session.engineId;
         if (engineId != null) {
           final adapter = _engineRegistry.adapterFor(engineId);
@@ -1784,6 +2081,7 @@ class VoiceSessionCoordinator {
               terminalOutcome: VoiceTerminalOutcome.finalResult,
               finalAtMonotonicMs: _clock.elapsedMilliseconds,
               isAwaitingExternalActivity: false,
+              processingStage: VoiceProcessingStage.none,
             ),
             waveform: VoiceWaveformSample.silent(
               monotonicTimestampMs: _clock.elapsedMilliseconds,
@@ -1902,7 +2200,7 @@ class VoiceSessionCoordinator {
       );
     }
     final hasDangling = RegExp(
-      r'\b(?:và|với|cùng|rồi|thêm|hoặc|chia|gồm|lúc|vào|hết|mất|giá|khoảng|tầm|từ|sang|cho|ở|tại)$',
+      r'(?<![\p{L}\p{N}])(?:và|với|cùng|rồi|thêm|hoặc|chia|gồm|lúc|vào|hết|mất|giá|khoảng|tầm|từ|sang|cho|ở|tại)$',
       caseSensitive: false,
       unicode: true,
     ).hasMatch(text);
@@ -1930,9 +2228,15 @@ class VoiceSessionCoordinator {
       locale: locale,
       audioRoute: _snapshot.session.audioRoute,
       isNetworkAvailable: true,
-      isGoogleSpeechAvailable: googleCheck?.isAvailable ?? false,
-      isAndroidOnDeviceAvailable: onDeviceCheck?.isAvailable ?? false,
-      isSystemDialogAvailable: dialogCheck?.isAvailable ?? false,
+      isGoogleSpeechAvailable:
+          (googleCheck?.isAvailable ?? false) &&
+          (googleCheck?.supportsVietnamese ?? false),
+      isAndroidOnDeviceAvailable:
+          (onDeviceCheck?.isAvailable ?? false) &&
+          (onDeviceCheck?.supportsVietnamese ?? false),
+      isSystemDialogAvailable:
+          (dialogCheck?.isAvailable ?? false) &&
+          (dialogCheck?.supportsVietnamese ?? false),
       nowEpochMs: _clock.wallNow.millisecondsSinceEpoch,
     );
   }
@@ -1958,7 +2262,7 @@ class VoiceSessionCoordinator {
             .toList(growable: false) ??
         const <String>[];
     final adapterEngines = checks.entries
-        .where((e) => e.value.isAvailable)
+        .where((e) => e.value.isAvailable && e.value.supportsVietnamese)
         .map((e) => e.key.wireValue);
     final available = <String>{
       ...nativeEngines,
@@ -2013,6 +2317,7 @@ class VoiceSessionCoordinator {
   bool _transitionPhase(
     VoiceSessionPhase nextPhase, {
     bool? isAwaitingExternalActivity,
+    VoiceProcessingStage? processingStage,
     String? engineId,
     VoiceErrorKind? errorKind,
     String? eventNote,
@@ -2032,6 +2337,11 @@ class VoiceSessionCoordinator {
       current.copyWith(
         phase: nextPhase,
         isAwaitingExternalActivity: isAwaitingExternalActivity,
+        processingStage:
+            processingStage ??
+            (nextPhase == VoiceSessionPhase.finalizing
+                ? current.processingStage
+                : VoiceProcessingStage.none),
       ),
       emitNow: emitNow,
     );

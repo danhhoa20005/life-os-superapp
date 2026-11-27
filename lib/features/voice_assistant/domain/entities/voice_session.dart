@@ -83,7 +83,6 @@ enum VoiceSessionPhase {
       VoiceSessionPhase.review,
       VoiceSessionPhase.cancelled,
       VoiceSessionPhase.error,
-      VoiceSessionPhase.idle,
     },
     VoiceSessionPhase.review: <VoiceSessionPhase>{
       VoiceSessionPhase.review,
@@ -145,6 +144,9 @@ enum VoiceSessionPhase {
     };
   }
 }
+
+/// Fine-grained processing stage inside [VoiceSessionPhase.finalizing].
+enum VoiceProcessingStage { none, endpointing, decoding, parsing }
 
 /// Terminal outcome recorded at most once per voice session/attempt.
 enum VoiceTerminalOutcome {
@@ -325,6 +327,7 @@ class VoiceSession extends Equatable {
   final VoiceAudioRoute audioRoute;
   final String locale;
   final int generationToken;
+  final VoiceProcessingStage processingStage;
 
   const VoiceSession({
     required this.sessionId,
@@ -349,6 +352,7 @@ class VoiceSession extends Equatable {
     this.audioRoute = VoiceAudioRoute.builtInMic,
     this.locale = 'vi-VN',
     this.generationToken = 0,
+    this.processingStage = VoiceProcessingStage.none,
   });
 
   const VoiceSession.idle({
@@ -373,7 +377,10 @@ class VoiceSession extends Equatable {
        lastErrorCode = null,
        lastErrorMessageVi = null,
        lastProcessedSequence = 0,
-       isAwaitingExternalActivity = false;
+       isAwaitingExternalActivity = false,
+       processingStage = VoiceProcessingStage.none;
+
+  bool get isConfirmed => phase == VoiceSessionPhase.completed;
 
   int? get timeToReadyMs {
     final start = startedAtMonotonicMs;
@@ -424,6 +431,7 @@ class VoiceSession extends Equatable {
     VoiceAudioRoute? audioRoute,
     String? locale,
     int? generationToken,
+    VoiceProcessingStage? processingStage,
   }) {
     return VoiceSession(
       sessionId: sessionId ?? this.sessionId,
@@ -462,6 +470,7 @@ class VoiceSession extends Equatable {
       audioRoute: audioRoute ?? this.audioRoute,
       locale: locale ?? this.locale,
       generationToken: generationToken ?? this.generationToken,
+      processingStage: processingStage ?? this.processingStage,
     );
   }
 
@@ -489,5 +498,6 @@ class VoiceSession extends Equatable {
     audioRoute,
     locale,
     generationToken,
+    processingStage,
   ];
 }

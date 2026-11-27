@@ -33,21 +33,36 @@ class VoiceAssistantBloc
     });
 
     on<VoiceAssistantInitialized>(_onInitialized, transformer: droppable());
-    on<VoiceStartRequested>(_onStartRequested);
-    on<VoiceStopRequested>(_onStopRequested);
-    on<VoiceCancelRequested>(_onCancelRequested);
-    on<VoiceRetryRequested>(_onRetryRequested);
+    on<VoiceStartRequested>(_onStartRequested, transformer: sequential());
+    on<VoiceStopRequested>(_onStopRequested, transformer: sequential());
+    on<VoiceCancelRequested>(_onCancelRequested, transformer: sequential());
+    on<VoiceRetryRequested>(_onRetryRequested, transformer: sequential());
     on<VoiceTranscriptEdited>(_onTranscriptEdited);
     on<VoicePreferenceChanged>(_onPreferenceChanged);
     on<VoiceEndpointModeChanged>(_onEndpointModeChanged);
     on<VoiceOnlineConsentChanged>(_onOnlineConsentChanged);
-    on<VoicePermissionCallbackReceived>(_onPermissionCallbackReceived);
-    on<VoiceAppLifecycleChanged>(_onAppLifecycleChanged);
-    on<VoiceAccountResetRequested>(_onAccountResetRequested);
+    on<VoicePersistTranscriptConsentChanged>(_onPersistConsentChanged);
+    on<VoicePermissionCallbackReceived>(
+      _onPermissionCallbackReceived,
+      transformer: sequential(),
+    );
+    on<VoicePermissionRevoked>(_onPermissionRevoked, transformer: sequential());
+    on<VoiceAppLifecycleChanged>(
+      _onAppLifecycleChanged,
+      transformer: sequential(),
+    );
+    on<VoiceAccountResetRequested>(
+      _onAccountResetRequested,
+      transformer: sequential(),
+    );
+    on<VoiceActiveUserChanged>(_onActiveUserChanged, transformer: sequential());
     on<VoiceSubmitStarted>(_onSubmitStarted);
     on<VoiceSubmitCompleted>(_onSubmitCompleted);
     on<VoiceSubmitReverted>(_onSubmitReverted);
-    on<VoiceResetToIdleRequested>(_onResetToIdleRequested);
+    on<VoiceResetToIdleRequested>(
+      _onResetToIdleRequested,
+      transformer: sequential(),
+    );
     on<VoiceCapabilitiesResetRequested>(_onCapabilitiesResetRequested);
     on<VoiceDiagnosticsRefreshed>(_onDiagnosticsRefreshed);
     on<VoiceModelsRefreshRequested>(_onModelsRefreshRequested);
@@ -84,6 +99,7 @@ class VoiceAssistantBloc
       clearTranscript: event.clearTranscript,
       allowOnlineConsent: event.allowOnlineConsent,
       locale: event.locale,
+      userId: event.userId,
     );
     emit(
       state.copyWith(
@@ -167,6 +183,14 @@ class VoiceAssistantBloc
     emit(state.copyWith(snapshot: _coordinator.currentSnapshot));
   }
 
+  void _onPersistConsentChanged(
+    VoicePersistTranscriptConsentChanged event,
+    Emitter<VoiceAssistantState> emit,
+  ) {
+    _coordinator.setAllowPersistTranscript(event.allowed);
+    emit(state.copyWith(snapshot: _coordinator.currentSnapshot));
+  }
+
   Future<void> _onPermissionCallbackReceived(
     VoicePermissionCallbackReceived event,
     Emitter<VoiceAssistantState> emit,
@@ -177,6 +201,16 @@ class VoiceAssistantBloc
       granted: event.granted,
       permanentlyDenied: event.permanentlyDenied,
       isForegroundFocused: event.isForegroundFocused,
+    );
+    emit(state.copyWith(snapshot: _coordinator.currentSnapshot));
+  }
+
+  Future<void> _onPermissionRevoked(
+    VoicePermissionRevoked event,
+    Emitter<VoiceAssistantState> emit,
+  ) async {
+    await _coordinator.onMicrophonePermissionRevoked(
+      permanentlyDenied: event.permanentlyDenied,
     );
     emit(state.copyWith(snapshot: _coordinator.currentSnapshot));
   }
@@ -193,7 +227,19 @@ class VoiceAssistantBloc
     VoiceAccountResetRequested event,
     Emitter<VoiceAssistantState> emit,
   ) async {
-    await _coordinator.onUserAccountChangedOrSignedOut();
+    await _coordinator.onUserAccountChangedOrSignedOut(
+      newUserId: event.newUserId,
+    );
+    emit(
+      state.copyWith(snapshot: _coordinator.currentSnapshot, clearToast: true),
+    );
+  }
+
+  Future<void> _onActiveUserChanged(
+    VoiceActiveUserChanged event,
+    Emitter<VoiceAssistantState> emit,
+  ) async {
+    await _coordinator.onActiveUserChanged(event.userId);
     emit(
       state.copyWith(snapshot: _coordinator.currentSnapshot, clearToast: true),
     );
@@ -330,18 +376,30 @@ class VoiceAssistantBloc
     Emitter<VoiceAssistantState> emit,
   ) async {
     emit(state.copyWith(isModelOperationBusy: true, clearToast: true));
-    await _modelRepository.deleteModel(event.modelId);
-    final models = await _modelRepository.listModels();
-    await _coordinator.refreshDiagnostics();
-    emit(
-      state.copyWith(
-        snapshot: _coordinator.currentSnapshot,
-        models: models,
-        isModelOperationBusy: false,
-        toastMessageVi: 'Đã gỡ gói mô hình Offline.',
-        isToastError: false,
-      ),
-    );
+    try {
+      await _modelRepository.deleteModel(event.modelId);
+      final models = await _modelRepository.listModels();
+      await _coordinator.refreshDiagnostics();
+      emit(
+        state.copyWith(
+          snapshot: _coordinator.currentSnapshot,
+          models: models,
+          isModelOperationBusy: false,
+          toastMessageVi: 'Đã gỡ gói mô hình Offline.',
+          isToastError: false,
+        ),
+      );
+    } catch (_) {
+      final models = await _modelRepository.listModels();
+      emit(
+        state.copyWith(
+          models: models,
+          isModelOperationBusy: false,
+          toastMessageVi: 'Không thể gỡ gói mô hình Offline lúc này.',
+          isToastError: true,
+        ),
+      );
+    }
   }
 
   Future<void> _onModelRollbackRequested(
@@ -349,20 +407,32 @@ class VoiceAssistantBloc
     Emitter<VoiceAssistantState> emit,
   ) async {
     emit(state.copyWith(isModelOperationBusy: true, clearToast: true));
-    final ok = await _modelRepository.rollbackModel(event.modelId);
-    final models = await _modelRepository.listModels();
-    await _coordinator.refreshDiagnostics();
-    emit(
-      state.copyWith(
-        snapshot: _coordinator.currentSnapshot,
-        models: models,
-        isModelOperationBusy: false,
-        toastMessageVi: ok
-            ? 'Đã khôi phục phiên bản mô hình trước đó.'
-            : 'Không có bản sao lưu mô hình hợp lệ để khôi phục.',
-        isToastError: !ok,
-      ),
-    );
+    try {
+      final ok = await _modelRepository.rollbackModel(event.modelId);
+      final models = await _modelRepository.listModels();
+      await _coordinator.refreshDiagnostics();
+      emit(
+        state.copyWith(
+          snapshot: _coordinator.currentSnapshot,
+          models: models,
+          isModelOperationBusy: false,
+          toastMessageVi: ok
+              ? 'Đã khôi phục phiên bản mô hình trước đó.'
+              : 'Không có bản sao lưu mô hình hợp lệ để khôi phục.',
+          isToastError: !ok,
+        ),
+      );
+    } catch (_) {
+      final models = await _modelRepository.listModels();
+      emit(
+        state.copyWith(
+          models: models,
+          isModelOperationBusy: false,
+          toastMessageVi: 'Không thể khôi phục phiên bản mô hình trước đó.',
+          isToastError: true,
+        ),
+      );
+    }
   }
 
   void _onToastCleared(
@@ -388,7 +458,7 @@ class VoiceAssistantBloc
 
   @override
   Future<void> close() async {
-    unawaited(_snapshotSubscription?.cancel());
+    await _snapshotSubscription?.cancel();
     _snapshotSubscription = null;
     if (_disposeCoordinatorOnClose) {
       await _coordinator.dispose();
