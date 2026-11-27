@@ -14,6 +14,8 @@ permissions:
 jobs:
   verify-flutter-and-android-flavors:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -84,6 +86,8 @@ jobs:
 
   verify-cloud-functions:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: functions
@@ -108,6 +112,8 @@ jobs:
 
   verify-firebase-emulator:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -133,9 +139,51 @@ jobs:
         run: |
           firebase emulators:exec --only auth,firestore --project demo-life-os "node --test --test-concurrency=1 firebase/rules_tests/run_emulator_rules_tests.mjs functions/lib/test/realtime_banking.test.js functions/lib/test/family_invites.test.js functions/lib/test/account_deletion.test.js functions/lib/test/reconciliation_audit.test.js functions/lib/test/firestore_emulator.test.js"
 
+  verify-supply-chain-and-sbom:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Enforce Fork PR Secret Isolation Policy (X02.05 / X12.02)
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::notice::Fork PR detected (${{ github.event.pull_request.head.repo.full_name }}). Verification runs with least-privilege permissions (contents: read) and zero signing/deploy secrets."
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify CycloneDX 1.5 SBOM, Secret Patterns, Static Android Readiness & npm audit
+        run: python scripts/generate_sbom_and_supply_chain_audit.py --check
+
+      - name: Upload CycloneDX SBOM & Supply Chain Audit Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: supply-chain-sbom-${{ github.sha }}
+          path: |
+            docs/upgrade_v2/SBOM_CYCLONEDX.json
+            docs/upgrade_v2/SUPPLY_CHAIN_AND_STATIC_SCAN_REPORT.md
+          retention-days: 30
+          if-no-files-found: error
+
   publish-android-ota-release:
-    needs: [verify-flutter-and-android-flavors, verify-cloud-functions, verify-firebase-emulator]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [verify-flutter-and-android-flavors, verify-cloud-functions, verify-firebase-emulator, verify-supply-chain-and-sbom]
+    # Security Policy (X02.05 / X12.04): Signing & deploy secrets MUST NEVER be exposed to pull_request or fork PR builds.
+    # Release signing runs strictly on verified tag pushes (`refs/tags/v*`) from the main repository (never fork PRs:
+    # `github.event.pull_request.head.repo.full_name == github.repository`).
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: write
