@@ -2,7 +2,13 @@ import * as assert from "node:assert/strict";
 import * as net from "node:net";
 import { describe, it } from "node:test";
 import * as admin from "firebase-admin";
-import { FcmMulticastResult, FcmPushSender, RealtimeBankingCoordinator } from "../bankingEngine";
+import {
+  FcmMulticastResult,
+  FcmPushSender,
+  NEUTRAL_OS_PUSH_BODY,
+  NEUTRAL_OS_PUSH_TITLE,
+  RealtimeBankingCoordinator
+} from "../bankingEngine";
 import { FirestoreAdminBankingStore } from "../firestoreStore";
 import { deleteServerOnlyUserAccountData } from "../index";
 import { computeHmacSha256Hex } from "../security";
@@ -29,7 +35,13 @@ function isPortOpen(host: string, port: number): Promise<boolean> {
 
 class EmulatorMockFcm implements FcmPushSender {
   public sentCount = 0;
-  public calls: Array<{ tokens: readonly string[]; data: Record<string, string> }> = [];
+  public calls: Array<{
+    tokens: readonly string[];
+    title: string;
+    body: string;
+    lockscreenPrivate: boolean;
+    data: Record<string, string>;
+  }> = [];
   public transientFailuresByToken = new Map<string, string>();
 
   async sendToUserDevices(params: {
@@ -41,7 +53,13 @@ class EmulatorMockFcm implements FcmPushSender {
     soundEnabled: boolean;
     data: Record<string, string>;
   }): Promise<FcmMulticastResult> {
-    this.calls.push({ tokens: params.tokens, data: params.data });
+    this.calls.push({
+      tokens: params.tokens,
+      title: params.title,
+      body: params.body,
+      lockscreenPrivate: params.lockscreenPrivate,
+      data: params.data
+    });
     const succeededTokens: string[] = [];
     const failedTokens: Record<string, string> = {};
     let retryableError: string | undefined;
@@ -797,6 +815,238 @@ describe("Live Cloud Firestore Emulator Integration — FirestoreAdminBankingSto
       const purgeRes = await coordinator.purgeExpiredInboxRecords(nowMs + 8 * 86_400_000, 100);
       assert.ok(purgeRes.purged >= 2);
       assert.equal(await store.getInboxEvent(hUnlinked.providerEventKey!), null);
+    } finally {
+      await app.delete();
+    }
+  });
+
+  it("BANK-07 & BANK-08 — Real Firestore backfill job lease fencing, strict response/account/currency validation & privacy-neutral FCM device filtering", async (t) => {
+    const emu = resolveEmulatorEndpoint();
+    const reachable = await isPortOpen(emu.host, emu.port);
+    if (!reachable) {
+      t.skip(`Firestore Emulator on ${emu.raw} is not running`);
+      return;
+    }
+
+    process.env.FIRESTORE_EMULATOR_HOST = emu.raw;
+    const app = admin.initializeApp({ projectId: "demo-life-os" }, `emu_bank07_08_${Date.now()}`);
+    try {
+      const db = app.firestore();
+      const store = new FirestoreAdminBankingStore(db);
+      const fcm = new EmulatorMockFcm();
+      const secret = "emulator_hmac_secret_2026_bank07_bank08_verified";
+      const coordinator = new RealtimeBankingCoordinator(store, fcm, () => secret);
+      const nowMs = Date.now();
+      const uid = `u_b07_08_${nowMs}`;
+      const accNum = `077${nowMs.toString().slice(-7)}`;
+
+      await db.collection("users").doc(uid).collection("wallets").doc("w_b07").set({
+        id: "w_b07",
+        ownerId: uid,
+        name: "VCB BANK07",
+        type: "bank",
+        balanceMinor: 5000000,
+        isEstimatedBalance: true
+      });
+
+      // Legacy prefs with hideAmountOnLockscreen=false MUST STILL emit neutral OS banner!
+      await db.collection("users").doc(uid).collection("notification_preferences").doc("settings").set({
+        notifyCredit: true,
+        notifyDebit: true,
+        minAmountMinor: 0,
+        hideAmountOnLockscreen: false,
+        hideCounterpartyAndContent: false,
+        soundEnabled: true,
+        mutedConnectionIds: [],
+        notifyUnverified: true
+      });
+
+      // Seed active, disabled, cross-owner, expired, and logged-out devices in Firestore
+      await Promise.all([
+        db.collection("users").doc(uid).collection("devices").doc("dev_active").set({
+          deviceId: "dev_active",
+          ownerId: uid,
+          fcmToken: "emu_b08_active_tok",
+          platform: "android",
+          pushEnabled: true,
+          updatedAt: admin.firestore.Timestamp.fromMillis(nowMs)
+        }),
+        db.collection("users").doc(uid).collection("devices").doc("dev_disabled").set({
+          deviceId: "dev_disabled",
+          ownerId: uid,
+          fcmToken: "emu_b08_disabled_tok",
+          platform: "android",
+          pushEnabled: false,
+          updatedAt: admin.firestore.Timestamp.fromMillis(nowMs)
+        }),
+        db.collection("users").doc(uid).collection("devices").doc("dev_wrong_owner").set({
+          deviceId: "dev_wrong_owner",
+          ownerId: `${uid}_other`,
+          fcmToken: "emu_b08_wrong_owner_tok",
+          platform: "android",
+          pushEnabled: true,
+          updatedAt: admin.firestore.Timestamp.fromMillis(nowMs)
+        }),
+        db.collection("users").doc(uid).collection("devices").doc("dev_expired").set({
+          deviceId: "dev_expired",
+          ownerId: uid,
+          fcmToken: "emu_b08_expired_tok",
+          platform: "ios",
+          pushEnabled: true,
+          expiresAtMs: nowMs - 1000,
+          updatedAt: admin.firestore.Timestamp.fromMillis(nowMs - 5000)
+        }),
+        db.collection("users").doc(uid).collection("devices").doc("dev_logged_out").set({
+          deviceId: "dev_logged_out",
+          ownerId: uid,
+          fcmToken: "emu_b08_logged_out_tok",
+          platform: "android",
+          pushEnabled: true,
+          loggedOutAtMs: nowMs,
+          updatedAt: admin.firestore.Timestamp.fromMillis(nowMs - 5000)
+        })
+      ]);
+
+      const linkRes = await coordinator.verifyAndConnectBankAccount({
+        authenticatedUserId: uid,
+        bankCode: "VCB",
+        accountNumber: accNum,
+        linkedWalletId: "w_b07",
+        sepayAccounts: [{ id: `ba_b07_${nowMs}`, account_number: accNum, bank_short_name: "VCB", active: "1" }],
+        nowMs
+      });
+      assert.equal(linkRes.ok, true);
+      const connId = linkRes.connection!.id;
+
+      // 1. BANK-07: Concurrent backfill lease fencing on real Firestore
+      let releaseFirst!: () => void;
+      const firstHold = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let markFirstEntered!: () => void;
+      const firstEntered = new Promise<void>((resolve) => {
+        markFirstEntered = resolve;
+      });
+
+      const job1Promise = coordinator.reconcilePaginatedSePayPages({
+        ownerId: uid,
+        connectionId: connId,
+        accountNumber: accNum,
+        bankName: "Vietcombank",
+        jobId: "emu_job_winner",
+        leaseTtlMs: 60_000,
+        nowMs: nowMs + 1000,
+        fetchPage: async (pageIndex) => {
+          if (pageIndex > 0) return [];
+          markFirstEntered();
+          await firstHold;
+          return [
+            {
+              id: 910001,
+              account_number: "0000999988", // Mismatched account -> invalidCount!
+              currency: "VND",
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 16:10:00",
+              transaction_content: "Wrong account row",
+              amount_in: 999000,
+              amount_out: 0
+            },
+            {
+              id: 910002,
+              account_number: accNum,
+              currency: "USD", // Non-VND currency -> invalidCount!
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 16:11:00",
+              transaction_content: "USD row",
+              amount_in: 50,
+              amount_out: 0
+            },
+            {
+              id: 910003,
+              account_number: accNum,
+              currency: "VND",
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 16:12:00",
+              transaction_content: "HIGHLAND COFFEE 500000",
+              amount_in: 500000,
+              amount_out: 0,
+              accumulated: 5500000,
+              reference_number: "FT_EMU_B07_1"
+            }
+          ];
+        }
+      });
+
+      await firstEntered;
+
+      // Second concurrent worker on Firestore MUST abort immediately with aborted_conflict!
+      const job2Res = await coordinator.reconcilePaginatedSePayPages({
+        ownerId: uid,
+        connectionId: connId,
+        accountNumber: accNum,
+        bankName: "Vietcombank",
+        jobId: "emu_job_loser",
+        leaseTtlMs: 60_000,
+        nowMs: nowMs + 1500,
+        fetchPage: async () => []
+      });
+      assert.equal(job2Res.ok, false);
+      assert.equal(job2Res.status, "aborted_conflict");
+      assert.equal(job2Res.reason, "CONCURRENT_BACKFILL_IN_PROGRESS");
+      assert.equal(job2Res.watermarkAdvanced, false);
+
+      releaseFirst();
+      const job1Res = await job1Promise;
+      assert.equal(job1Res.ok, true);
+      assert.equal(job1Res.status, "completed");
+      assert.equal(job1Res.invalidCount, 2);
+      assert.equal(job1Res.processedCount, 1);
+      assert.equal(job1Res.watermarkAdvanced, true);
+      assert.equal(job1Res.newestExternalTxId, "910003");
+
+      // Lease released cleanly on Firestore while jobVersion incremented
+      const connAfter = await store.getConnectionById(connId);
+      assert.equal(connAfter?.reconciliationJobId, null);
+      assert.equal(connAfter?.reconciliationLeaseExpiresAtMs, null);
+      assert.equal(connAfter?.reconciliationJobVersion, 1);
+      assert.equal(connAfter?.lastSyncedExternalTxId, "910003");
+
+      // Malformed provider response on real Firestore preserves watermark "910003"
+      const badProviderRes = await coordinator.reconcilePaginatedSePayPages({
+        ownerId: uid,
+        connectionId: connId,
+        accountNumber: accNum,
+        bankName: "Vietcombank",
+        nowMs: nowMs + 5000,
+        fetchPage: async () => null
+      });
+      assert.equal(badProviderRes.ok, false);
+      assert.equal(badProviderRes.status, "incomplete");
+      assert.equal(badProviderRes.reason, "INVALID_PROVIDER_RESPONSE");
+      assert.equal(badProviderRes.watermarkAdvanced, false);
+      assert.equal((await store.getConnectionById(connId))?.lastSyncedExternalTxId, "910003");
+
+      // Only the 1 valid tx was written to Firestore ledger
+      const txSnap = await db.collection("users").doc(uid).collection("transactions").get();
+      assert.equal(txSnap.size, 1);
+      assert.equal((await db.collection("users").doc(uid).collection("wallets").doc("w_b07").get()).data()?.balanceMinor, 5500000);
+
+      // 2. BANK-08: Verify neutral FCM payload and strict device filtering on real Firestore
+      assert.equal(fcm.calls.length, 1);
+      const pushCall = fcm.calls[0];
+      assert.deepEqual(pushCall.tokens, ["emu_b08_active_tok"]);
+      assert.equal(pushCall.title, NEUTRAL_OS_PUSH_TITLE);
+      assert.equal(pushCall.body, NEUTRAL_OS_PUSH_BODY);
+      assert.equal(pushCall.lockscreenPrivate, true);
+      assert.equal(pushCall.title.includes("500"), false);
+      assert.equal(pushCall.body.includes("HIGHLAND"), false);
+      assert.equal(pushCall.body.includes(accNum.slice(-4)), false);
+      assert.equal(pushCall.data.targetUid, uid);
+      assert.equal(pushCall.data.ownerId, uid);
+      assert.equal(pushCall.data.privacyMode, "neutral");
+      assert.equal(pushCall.data.sessionBindingRequired, "true");
+      assert.ok(pushCall.data.notificationId);
+      assert.ok(pushCall.data.txId);
     } finally {
       await app.delete();
     }

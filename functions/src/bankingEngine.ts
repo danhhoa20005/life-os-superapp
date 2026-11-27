@@ -11,6 +11,8 @@ import {
   INBOX_TERMINAL_TTL_MS,
   InboxEventRecord,
   InboxProcessingState,
+  NEUTRAL_OS_PUSH_BODY,
+  NEUTRAL_OS_PUSH_TITLE,
   NotificationOutboxRecord,
   ServerBankConnectionRecord,
   ValidatedSePayWebhookPayload,
@@ -23,6 +25,7 @@ import {
   extractAccountTail,
   formatVndCompactNotification,
   isConnectionActiveAndGranted,
+  isDeviceEligibleForPush,
   minimizeInboxPayload,
   parseAndValidateSePayPayload
 } from "./schema";
@@ -37,9 +40,12 @@ export type {
   ServerBankConnectionRecord
 } from "./schema";
 export {
+  NEUTRAL_OS_PUSH_BODY,
+  NEUTRAL_OS_PUSH_TITLE,
   evaluateMonotonicObservedBalance,
   extractAccountTail,
-  isConnectionActiveAndGranted
+  isConnectionActiveAndGranted,
+  isDeviceEligibleForPush
 } from "./schema";
 import {
   MAX_WEBHOOK_BODY_BYTES,
@@ -312,8 +318,17 @@ export interface UserDeviceRecord {
   readonly deviceId: string;
   readonly ownerId: string;
   readonly fcmToken: string;
+  readonly token?: string;
   readonly platform: "android" | "ios" | "web";
   readonly pushEnabled: boolean;
+  readonly revoked?: boolean;
+  readonly loggedOut?: boolean;
+  readonly invalidated?: boolean;
+  readonly sessionActive?: boolean;
+  readonly expiresAtMs?: number | null;
+  readonly revokedAtMs?: number | null;
+  readonly loggedOutAtMs?: number | null;
+  readonly invalidatedAtMs?: number | null;
   readonly updatedAtMs: number;
 }
 
@@ -323,6 +338,7 @@ export interface UserNotificationPreferences {
   readonly minAmountMinor: number;
   readonly hideAmountOnLockscreen: boolean;
   readonly hideCounterpartyAndContent: boolean;
+  readonly allowDetailedOsNotifications?: boolean;
   readonly soundEnabled: boolean;
   readonly mutedConnectionIds: readonly string[];
   readonly notifyUnverified: boolean;
@@ -334,6 +350,7 @@ export const DEFAULT_NOTIFICATION_PREFS: UserNotificationPreferences = {
   minAmountMinor: 0,
   hideAmountOnLockscreen: true, // Default protects sensitive lockscreen info (Section 11)
   hideCounterpartyAndContent: false,
+  allowDetailedOsNotifications: false, // BANK-08: neutral OS notification banner by default
   soundEnabled: true,
   mutedConnectionIds: [],
   notifyUnverified: true
@@ -482,17 +499,40 @@ export interface BankingBackendStore {
   listDueRetryableOutboxRecords(nowMs: number, limit?: number): Promise<NotificationOutboxRecord[]>;
   getOutboxRecord(notificationId: string): Promise<NotificationOutboxRecord | null>;
   updateOutboxRecord(record: NotificationOutboxRecord): Promise<void>;
+  acquireReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    nowMs: number,
+    leaseTtlMs?: number
+  ): Promise<{
+    acquired: boolean;
+    reason?: string;
+    jobVersion?: number;
+    connection: ServerBankConnectionRecord | null;
+  }>;
+  releaseReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    expectedJobVersion: number,
+    nowMs: number
+  ): Promise<{ released: boolean }>;
   commitReconciliationStateCas(params: {
     ownerId: string;
     connectionId: string;
     expectedGrantVersion: number;
+    expectedJobId?: string;
+    expectedJobVersion?: number;
     incomplete: boolean;
     newestValidExternalTxId: string | null;
     resumableCursor: BackfillCursorRecord | null;
     nowMs: number;
   }): Promise<{ committed: boolean; reason?: string; connection: ServerBankConnectionRecord | null }>;
   getUserNotificationPreferences(ownerId: string): Promise<UserNotificationPreferences>;
-  listActiveUserDevices(ownerId: string): Promise<UserDeviceRecord[]>;
+  listActiveUserDevices(ownerId: string, nowMs?: number): Promise<UserDeviceRecord[]>;
   deactivateInvalidTokens(ownerId: string, invalidTokens: readonly string[]): Promise<void>;
   readAndDeleteLegacySePayConsent(ownerId: string): Promise<{ apiToken?: string; bankCode?: string; accountNumber?: string; walletId?: string } | null>;
 }
@@ -640,22 +680,37 @@ export const OUTBOX_MAX_ATTEMPTS = 5;
 export const INBOX_DEFAULT_LEASE_TTL_MS = 60_000;
 export const INBOX_STALE_PENDING_GRACE_MS = 30_000;
 export const INBOX_MAX_ATTEMPTS = 6;
+export const RECONCILIATION_DEFAULT_LEASE_TTL_MS = 120_000;
 
-export interface ReconcilePagesResult {
+export type ReconciliationStatus =
+  | "completed"
+  | "incomplete"
+  | "aborted_revoked"
+  | "aborted_conflict";
+
+export interface ReconciliationResult {
+  readonly ok: boolean;
+  readonly status: ReconciliationStatus;
+  readonly jobId: string;
+  readonly upperBoundIso: string;
   readonly pagesFetched: number;
   readonly fetchedCount: number;
   readonly processedCount: number;
   readonly duplicateCount: number;
   readonly invalidCount: number;
   readonly skippedCount: number;
-  readonly reachedPreviousWatermark: boolean;
   readonly incomplete: boolean;
+  readonly hasMore: boolean;
+  readonly reachedPreviousWatermark: boolean;
   readonly watermarkAdvanced: boolean;
+  readonly reason?: string;
   readonly watermarkAbortedReason?: string;
   readonly newestValidExternalTxId: string | null;
   readonly newestExternalTxId?: string;
   readonly resumableCursor: BackfillCursorRecord | null;
 }
+
+export type ReconcilePagesResult = ReconciliationResult;
 
 /**
  * Core Real-Time Banking Backend Coordinator:
@@ -1656,12 +1711,13 @@ export class RealtimeBankingCoordinator {
       });
     }
 
-    const devices = await this.store.listActiveUserDevices(outbox.ownerId);
+    const devices = await this.store.listActiveUserDevices(outbox.ownerId, nowMs);
     const allActiveTokens = Array.from(
       new Set(
         devices
-          .filter((d) => d.ownerId === outbox.ownerId && d.pushEnabled && d.fcmToken.trim().length > 0)
-          .map((d) => d.fcmToken.trim())
+          .filter((d) => isDeviceEligibleForPush(d, outbox.ownerId, nowMs))
+          .map((d) => (d.fcmToken || d.token || "").trim())
+          .filter((t) => t.length > 0)
       )
     );
     const alreadyDeliveredSet = new Set(outbox.deliveredTokens ?? []);
@@ -1691,33 +1747,43 @@ export class RealtimeBankingCoordinator {
       });
     }
 
-    const copy = buildBankingNotificationCopy({
-      direction: outbox.direction,
-      amountMinor: outbox.amountMinor,
-      bankName: outbox.bankName,
-      accountMasked: outbox.accountMasked,
-      content: outbox.content,
-      occurredAtMs: outbox.occurredAtMs,
-      verificationStatus: outbox.verificationStatus,
-      prefs
-    });
+    const useRichOptIn = prefs.allowDetailedOsNotifications === true;
+    const copy = useRichOptIn
+      ? buildBankingNotificationCopy({
+          direction: outbox.direction,
+          amountMinor: outbox.amountMinor,
+          bankName: outbox.bankName,
+          accountMasked: outbox.accountMasked,
+          content: outbox.content,
+          occurredAtMs: outbox.occurredAtMs,
+          verificationStatus: outbox.verificationStatus,
+          prefs
+        })
+      : null;
+
+    const osTitle = copy ? copy.title : NEUTRAL_OS_PUSH_TITLE;
+    const osBody = copy ? copy.pushBody : NEUTRAL_OS_PUSH_BODY;
+    const privacyMode = useRichOptIn ? "rich_opt_in" : "neutral";
 
     try {
       const sendRes = await this.fcmSender.sendToUserDevices({
         tokens: tokensToSend,
         notificationId: outbox.id,
-        title: copy.title,
-        body: copy.pushBody,
-        lockscreenPrivate: prefs.hideAmountOnLockscreen,
+        title: osTitle,
+        body: osBody,
+        lockscreenPrivate: useRichOptIn ? prefs.hideAmountOnLockscreen : true,
         soundEnabled: prefs.soundEnabled,
         data: {
           type: "bank_transaction",
+          notificationId: outbox.id,
+          txId: outbox.transactionId,
+          transactionId: outbox.transactionId,
           targetUid: outbox.ownerId,
           ownerId: outbox.ownerId,
-          notificationId: outbox.id,
-          transactionId: outbox.transactionId,
           walletId: outbox.walletId,
           connectionId: outbox.connectionId,
+          sessionBindingRequired: "true",
+          privacyMode,
           direction: outbox.direction,
           verificationStatus: outbox.verificationStatus
         }
@@ -2045,9 +2111,10 @@ export class RealtimeBankingCoordinator {
   }
 
   /**
-   * F13 / FIN-05, M9 & BANK-03: Multi-page idempotent SePay REST reconciliation engine with
-   * strict pre-watermark validation, resumable `(connectionId, grantVersion)` cursor,
-   * incomplete backfill detection (never advances watermark on truncation), and CAS watermark commit.
+   * F13 / FIN-05, M9, BANK-03 & BANK-07: Multi-page idempotent SePay REST reconciliation engine with
+   * per-connection lease fencing (`reconciliationJobId` + `reconciliationJobVersion`), fixed snapshot
+   * window (`upperBoundIso`) + overlap rescan (`overlapItems`), strict provider response & account/currency
+   * validation, resumable `(connectionId, grantVersion)` cursor, and typed `ReconciliationResult`.
    */
   async reconcilePaginatedSePayPages(params: {
     ownerId: string;
@@ -2058,238 +2125,483 @@ export class RealtimeBankingCoordinator {
     fetchPage: (
       pageIndex: number,
       pageLimit: number,
-      cursor?: { beforeExternalTxId?: string | null }
-    ) => Promise<Array<Record<string, unknown>>>;
+      context?: {
+        beforeExternalTxId?: string | null;
+        upperBoundIso: string;
+        overlapItems: number;
+        offset: number;
+        jobId: string;
+      }
+    ) => Promise<
+      Array<Record<string, unknown>> | { readonly transactions?: unknown } | null | undefined
+    >;
     pageSize?: number;
     maxPages?: number;
     stopAtExternalTxId?: string;
+    upperBoundIso?: string;
+    overlapItems?: number;
+    jobId?: string;
+    leaseTtlMs?: number;
     cursor?: BackfillCursorRecord | null;
     startPage?: number;
     resetCursor?: boolean;
     nowMs?: number;
-  }): Promise<ReconcilePagesResult> {
+  }): Promise<ReconciliationResult> {
     const pageSize = Math.max(1, Math.min(params.pageSize ?? 100, 200));
     const maxPages = Math.max(1, Math.min(params.maxPages ?? 10, 25));
     const nowMs = params.nowMs ?? Date.now();
+    const jobId =
+      params.jobId?.trim() || `rec_${params.connectionId}_${nowMs}_${crypto.randomUUID().slice(0, 8)}`;
+    const initialUpperBoundIso = params.upperBoundIso?.trim() || new Date(nowMs).toISOString();
+    const clampedOverlap = Math.max(
+      0,
+      Math.min(Math.trunc(params.overlapItems ?? 0), Math.max(0, pageSize - 1))
+    );
+    const stride = Math.max(1, pageSize - clampedOverlap);
+
+    const buildResult = (fields: {
+      ok: boolean;
+      status: ReconciliationStatus;
+      upperBoundIso: string;
+      pagesFetched?: number;
+      fetchedCount?: number;
+      processedCount?: number;
+      duplicateCount?: number;
+      invalidCount?: number;
+      skippedCount?: number;
+      reachedPreviousWatermark?: boolean;
+      incomplete?: boolean;
+      hasMore?: boolean;
+      watermarkAdvanced?: boolean;
+      reason?: string;
+      watermarkAbortedReason?: string;
+      newestValidExternalTxId?: string | null;
+      newestExternalTxId?: string;
+      resumableCursor?: BackfillCursorRecord | null;
+    }): ReconciliationResult => {
+      const watermarkAdvanced = fields.watermarkAdvanced === true;
+      return {
+        ok: fields.ok,
+        status: fields.status,
+        jobId,
+        upperBoundIso: fields.upperBoundIso,
+        pagesFetched: fields.pagesFetched ?? 0,
+        fetchedCount: fields.fetchedCount ?? 0,
+        processedCount: fields.processedCount ?? 0,
+        duplicateCount: fields.duplicateCount ?? 0,
+        invalidCount: fields.invalidCount ?? 0,
+        skippedCount: fields.skippedCount ?? 0,
+        reachedPreviousWatermark: fields.reachedPreviousWatermark ?? false,
+        incomplete: fields.incomplete ?? false,
+        hasMore: fields.hasMore ?? false,
+        watermarkAdvanced,
+        ...(fields.reason ? { reason: fields.reason } : {}),
+        ...(fields.watermarkAbortedReason ? { watermarkAbortedReason: fields.watermarkAbortedReason } : {}),
+        newestValidExternalTxId: fields.newestValidExternalTxId ?? null,
+        newestExternalTxId: watermarkAdvanced ? fields.newestExternalTxId : undefined,
+        resumableCursor: fields.resumableCursor ?? null
+      };
+    };
 
     const deletionFrozen = await this.store.isUserDeletionFrozen(params.ownerId);
     if (deletionFrozen) {
-      throw new Error("ACCOUNT_DELETION_FROZEN");
-    }
-
-    const conn = await this.store.getConnectionById(params.connectionId);
-    if (!conn || conn.ownerId !== params.ownerId || !isConnectionActiveAndGranted(conn)) {
-      throw new Error("CONNECTION_REVOKED_OR_INACTIVE");
-    }
-
-    const expectedGrantVersion = conn.grantVersion ?? 1;
-    const previousWatermarkExternalTxId =
-      params.stopAtExternalTxId !== undefined
-        ? params.stopAtExternalTxId.trim() || undefined
-        : (conn.lastSyncedExternalTxId ?? conn.lastReconciledExternalTxId ?? undefined);
-
-    const savedCursor =
-      !params.resetCursor &&
-      conn.backfillCursor &&
-      conn.backfillCursor.connectionId === conn.id &&
-      conn.backfillCursor.grantVersion === expectedGrantVersion &&
-      (conn.backfillCursor.previousWatermarkExternalTxId ?? null) ===
-        (previousWatermarkExternalTxId ?? null)
-        ? conn.backfillCursor
-        : null;
-
-    const activeCursor = params.cursor ?? savedCursor;
-    const startPage = params.startPage ?? activeCursor?.nextPage ?? 0;
-
-    let pagesFetched = 0;
-    let fetchedCount = 0;
-    let processedCount = 0;
-    let duplicateCount = 0;
-    let invalidCount = 0;
-    let skippedCount = 0;
-    let reachedPreviousWatermark = false;
-    let hitMaxPagesWithFullPage = false;
-    let candidateNewestValidExternalTxId: string | null =
-      activeCursor?.pendingNewestValidExternalTxId ?? null;
-    let lastSeenValidExternalTxId: string | null = activeCursor?.beforeExternalTxId ?? null;
-
-    for (let offsetPage = 0; offsetPage < maxPages; offsetPage++) {
-      const page = startPage + offsetPage;
-      const items = await params.fetchPage(page, pageSize, {
-        beforeExternalTxId: lastSeenValidExternalTxId
+      return buildResult({
+        ok: false,
+        status: "aborted_revoked",
+        upperBoundIso: initialUpperBoundIso,
+        reason: "ACCOUNT_DELETION_FROZEN",
+        watermarkAbortedReason: "ACCOUNT_DELETION_FROZEN"
       });
-      pagesFetched += 1;
-      if (!Array.isArray(items) || items.length === 0) {
-        break;
-      }
+    }
 
-      let hitWatermark = false;
-      const parsedPageItems: ValidatedSePayWebhookPayload[] = [];
-      for (const raw of items) {
-        const extId = String(raw.id ?? "").trim();
-        if (previousWatermarkExternalTxId && extId && extId === previousWatermarkExternalTxId) {
-          hitWatermark = true;
-          reachedPreviousWatermark = true;
+    const preConn = await this.store.getConnectionById(params.connectionId);
+    if (!preConn || preConn.ownerId !== params.ownerId || !isConnectionActiveAndGranted(preConn)) {
+      return buildResult({
+        ok: false,
+        status: "aborted_revoked",
+        upperBoundIso: initialUpperBoundIso,
+        reason: "CONNECTION_REVOKED_OR_INACTIVE",
+        watermarkAbortedReason: "CONNECTION_REVOKED_OR_INACTIVE"
+      });
+    }
+
+    const expectedGrantVersion = preConn.grantVersion ?? 1;
+    const leaseRes = await this.store.acquireReconciliationLease(
+      preConn.id,
+      params.ownerId,
+      expectedGrantVersion,
+      jobId,
+      nowMs,
+      params.leaseTtlMs ?? RECONCILIATION_DEFAULT_LEASE_TTL_MS
+    );
+
+    if (!leaseRes.acquired || !leaseRes.connection || typeof leaseRes.jobVersion !== "number") {
+      const failReason = leaseRes.reason ?? "CONCURRENT_BACKFILL_IN_PROGRESS";
+      const isConflict = failReason === "CONCURRENT_BACKFILL_IN_PROGRESS";
+      return buildResult({
+        ok: false,
+        status: isConflict ? "aborted_conflict" : "aborted_revoked",
+        upperBoundIso: initialUpperBoundIso,
+        reason: failReason,
+        watermarkAbortedReason: failReason
+      });
+    }
+
+    const conn = leaseRes.connection;
+    const acquiredJobVersion = leaseRes.jobVersion;
+
+    try {
+      const previousWatermarkExternalTxId =
+        params.stopAtExternalTxId !== undefined
+          ? params.stopAtExternalTxId.trim() || undefined
+          : (conn.lastSyncedExternalTxId ?? conn.lastReconciledExternalTxId ?? undefined);
+
+      const savedCursor =
+        !params.resetCursor &&
+        conn.backfillCursor &&
+        conn.backfillCursor.connectionId === conn.id &&
+        conn.backfillCursor.grantVersion === expectedGrantVersion &&
+        (conn.backfillCursor.previousWatermarkExternalTxId ?? null) ===
+          (previousWatermarkExternalTxId ?? null)
+          ? conn.backfillCursor
+          : null;
+
+      const activeCursor = params.cursor ?? savedCursor;
+      const upperBoundIso =
+        params.upperBoundIso?.trim() ||
+        (activeCursor?.upperBoundIso && activeCursor.upperBoundIso.trim()) ||
+        initialUpperBoundIso;
+      const startPage = params.startPage ?? activeCursor?.nextPage ?? 0;
+
+      const normalizeAlnum = (val: unknown): string => {
+        if (typeof val !== "string" && typeof val !== "number") return "";
+        return String(val).replace(/[^A-Za-z0-9]/g, "").trim().toUpperCase();
+      };
+      const connAccNorm = normalizeAlnum(conn.accountNumber || params.accountNumber);
+      const connSubNorm = normalizeAlnum(conn.subAccount || params.subAccount);
+
+      let pagesFetched = 0;
+      let fetchedCount = 0;
+      let processedCount = 0;
+      let duplicateCount = 0;
+      let invalidCount = 0;
+      let skippedCount = 0;
+      let reachedPreviousWatermark = false;
+      let hitMaxPagesWithFullPage = false;
+      let invalidProviderResponse = false;
+      let candidateNewestValidExternalTxId: string | null =
+        activeCursor?.pendingNewestValidExternalTxId ?? null;
+      let lastSeenValidExternalTxId: string | null = activeCursor?.beforeExternalTxId ?? null;
+
+      for (let offsetPage = 0; offsetPage < maxPages; offsetPage++) {
+        const page = startPage + offsetPage;
+        const rawPageResult = await params.fetchPage(page, pageSize, {
+          beforeExternalTxId: lastSeenValidExternalTxId,
+          upperBoundIso,
+          overlapItems: clampedOverlap,
+          offset: page * stride,
+          jobId
+        });
+
+        let items: Array<Record<string, unknown>> | null = null;
+        if (Array.isArray(rawPageResult)) {
+          items = rawPageResult;
+        } else if (
+          rawPageResult !== null &&
+          rawPageResult !== undefined &&
+          typeof rawPageResult === "object" &&
+          "transactions" in rawPageResult &&
+          Array.isArray((rawPageResult as { transactions?: unknown }).transactions)
+        ) {
+          items = (rawPageResult as { transactions: Array<Record<string, unknown>> }).transactions;
+        }
+
+        if (items === null) {
+          invalidProviderResponse = true;
           break;
         }
 
-        const rawIdNum = Number(raw.id);
-        if (!Number.isSafeInteger(rawIdNum) || rawIdNum <= 0) {
-          invalidCount += 1;
-          continue;
+        pagesFetched += 1;
+        if (items.length === 0) {
+          break;
         }
 
-        const rawAmountIn =
-          raw.amount_in !== undefined && raw.amount_in !== null && raw.amount_in !== ""
-            ? Number(raw.amount_in)
-            : 0;
-        const rawAmountOut =
-          raw.amount_out !== undefined && raw.amount_out !== null && raw.amount_out !== ""
-            ? Number(raw.amount_out)
-            : 0;
-
-        if (!Number.isFinite(rawAmountIn) || !Number.isFinite(rawAmountOut)) {
-          invalidCount += 1;
-          continue;
-        }
-        if ((rawAmountIn > 0 && rawAmountOut > 0) || (rawAmountIn <= 0 && rawAmountOut <= 0)) {
-          invalidCount += 1;
-          continue;
-        }
-
-        const transferType = rawAmountIn > 0 ? "in" : "out";
-        const transferAmount = rawAmountIn > 0 ? rawAmountIn : rawAmountOut;
-        const rawAcc =
-          raw.accumulated !== undefined && raw.accumulated !== null && raw.accumulated !== ""
-            ? Number(raw.accumulated)
-            : 0;
-
-        const normalizedPayload = Buffer.from(
-          JSON.stringify({
-            id: rawIdNum,
-            gateway: String(raw.bank_brand_name ?? params.bankName),
-            transactionDate: String(raw.transaction_date ?? ""),
-            accountNumber: params.accountNumber,
-            subAccount: String(raw.sub_account ?? params.subAccount ?? ""),
-            code: raw.code ?? null,
-            content: String(raw.transaction_content ?? ""),
-            transferType,
-            description: String(raw.transaction_content ?? ""),
-            transferAmount,
-            accumulated: Number.isFinite(rawAcc) ? rawAcc : 0,
-            referenceCode: String(raw.reference_number ?? "")
-          }),
-          "utf8"
-        );
-
-        const validated = parseAndValidateSePayPayload(normalizedPayload);
-        if (!validated.valid || !validated.payload) {
-          // BANK-03: Never promote an invalid/malformed row into newestValidExternalTxId!
-          invalidCount += 1;
-          continue;
-        }
-
-        fetchedCount += 1;
-        const validIdStr = String(validated.payload.id);
-        if (candidateNewestValidExternalTxId === null) {
-          candidateNewestValidExternalTxId = validIdStr;
-        }
-        lastSeenValidExternalTxId = validIdStr;
-        parsedPageItems.push(validated.payload);
-      }
-
-      // M9: Sort each page chronologically (oldest -> newest) so observed balance advances monotonically
-      // and older historical items never regress wallet.balanceMinor.
-      parsedPageItems.sort((a, b) => a.occurredAtMs - b.occurredAtMs || a.id - b.id);
-
-      for (const validatedPayload of parsedPageItems) {
-        const providerEventKey = `sepay_${conn.id}_${validatedPayload.id}`;
-        await this.store.createDurableInboxIfAbsent({
-          providerEventKey,
-          provider: "sepay",
-          externalTransactionId: String(validatedPayload.id),
-          connectionId: conn.id,
-          ownerId: conn.ownerId,
-          walletId: conn.linkedWalletId,
-          grantVersion: expectedGrantVersion,
-          state: "PENDING_PROCESSING",
-          status: "pending_processing",
-          payload: minimizeInboxPayload(validatedPayload, { stripText: false }),
-          attemptCount: 0,
-          leaseOwner: null,
-          leaseExpiresAtMs: null,
-          nextRetryAtMs: null,
-          receivedAtMs: nowMs,
-          updatedAtMs: nowMs
-        });
-
-        const out = await this.processInboxEvent(providerEventKey, nowMs);
-        if (out.state === "DUPLICATE") {
-          duplicateCount += 1;
-        } else if (out.state === "PROCESSED" || out.state === "NEEDS_REVIEW") {
-          processedCount += 1;
-          if (out.notificationId) {
-            await this.dispatchNotificationOutbox(out.notificationId, nowMs);
+        let hitWatermark = false;
+        const parsedPageItems: ValidatedSePayWebhookPayload[] = [];
+        for (const raw of items) {
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            invalidCount += 1;
+            continue;
           }
-        } else {
-          skippedCount += 1;
+
+          const extId = String(raw.id ?? "").trim();
+          if (previousWatermarkExternalTxId && extId && extId === previousWatermarkExternalTxId) {
+            hitWatermark = true;
+            reachedPreviousWatermark = true;
+            break;
+          }
+
+          // BANK-07: Strict accountNumber/subAccount & currency validation on every SePay row!
+          const rawAccountField = raw.account_number ?? raw.accountNumber;
+          if (rawAccountField !== undefined && rawAccountField !== null) {
+            const itemAccNorm = normalizeAlnum(rawAccountField);
+            const accMatches =
+              itemAccNorm.length > 0 &&
+              (itemAccNorm === connAccNorm || (connSubNorm.length > 0 && itemAccNorm === connSubNorm));
+            if (!accMatches) {
+              invalidCount += 1;
+              continue;
+            }
+          }
+
+          const rawSubField = raw.sub_account ?? raw.subAccount;
+          if (rawSubField !== undefined && rawSubField !== null && String(rawSubField).trim() !== "") {
+            const itemSubNorm = normalizeAlnum(rawSubField);
+            const subMatches =
+              (connSubNorm.length > 0 && itemSubNorm === connSubNorm) ||
+              (connSubNorm.length === 0 && itemSubNorm === connAccNorm);
+            if (!subMatches) {
+              invalidCount += 1;
+              continue;
+            }
+          }
+
+          const rawCurrencyField = raw.currency ?? raw.currency_code ?? raw.currencyCode;
+          if (
+            rawCurrencyField !== undefined &&
+            rawCurrencyField !== null &&
+            String(rawCurrencyField).trim() !== ""
+          ) {
+            if (String(rawCurrencyField).trim().toUpperCase() !== "VND") {
+              invalidCount += 1;
+              continue;
+            }
+          }
+
+          const rawIdNum = Number(raw.id);
+          if (!Number.isSafeInteger(rawIdNum) || rawIdNum <= 0) {
+            invalidCount += 1;
+            continue;
+          }
+
+          const rawAmountIn =
+            raw.amount_in !== undefined && raw.amount_in !== null && raw.amount_in !== ""
+              ? Number(raw.amount_in)
+              : 0;
+          const rawAmountOut =
+            raw.amount_out !== undefined && raw.amount_out !== null && raw.amount_out !== ""
+              ? Number(raw.amount_out)
+              : 0;
+
+          if (!Number.isFinite(rawAmountIn) || !Number.isFinite(rawAmountOut)) {
+            invalidCount += 1;
+            continue;
+          }
+          if ((rawAmountIn > 0 && rawAmountOut > 0) || (rawAmountIn <= 0 && rawAmountOut <= 0)) {
+            invalidCount += 1;
+            continue;
+          }
+
+          const transferType = rawAmountIn > 0 ? "in" : "out";
+          const transferAmount = rawAmountIn > 0 ? rawAmountIn : rawAmountOut;
+          const rawAcc =
+            raw.accumulated !== undefined && raw.accumulated !== null && raw.accumulated !== ""
+              ? Number(raw.accumulated)
+              : 0;
+
+          const normalizedPayload = Buffer.from(
+            JSON.stringify({
+              id: rawIdNum,
+              gateway: String(raw.bank_brand_name ?? raw.gateway ?? params.bankName),
+              transactionDate: String(raw.transaction_date ?? raw.transactionDate ?? ""),
+              accountNumber: conn.accountNumber || params.accountNumber,
+              subAccount: String(raw.sub_account ?? raw.subAccount ?? conn.subAccount ?? params.subAccount ?? ""),
+              code: raw.code ?? null,
+              content: String(raw.transaction_content ?? raw.content ?? raw.description ?? ""),
+              transferType,
+              description: String(raw.transaction_content ?? raw.description ?? raw.content ?? ""),
+              transferAmount,
+              accumulated: Number.isFinite(rawAcc) ? rawAcc : 0,
+              referenceCode: String(raw.reference_number ?? raw.referenceCode ?? "")
+            }),
+            "utf8"
+          );
+
+          const validated = parseAndValidateSePayPayload(normalizedPayload);
+          if (!validated.valid || !validated.payload) {
+            // BANK-03: Never promote an invalid/malformed row into newestValidExternalTxId!
+            invalidCount += 1;
+            continue;
+          }
+
+          fetchedCount += 1;
+          const validIdStr = String(validated.payload.id);
+          if (candidateNewestValidExternalTxId === null) {
+            candidateNewestValidExternalTxId = validIdStr;
+          }
+          lastSeenValidExternalTxId = validIdStr;
+          parsedPageItems.push(validated.payload);
+        }
+
+        // M9: Sort each page chronologically (oldest -> newest) so observed balance advances monotonically
+        // and older historical items never regress wallet.balanceMinor.
+        parsedPageItems.sort((a, b) => a.occurredAtMs - b.occurredAtMs || a.id - b.id);
+
+        for (const validatedPayload of parsedPageItems) {
+          const providerEventKey = `sepay_${conn.id}_${validatedPayload.id}`;
+          await this.store.createDurableInboxIfAbsent({
+            providerEventKey,
+            provider: "sepay",
+            externalTransactionId: String(validatedPayload.id),
+            connectionId: conn.id,
+            ownerId: conn.ownerId,
+            walletId: conn.linkedWalletId,
+            grantVersion: expectedGrantVersion,
+            state: "PENDING_PROCESSING",
+            status: "pending_processing",
+            payload: minimizeInboxPayload(validatedPayload, { stripText: false }),
+            attemptCount: 0,
+            leaseOwner: null,
+            leaseExpiresAtMs: null,
+            nextRetryAtMs: null,
+            receivedAtMs: nowMs,
+            updatedAtMs: nowMs
+          });
+
+          const out = await this.processInboxEvent(providerEventKey, nowMs);
+          if (out.state === "DUPLICATE") {
+            duplicateCount += 1;
+          } else if (out.state === "PROCESSED" || out.state === "NEEDS_REVIEW") {
+            processedCount += 1;
+            if (out.notificationId) {
+              await this.dispatchNotificationOutbox(out.notificationId, nowMs);
+            }
+          } else {
+            skippedCount += 1;
+          }
+        }
+
+        if (hitWatermark || items.length < pageSize) {
+          break;
+        }
+
+        if (offsetPage === maxPages - 1 && items.length >= pageSize) {
+          hitMaxPagesWithFullPage = true;
         }
       }
 
-      if (hitWatermark || items.length < pageSize) {
-        break;
+      const incomplete = invalidProviderResponse || (!reachedPreviousWatermark && hitMaxPagesWithFullPage);
+      const hasMore = incomplete;
+      const resumableCursor: BackfillCursorRecord | null = incomplete
+        ? {
+            connectionId: conn.id,
+            grantVersion: expectedGrantVersion,
+            nextPage: startPage + pagesFetched,
+            beforeExternalTxId: lastSeenValidExternalTxId,
+            pendingNewestValidExternalTxId: candidateNewestValidExternalTxId,
+            previousWatermarkExternalTxId: previousWatermarkExternalTxId ?? null,
+            upperBoundIso,
+            updatedAtMs: nowMs
+          }
+        : null;
+
+      // BANK-03 & BANK-07: CAS verification on `(connectionId, grantVersion, jobId, jobVersion)` before advancing watermark or persisting cursor.
+      // Never advances `lastSyncedExternalTxId` when `incomplete === true`, when `newestValidExternalTxId == null`,
+      // or when connection was revoked / re-linked / fenced mid-backfill!
+      const casRes = await this.store.commitReconciliationStateCas({
+        ownerId: params.ownerId,
+        connectionId: conn.id,
+        expectedGrantVersion,
+        expectedJobId: jobId,
+        expectedJobVersion: acquiredJobVersion,
+        incomplete,
+        newestValidExternalTxId: candidateNewestValidExternalTxId,
+        resumableCursor,
+        nowMs
+      });
+
+      if (!casRes.committed) {
+        const abortReason = casRes.reason ?? "CONNECTION_REVOKED_OR_GRANT_CHANGED";
+        const isConflictAbort = abortReason === "CONCURRENT_BACKFILL_IN_PROGRESS";
+        return buildResult({
+          ok: false,
+          status: isConflictAbort ? "aborted_conflict" : "aborted_revoked",
+          upperBoundIso,
+          pagesFetched,
+          fetchedCount,
+          processedCount,
+          duplicateCount,
+          invalidCount,
+          skippedCount,
+          reachedPreviousWatermark,
+          incomplete,
+          hasMore,
+          watermarkAdvanced: false,
+          reason: abortReason,
+          watermarkAbortedReason: abortReason,
+          newestValidExternalTxId: candidateNewestValidExternalTxId,
+          newestExternalTxId: undefined,
+          resumableCursor
+        });
       }
 
-      if (offsetPage === maxPages - 1 && items.length >= pageSize) {
-        hitMaxPagesWithFullPage = true;
+      if (invalidProviderResponse) {
+        return buildResult({
+          ok: false,
+          status: "incomplete",
+          upperBoundIso,
+          pagesFetched,
+          fetchedCount,
+          processedCount,
+          duplicateCount,
+          invalidCount,
+          skippedCount,
+          reachedPreviousWatermark,
+          incomplete: true,
+          hasMore: true,
+          watermarkAdvanced: false,
+          reason: "INVALID_PROVIDER_RESPONSE",
+          watermarkAbortedReason: "INVALID_PROVIDER_RESPONSE",
+          newestValidExternalTxId: candidateNewestValidExternalTxId,
+          newestExternalTxId: undefined,
+          resumableCursor
+        });
       }
+
+      const watermarkAdvanced =
+        !incomplete && candidateNewestValidExternalTxId !== null;
+
+      return buildResult({
+        ok: true,
+        status: incomplete ? "incomplete" : "completed",
+        upperBoundIso,
+        pagesFetched,
+        fetchedCount,
+        processedCount,
+        duplicateCount,
+        invalidCount,
+        skippedCount,
+        reachedPreviousWatermark,
+        incomplete,
+        hasMore,
+        watermarkAdvanced,
+        newestValidExternalTxId: candidateNewestValidExternalTxId,
+        newestExternalTxId:
+          watermarkAdvanced && candidateNewestValidExternalTxId ? candidateNewestValidExternalTxId : undefined,
+        resumableCursor
+      });
+    } finally {
+      await this.store
+        .releaseReconciliationLease(
+          conn.id,
+          params.ownerId,
+          expectedGrantVersion,
+          jobId,
+          acquiredJobVersion,
+          nowMs
+        )
+        .catch(() => undefined);
     }
-
-    const incomplete = !reachedPreviousWatermark && hitMaxPagesWithFullPage;
-    const resumableCursor: BackfillCursorRecord | null = incomplete
-      ? {
-          connectionId: conn.id,
-          grantVersion: expectedGrantVersion,
-          nextPage: startPage + pagesFetched,
-          beforeExternalTxId: lastSeenValidExternalTxId,
-          pendingNewestValidExternalTxId: candidateNewestValidExternalTxId,
-          previousWatermarkExternalTxId: previousWatermarkExternalTxId ?? null,
-          updatedAtMs: nowMs
-        }
-      : null;
-
-    // BANK-03: CAS verification on `(connectionId, grantVersion)` before advancing watermark or persisting cursor.
-    // Never advances `lastSyncedExternalTxId` when `incomplete === true`, when `newestValidExternalTxId == null`,
-    // or when connection was revoked / re-linked mid-backfill!
-    const casRes = await this.store.commitReconciliationStateCas({
-      ownerId: params.ownerId,
-      connectionId: conn.id,
-      expectedGrantVersion,
-      incomplete,
-      newestValidExternalTxId: candidateNewestValidExternalTxId,
-      resumableCursor,
-      nowMs
-    });
-
-    const watermarkAdvanced =
-      casRes.committed && !incomplete && candidateNewestValidExternalTxId !== null;
-
-    return {
-      pagesFetched,
-      fetchedCount,
-      processedCount,
-      duplicateCount,
-      invalidCount,
-      skippedCount,
-      reachedPreviousWatermark,
-      incomplete,
-      watermarkAdvanced,
-      ...(casRes.committed ? {} : { watermarkAbortedReason: casRes.reason ?? "CONNECTION_REVOKED_OR_GRANT_CHANGED" }),
-      newestValidExternalTxId: candidateNewestValidExternalTxId,
-      newestExternalTxId:
-        watermarkAdvanced && candidateNewestValidExternalTxId ? candidateNewestValidExternalTxId : undefined,
-      resumableCursor
-    };
   }
 
   /**
@@ -2449,6 +2761,10 @@ export class RealtimeBankingCoordinator {
         grantVersion: nextGrantVersion,
         capabilities: cap,
         lastSyncedAtMs: nowMs,
+        backfillCursor: null,
+        reconciliationJobId: null,
+        reconciliationLeaseExpiresAtMs: null,
+        reconciliationJobVersion: existingConn?.reconciliationJobVersion ?? 0,
         revokedAtMs: null,
         createdAtMs: existingConn?.createdAtMs ?? nowMs,
         updatedAtMs: nowMs
