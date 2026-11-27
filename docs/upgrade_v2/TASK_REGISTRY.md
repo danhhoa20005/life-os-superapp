@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T15:35:45+07:00
+- **Generated:** 2026-11-27T15:44:21+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `44684adb89202f5bd08eafa62fe5328771a75fe1`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `157` · VERIFIED_AUTOMATED: `19`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `6322d341537a162c958728d85f209fb0b7c3a127`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `150` · VERIFIED_AUTOMATED: `26`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -120,12 +120,12 @@
 | **M18.03** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Shared components | `-` | — |
 | **M18.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Navigation và sheet lifecycle | `-` | — |
 | **M18.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual/behavior QA | `-` | — |
-| **X01.01** | W0 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Inventory kiến trúc và dependency graph | `-` | — |
+| **X01.01** | W0 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Inventory kiến trúc và dependency graph | `6322d34` | GATE-20261127-154111-FAST |
 | **X01.02** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | BLoC chuẩn | `-` | — |
 | **X01.03** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Error model và result contract | `-` | — |
 | **X01.04** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Refactor có kiểm soát | `-` | — |
 | **X01.05** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Documentation/maintenance | `-` | — |
-| **X02.01** | W0 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Data classification và trust boundary | `-` | — |
+| **X02.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data classification và trust boundary | `6322d34` | GATE-20261127-154111-FAST |
 | **X02.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rules deny-by-default | `44684ad` | V3274-BASELINE-GATE |
 | **X02.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backend authorization | `44684ad` | V3274-BASELINE-GATE |
 | **X02.04** | W6 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | App Check, quota và abuse | `-` | SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring |
@@ -140,7 +140,7 @@
 | **X04.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Local database và cache | `-` | — |
 | **X04.04** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Session switch protocol | `-` | — |
 | **X04.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Draft store/search index | `-` | — |
-| **X05.01** | W0 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Data inventory/retention | `-` | — |
+| **X05.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data inventory/retention | `6322d34` | GATE-20261127-154111-FAST |
 | **X05.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration pipeline | `-` | — |
 | **X05.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Durable deletion coordinator | `44684ad` | V3274-BASELINE-GATE |
 | **X05.04** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Retention cleanup và portability | `-` | — |
@@ -164,17 +164,17 @@
 | **X09.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Accessibility | `-` | — |
 | **X09.06** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Localization & Vietnamese | `-` | — |
 | **X09.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Usability & analytics | `-` | — |
-| **X10.01** | W0 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Baseline performance profile | `-` | — |
+| **X10.01** | W0 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 4 | 0 | Baseline performance profile | `6322d34` | GATE-20261127-154111-FAST |
 | **X10.02** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | UI jank & memory | `-` | — |
 | **X10.03** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Firebase cost & data queries | `-` | — |
 | **X10.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Battery/network/background | `-` | — |
 | **X10.05** | W4 | P2 | 1 | qa | `OPEN` | UNKNOWN | 0 | APK/AAB size | `-` | — |
-| **X11.01** | W0 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Test hierarchy | `-` | — |
-| **X11.02** | W0 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Test data factory | `-` | — |
+| **X11.01** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 6 | 0 | Test hierarchy | `6322d34` | GATE-20261127-154111-FAST |
+| **X11.02** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Test data factory | `6322d34` | GATE-20261127-154111-FAST |
 | **X11.03** | W1 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Regression & fault injection | `-` | — |
 | **X11.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Coverage quality | `-` | — |
 | **X11.05** | W7 | P1 | 3 | qa | `BLOCKED` | UNKNOWN | 0 | Device testing & UAT | `-` | QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware |
-| **X12.01** | W0 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Reproducible baseline pipeline | `-` | — |
+| **X12.01** | W0 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Reproducible baseline pipeline | `6322d34` | GATE-20261127-154111-FAST |
 | **X12.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Supply chain security | `-` | — |
 | **X12.03** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | APK static/dynamic scan | `-` | — |
 | **X12.04** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Signed release pipeline | `-` | REL-01: Signed CI release pipeline requires owner-provisioned keystore secrets |

@@ -4,7 +4,7 @@
   "baseline_tag": "v3.27.3+48",
   "baseline_sha": "41ed426f8a4a02ed80fb1350ac7692098beb06dc",
   "initialized_at": "2026-11-27T15:35:45+07:00",
-  "updated_at": "2026-11-27T15:35:45+07:00",
+  "updated_at": "2026-11-27T15:44:21+07:00",
   "initialized_head": {
     "sha": "44684adb89202f5bd08eafa62fe5328771a75fe1",
     "short_sha": "44684ad",
@@ -3169,15 +3169,17 @@
       ],
       "dependencies": [],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "18 modules, 41 routes, 76/76 pure domain files verified by architecture_boundary_guard_test.dart + MODULE_INVENTORY.md",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:43:52+07:00"
     },
     {
       "id": "X01.02",
@@ -3297,15 +3299,17 @@
         "X01.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "80 Firestore Rules matches mapped x 7 actors in THREAT_MODEL_V2.md + 23/23 Emulator Rules suites",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:43:57+07:00"
     },
     {
       "id": "X02.02",
@@ -3715,15 +3719,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "Complete cloud+local data inventory, TTL, backup inclusion, deletion scope & legacy health flags in DATA_INVENTORY.md",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:44:02+07:00"
     },
     {
       "id": "X05.02",
@@ -4370,15 +4376,17 @@
         "X01.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 4,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "Local binary/model/test/cache baseline captured in PERFORMANCE_BASELINE_V2.md; physical 20-run cold/warm/Perfetto traces NOT_RUN (QA-02)",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:44:07+07:00"
     },
     {
       "id": "X10.02",
@@ -4498,15 +4506,17 @@
       ],
       "dependencies": [],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 6,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "Multi-tier test hierarchy verified (491 Flutter + 61 Emulator + Gradle Play/GitHub); live Flutter->Functions E2E pending W6",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:44:11+07:00"
     },
     {
       "id": "X11.02",
@@ -4522,15 +4532,17 @@
       ],
       "dependencies": [],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "Deterministic PII-free LifeOsSyntheticFixtureFactory (F01..F07 + independent integer VND/time oracles) verified in CI",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:44:16+07:00"
     },
     {
       "id": "X11.03",
@@ -4621,15 +4633,17 @@
         "X11.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "6322d34",
+      "evidence_ids": [
+        "GATE-20261127-154111-FAST"
+      ],
+      "notes": "Reproducible pinned CI pipeline audited in CI_PIPELINE_AUDIT.md + verified by architecture_boundary_guard_test.dart",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:44:21+07:00"
     },
     {
       "id": "X12.02",

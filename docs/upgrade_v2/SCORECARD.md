@@ -1,17 +1,17 @@
 # LIFE OS — EVIDENCE-BASED SCORECARD (Rubric E4)
 
-- **Generated:** 2026-11-27T15:35:45+07:00
-- **HEAD:** `agy/v3.27.4-security-stabilization` @ `44684adb89202f5bd08eafa62fe5328771a75fe1`
+- **Generated:** 2026-11-27T15:44:21+07:00
+- **HEAD:** `agy/v3.27.4-security-stabilization` @ `6322d341537a162c958728d85f209fb0b7c3a127`
 - **Release Decision:** **`BETA_ONLY / HOLD_PRODUCTION_RELEASE`**
 - **Scored Subset Average (E4 Weighted):** `7.29/10`
-- **Verified Coverage:** `14.22%` (`87/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
-- **Open P0:** `33` | **Blocked P0:** `4`
+- **Verified Coverage:** `19.28%` (`118/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
+- **Open P0:** `28` | **Blocked P0:** `4`
 
 ## Wave Progress (W0–W7)
 
 | Wave | Verified / Total | Open | Blocked |
 |---|---:|---:|---:|
-| **W0** | 0 / 7 | 7 | 0 |
+| **W0** | 7 / 7 | 0 | 0 |
 | **W1** | 6 / 16 | 10 | 0 |
 | **W2** | 9 / 27 | 18 | 0 |
 | **W3** | 4 / 10 | 6 | 0 |
@@ -42,18 +42,18 @@
 | **M16** | 0 / 7 | 0 | 0 | 0.0% | UNKNOWN |
 | **M17** | 0 / 8 | 0 | 2 | 0.0% | UNKNOWN |
 | **M18** | 0 / 5 | 0 | 0 | 0.0% | UNKNOWN |
-| **X01** | 0 / 5 | 0 | 0 | 0.0% | UNKNOWN |
-| **X02** | 2 / 6 | 1 | 1 | 41.7% | 8.0 |
+| **X01** | 1 / 5 | 0 | 0 | 27.3% | 8.0 |
+| **X02** | 3 / 6 | 0 | 1 | 62.5% | 8.0 |
 | **X03** | 1 / 4 | 2 | 0 | 27.8% | 8.0 |
 | **X04** | 1 / 5 | 2 | 0 | 23.8% | 6.0 |
-| **X05** | 1 / 4 | 2 | 0 | 27.8% | 8.0 |
+| **X05** | 2 / 4 | 1 | 0 | 55.6% | 8.0 |
 | **X06** | 1 / 4 | 1 | 0 | 21.4% | 8.0 |
 | **X07** | 0 / 5 | 2 | 0 | 0.0% | UNKNOWN |
 | **X08** | 0 / 4 | 0 | 0 | 0.0% | UNKNOWN |
 | **X09** | 0 / 7 | 0 | 0 | 0.0% | UNKNOWN |
-| **X10** | 0 / 5 | 0 | 0 | 0.0% | UNKNOWN |
-| **X11** | 0 / 5 | 3 | 1 | 0.0% | UNKNOWN |
-| **X12** | 0 / 5 | 1 | 1 | 0.0% | UNKNOWN |
+| **X10** | 1 / 5 | 0 | 0 | 23.1% | 4.0 |
+| **X11** | 2 / 5 | 1 | 1 | 47.6% | 7.0 |
+| **X12** | 1 / 5 | 0 | 1 | 26.3% | 8.0 |
 | **X13** | 0 / 4 | 2 | 2 | 0.0% | UNKNOWN |
 | **X14** | 0 / 5 | 1 | 2 | 0.0% | UNKNOWN |
 | **X15** | 0 / 5 | 0 | 0 | 0.0% | UNKNOWN |
