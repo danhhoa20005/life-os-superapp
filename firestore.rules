@@ -396,9 +396,13 @@ service cloud.firestore {
             'externalTransactionId',
             'providerEventKey',
             'observedBalanceMinor',
-            'bankVerifiedAt',
-            'balanceAfterMinor'
+            'bankVerifiedAt'
           ])
+          && (
+            !('balanceAfterMinor' in request.resource.data)
+            || request.resource.data.balanceAfterMinor == null
+            || request.resource.data.balanceAfterMinor is int
+          )
           && isClientAllowedTxVerification(request.resource.data.get('verification', null))
           && (
             !('verificationStatus' in request.resource.data)
@@ -412,6 +416,23 @@ service cloud.firestore {
           && (
             resource.data.get('ledgerApplied', null) == null
             || request.resource.data.get('ledgerApplied', null) == resource.data.ledgerApplied
+            || (
+              !isServerVerifiedOrBankTx(resource.data)
+              && !isTxReversed(resource.data)
+              && resource.data.get('verification', '') in ['provisional', 'needsReview']
+              && (
+                (
+                  resource.data.get('ledgerApplied', false) == false
+                  && request.resource.data.get('ledgerApplied', false) == true
+                  && request.resource.data.get('verification', '') == 'userConfirmed'
+                )
+                || (
+                  resource.data.get('ledgerApplied', false) == true
+                  && request.resource.data.get('ledgerApplied', false) == false
+                  && request.resource.data.get('verification', '') == 'rejected'
+                )
+              )
+            )
           )
           && (
             !isTxReversed(resource.data)
@@ -462,9 +483,16 @@ service cloud.firestore {
                 'externalTransactionId',
                 'providerEventKey',
                 'observedBalanceMinor',
-                'bankVerifiedAt',
-                'balanceAfterMinor'
+                'bankVerifiedAt'
               ])
+              && (
+                !request.resource.data.diff(resource.data).affectedKeys().hasAny(['balanceAfterMinor'])
+                || (
+                  resource.data.get('verification', '') in ['provisional', 'needsReview']
+                  && request.resource.data.get('verification', '') in ['userConfirmed', 'rejected']
+                  && (request.resource.data.balanceAfterMinor == null || request.resource.data.balanceAfterMinor is int)
+                )
+              )
               && (!('verification' in request.resource.data) || isClientAllowedTxVerification(request.resource.data.verification))
               && (!('verification' in resource.data) || isClientAllowedTxVerification(request.resource.data.get('verification', null)))
               && (

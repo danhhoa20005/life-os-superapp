@@ -64,8 +64,9 @@ void main() {
         expect(rules, contains('expiresAt > request.time'));
         // Must forbid writing plaintext `apiToken` in consents
         expect(rules, contains("!('apiToken' in request.resource.data)"));
-        // Must allow right-to-erasure account deletion on append-only ledgers only when deletionInProgress == true
-        expect(rules, contains('isAccountDeletionActive(userId)'));
+        // SEC-05: Client deletionInProgress bypass MUST be removed; only server-only account_deletion_tombstones freeze writes
+        expect(rules, isNot(contains('isAccountDeletionActive(userId)')));
+        expect(rules, contains('isAccountFrozenForDeletion(userId)'));
       },
     );
 

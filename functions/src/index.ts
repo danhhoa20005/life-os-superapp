@@ -433,15 +433,18 @@ export const reconcileBankConnectionViaApi = onCall(
       bankName: String(conn.bankName ?? conn.bankCode ?? "Bank"),
       pageSize: 100,
       maxPages: 10,
+      overlapItems: 5,
+      upperBoundIso: effectiveDateMax,
       stopAtExternalTxId: watermarkTxId,
       nowMs: requestStartMs,
-      fetchPage: async (pageIndex, pageLimit) => {
-        const offset = pageIndex * pageLimit;
+      fetchPage: async (pageIndex, pageLimit, context) => {
+        const offset = context?.offset ?? pageIndex * pageLimit;
+        const pageUpperBoundIso = context?.upperBoundIso ?? effectiveDateMax;
         const params = new URLSearchParams({
           account_number: accountNumber,
           limit: String(pageLimit),
           offset: String(offset),
-          transaction_date_max: effectiveDateMax
+          transaction_date_max: pageUpperBoundIso
         });
         if (dateMin) params.set("transaction_date_min", dateMin);
 
@@ -455,34 +458,21 @@ export const reconcileBankConnectionViaApi = onCall(
         if (!resp.ok) {
           throw new HttpsError("unavailable", `Không thể tải trang ${pageIndex + 1} danh sách đối soát từ SePay API.`);
         }
-        const json = (await resp.json()) as { transactions?: Array<Record<string, unknown>> };
-        return Array.isArray(json.transactions) ? json.transactions : [];
+        const json = (await resp.json()) as { transactions?: unknown } | null;
+        return json;
       }
     });
 
-    // BANK-03: Watermark advance is already CAS-committed inside `reconcilePaginatedSePayPages`
-    // ONLY when `summary.incomplete === false` and grantVersion is unchanged.
-    const summaryExtras = summary as unknown as Record<string, unknown>;
-    const hasMore =
-      typeof summaryExtras.hasMore === "boolean" ? summaryExtras.hasMore : summary.incomplete;
-    const status =
-      typeof summaryExtras.status === "string"
-        ? summaryExtras.status
-        : summary.incomplete
-          ? "PARTIAL"
-          : "COMPLETED";
-    const reason =
-      typeof summaryExtras.reason === "string"
-        ? summaryExtras.reason
-        : summary.watermarkAbortedReason ?? null;
+    // BANK-03 & BANK-07: Watermark advance is already CAS-committed inside `reconcilePaginatedSePayPages`
+    // ONLY when `summary.incomplete === false` and `(grantVersion, jobId, jobVersion)` are unchanged.
+    const reason = summary.reason ?? summary.watermarkAbortedReason ?? null;
 
-    const jobId = `rec_${connectionId}_${requestStartMs}`;
-    await db.collection("bank_reconciliation_jobs").doc(jobId).set({
-      id: jobId,
+    await db.collection("bank_reconciliation_jobs").doc(summary.jobId).set({
+      id: summary.jobId,
       ownerId: uid,
       connectionId,
-      status,
-      transactionDateMax: effectiveDateMax,
+      status: summary.status,
+      transactionDateMax: summary.upperBoundIso,
       pagesFetched: summary.pagesFetched,
       fetchedCount: summary.fetchedCount,
       processedCount: summary.processedCount,
@@ -490,7 +480,7 @@ export const reconcileBankConnectionViaApi = onCall(
       invalidCount: summary.invalidCount,
       skippedCount: summary.skippedCount,
       incomplete: summary.incomplete,
-      hasMore,
+      hasMore: summary.hasMore,
       watermarkAdvanced: summary.watermarkAdvanced,
       reachedPreviousWatermark: summary.reachedPreviousWatermark,
       ...(reason ? { reason } : {}),
@@ -498,9 +488,10 @@ export const reconcileBankConnectionViaApi = onCall(
     });
 
     return {
-      ok: true,
-      jobId,
-      status,
+      ok: summary.ok,
+      jobId: summary.jobId,
+      status: summary.status,
+      upperBoundIso: summary.upperBoundIso,
       pagesFetched: summary.pagesFetched,
       fetchedCount: summary.fetchedCount,
       processedCount: summary.processedCount,
@@ -508,7 +499,7 @@ export const reconcileBankConnectionViaApi = onCall(
       invalidCount: summary.invalidCount,
       skippedCount: summary.skippedCount,
       incomplete: summary.incomplete,
-      hasMore,
+      hasMore: summary.hasMore,
       watermarkAdvanced: summary.watermarkAdvanced,
       reachedPreviousWatermark: summary.reachedPreviousWatermark,
       ...(reason ? { reason } : {})

@@ -4426,13 +4426,13 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       403,
     );
 
-    // 22d. Server-only provenance fields forbidden on transaction create -> ALL DENIED (403)
+    // 22d. Server-only provenance fields forbidden on transaction create -> ALL DENIED (403);
+    //      client passbook `balanceAfterMinor` (int) is allowed on manual create, but locked on confirmed/bank txs!
     for (const [field, val] of [
       ['externalTransactionId', 'sepay_forged_1'],
       ['providerEventKey', 'sepay_conn_1'],
       ['observedBalanceMinor', 9999999],
       ['bankVerifiedAt', new Date()],
-      ['balanceAfterMinor', 9999999],
     ]) {
       assert.equal(
         await firestoreRequest('PATCH', `users/${uid}/transactions/tx_prov_${field}`, {
@@ -4454,7 +4454,40 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       );
     }
 
-    // Mutating ledgerApplied once set (false -> true or true -> false) -> DENIED (403)
+    // Legitimate manual create with passbook balanceAfterMinor -> ALLOWED (200),
+    // but post-creation tampering of balanceAfterMinor on userConfirmed tx -> DENIED (403)!
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_manual_passbook`, {
+        uid,
+        data: {
+          id: 'tx_manual_passbook',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'expense',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+          ledgerApplied: true,
+          balanceAfterMinor: 750000,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_manual_passbook`,
+          exists: true,
+          updateMask: ['balanceAfterMinor'],
+          data: { balanceAfterMinor: 9999999 },
+        },
+      ]),
+      403,
+    );
+
+    // Arbitrary ledgerApplied toggle while staying provisional -> DENIED (403),
+    // while legitimate provisional -> userConfirmed approval with ledgerApplied: false -> true -> ALLOWED (200)!
     assert.equal(
       await firestoreRequest('PATCH', `users/${uid}/transactions/tx_la_false`, {
         uid,
@@ -4479,6 +4512,35 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
           exists: true,
           updateMask: ['ledgerApplied'],
           data: { ledgerApplied: true },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_la_false`,
+          exists: true,
+          updateMask: ['verification', 'verificationStatus', 'ledgerApplied', 'balanceAfterMinor', 'updatedAt'],
+          data: {
+            verification: 'userConfirmed',
+            verificationStatus: 'USER_CONFIRMED',
+            ledgerApplied: true,
+            balanceAfterMinor: 700000,
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      200,
+    );
+    // Once userConfirmed, toggling ledgerApplied back to false -> DENIED (403)!
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_la_false`,
+          exists: true,
+          updateMask: ['ledgerApplied'],
+          data: { ledgerApplied: false },
         },
       ]),
       403,
