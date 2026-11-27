@@ -582,4 +582,17 @@ class FcmBankingMessagingService {
       _activeDeviceId = null;
     }
   }
+
+  Future<void> dispose() async {
+    await unbindAndDeactivateOnLogout();
+    if (!_foregroundEventsCtrl.isClosed) {
+      await _foregroundEventsCtrl.close();
+    }
+    if (!_deepLinkEventsCtrl.isClosed) {
+      await _deepLinkEventsCtrl.close();
+    }
+    if (!_ledgerRefreshCtrl.isClosed) {
+      await _ledgerRefreshCtrl.close();
+    }
+  }
 }

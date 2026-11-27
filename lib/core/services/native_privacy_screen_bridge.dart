@@ -60,6 +60,15 @@ class NativePrivacyScreenBridge {
     _isEnabled = false;
   }
 
+  Future<void> invalidateSession() async {
+    _isEnabled = false;
+    if (_driver.isSupportedPlatform) {
+      try {
+        await _driver.setPrivacyScreenEnabled(false);
+      } catch (_) {}
+    }
+  }
+
   bool get isSupportedPlatform => _driver.isSupportedPlatform;
 
   bool get isPrivacyScreenEnabled => _isEnabled;

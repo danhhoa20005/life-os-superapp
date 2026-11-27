@@ -91,7 +91,7 @@ class NativeAppUpdaterBridge {
     if (fixedDistributionFlavor != null) {
       return fixedDistributionFlavor!;
     }
-    if (kIsWeb || !Platform.isAndroid) {
+    if (!_isAndroidRuntime) {
       return compileTimeDistributionFlavor;
     }
     try {
@@ -112,7 +112,7 @@ class NativeAppUpdaterBridge {
     if (fixedDistributionFlavor != null) {
       return fixedDistributionFlavor == 'github';
     }
-    if (kIsWeb || !Platform.isAndroid) {
+    if (!_isAndroidRuntime) {
       return compileTimeGitHubOtaEnabled;
     }
     try {
@@ -128,7 +128,7 @@ class NativeAppUpdaterBridge {
     if (fixedInstalledMeta != null) {
       return fixedInstalledMeta!;
     }
-    if (kIsWeb || !Platform.isAndroid) {
+    if (!_isAndroidRuntime) {
       return const InstalledAppMeta(
         versionName: compileTimeVersion,
         buildNumber: compileTimeBuildNumber,
@@ -185,6 +185,41 @@ class NativeAppUpdaterBridge {
     return fallback.path;
   }
 
+  static bool _isValidSafeApkFilePath(String filePath) {
+    final trimmed = filePath.trim();
+    if (trimmed.isEmpty || trimmed.contains('\u0000')) return false;
+    final segments = trimmed.split(RegExp(r'[/\\]'));
+    if (segments.any((s) => s == '..')) return false;
+    return trimmed.toLowerCase().endsWith('.apk');
+  }
+
+  static bool isValidExternalHttpsUrl(String rawUrl) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > 2048 ||
+        trimmed.contains('\u0000') ||
+        RegExp(r'\s').hasMatch(trimmed)) {
+      return false;
+    }
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    return uri.scheme.toLowerCase() == 'https' && uri.host.trim().isNotEmpty;
+  }
+
+  static String sanitizeExportFileName(String rawName) {
+    final trimmed = rawName.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > 160 ||
+        trimmed.contains('\u0000') ||
+        trimmed.contains('/') ||
+        trimmed.contains('\\') ||
+        trimmed.contains('..') ||
+        trimmed == '.') {
+      return 'SaoKe_LifeOS.csv';
+    }
+    return trimmed;
+  }
+
   Future<ApkSignatureVerificationOutcome> verifyApkSignature(
     String filePath,
   ) async {
@@ -203,10 +238,17 @@ class NativeAppUpdaterBridge {
         reasonVi: 'Nền tảng hiện tại không hỗ trợ xác minh gói APK Android.',
       );
     }
+    if (!_isValidSafeApkFilePath(filePath)) {
+      return const ApkSignatureVerificationOutcome(
+        status: AppSignatureVerificationStatus.unreadable,
+        errorCode: 'INVALID_PATH',
+        reasonVi: 'Đường dẫn tệp APK không hợp lệ.',
+      );
+    }
     try {
       final raw = await _channel.invokeMapMethod<String, dynamic>(
         'verifyApkSignature',
-        <String, dynamic>{'filePath': filePath},
+        <String, dynamic>{'filePath': filePath.trim()},
       );
       if (raw == null) {
         return const ApkSignatureVerificationOutcome(
@@ -247,10 +289,16 @@ class NativeAppUpdaterBridge {
     if (!_isAndroidRuntime) {
       return 'UNSUPPORTED_PLATFORM';
     }
+    if (!_isValidSafeApkFilePath(filePath)) {
+      throw const AppException(
+        code: 'INVALID_PATH',
+        message: 'Đường dẫn tệp APK không hợp lệ.',
+      );
+    }
     try {
       final raw = await _channel.invokeMethod<dynamic>(
         'installApk',
-        <String, dynamic>{'filePath': filePath},
+        <String, dynamic>{'filePath': filePath.trim()},
       );
       if (raw is Map) {
         final sigStatusRaw = (raw['signatureStatus'] ?? raw['status'])
@@ -297,13 +345,13 @@ class NativeAppUpdaterBridge {
   }
 
   Future<bool> openExternalUrl(String url) async {
-    if (kIsWeb || !Platform.isAndroid) {
+    if (!_isAndroidRuntime || !isValidExternalHttpsUrl(url)) {
       return false;
     }
     try {
       final ok = await _channel.invokeMethod<bool>(
         'openExternalUrl',
-        <String, dynamic>{'url': url},
+        <String, dynamic>{'url': url.trim()},
       );
       return ok ?? false;
     } catch (_) {
@@ -317,11 +365,13 @@ class NativeAppUpdaterBridge {
     String mimeType = 'text/csv',
     String title = 'Xuất Sao kê Sổ cái Life OS',
   }) async {
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    final safeName = sanitizeExportFileName(fileName);
+    if (_isAndroidRuntime ||
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {
       try {
         final path = await _channel
             .invokeMethod<String>('shareTextFile', <String, dynamic>{
-              'fileName': fileName,
+              'fileName': safeName,
               'content': content,
               'mimeType': mimeType,
               'title': title,

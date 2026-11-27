@@ -170,7 +170,9 @@ class MethodChannelDeviceCalendarDriver implements DeviceCalendarDriver {
     required DateTime windowStart,
     required DateTime windowEnd,
   }) async {
-    if (!isSupportedPlatform) return const <DeviceCalendarEventItem>[];
+    if (!isSupportedPlatform || windowEnd.isBefore(windowStart)) {
+      return const <DeviceCalendarEventItem>[];
+    }
     try {
       final raw = await _channel
           .invokeMethod<List<dynamic>>('listEvents', <String, dynamic>{
@@ -202,13 +204,20 @@ class MethodChannelDeviceCalendarDriver implements DeviceCalendarDriver {
     String? rrule,
     int reminderMinutesBefore = 15,
   }) async {
-    if (!isSupportedPlatform) return null;
+    final cleanTitle = title.trim();
+    if (!isSupportedPlatform ||
+        cleanTitle.isEmpty ||
+        endsAt.isBefore(startsAt)) {
+      return null;
+    }
     try {
       final res = await _channel
           .invokeMethod<num>('upsertEvent', <String, dynamic>{
-            if (deviceEventId != null) 'deviceEventId': deviceEventId,
-            if (deviceCalendarId != null) 'deviceCalendarId': deviceCalendarId,
-            'title': title,
+            if (deviceEventId != null && deviceEventId > 0)
+              'deviceEventId': deviceEventId,
+            if (deviceCalendarId != null && deviceCalendarId > 0)
+              'deviceCalendarId': deviceCalendarId,
+            'title': cleanTitle,
             'description': description,
             'location': location,
             'startsAtMs': startsAt.millisecondsSinceEpoch,
@@ -216,9 +225,11 @@ class MethodChannelDeviceCalendarDriver implements DeviceCalendarDriver {
             'isAllDay': isAllDay,
             'timeZone': timeZone,
             'rrule': rrule,
-            'reminderMinutesBefore': reminderMinutesBefore,
+            'reminderMinutesBefore': reminderMinutesBefore.clamp(0, 43200),
           });
-      return res?.toInt();
+      final id = res?.toInt();
+      if (id == null || id <= 0) return null;
+      return id;
     } catch (_) {
       return null;
     }
@@ -226,7 +237,7 @@ class MethodChannelDeviceCalendarDriver implements DeviceCalendarDriver {
 
   @override
   Future<bool> deleteEvent(int deviceEventId) async {
-    if (!isSupportedPlatform) return false;
+    if (!isSupportedPlatform || deviceEventId <= 0) return false;
     try {
       final ok = await _channel.invokeMethod<bool>(
         'deleteEvent',

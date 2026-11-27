@@ -488,6 +488,7 @@ class NativeVoiceAssistantBridge {
   static VoiceAssistantDriver _driver =
       const MethodChannelVoiceAssistantDriver();
   static String? _activeOwnerSessionToken;
+  static int _sessionGeneration = 1;
 
   const NativeVoiceAssistantBridge();
 
@@ -499,6 +500,12 @@ class NativeVoiceAssistantBridge {
   @visibleForTesting
   static void setDriverOverride(VoiceAssistantDriver? overrideDriver) {
     _driver = overrideDriver ?? const MethodChannelVoiceAssistantDriver();
+    _activeOwnerSessionToken = null;
+    _sessionGeneration += 1;
+  }
+
+  static void invalidateSession() {
+    _sessionGeneration += 1;
     _activeOwnerSessionToken = null;
   }
 
@@ -615,7 +622,10 @@ class NativeVoiceAssistantBridge {
   }
 
   Stream<VoiceAssistantSignal> watchSignals({String? sessionToken}) {
-    final stream = _driver.watchSignals();
+    final capturedGen = _sessionGeneration;
+    final stream = _driver.watchSignals().where(
+      (_) => _sessionGeneration == capturedGen,
+    );
     if (sessionToken == null || sessionToken.isEmpty) {
       return stream;
     }
