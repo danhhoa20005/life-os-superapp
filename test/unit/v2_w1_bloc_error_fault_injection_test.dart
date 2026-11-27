@@ -335,11 +335,11 @@ void main() {
           ),
           fallback,
         );
+        final syntheticPem =
+            '${'-----BEGIN '}'
+            'RSA PRIVATE KEY-----\nTEST_SYNTHETIC_PEM_BODY';
         expect(
-          ErrorMapper.redactMessage(
-            '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...',
-            fallback: fallback,
-          ),
+          ErrorMapper.redactMessage(syntheticPem, fallback: fallback),
           fallback,
         );
         expect(

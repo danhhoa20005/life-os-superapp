@@ -64,8 +64,8 @@ VALID_STATUSES = {
 SEVERITY_WEIGHTS = {"P0": 5, "P1": 3, "P2": 1, "P3": 1}
 WAVE_ORDER = ["W0", "W1", "W2", "W3", "W4", "W5", "W6", "W7"]
 
-# Baseline test floors (anti-regression & anti-silent-skip guard from v3.27.4)
-MIN_FLUTTER_TESTS_FLOOR = 487
+# Baseline test floors (anti-regression & anti-silent-skip guard — ratcheted at W1)
+MIN_FLUTTER_TESTS_FLOOR = 514
 MIN_EMULATOR_TESTS_FLOOR = 61
 MAX_CONSECUTIVE_RETRIES = 3
 
@@ -171,6 +171,7 @@ def run_cmd(cmd: str, cwd: Path | None = None, timeout: int = 600) -> tuple[int,
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", cmd],
         cwd=str(cwd or REPO_ROOT),
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -710,7 +711,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             "tail": out[-600:] if not step_ok else out[-200:],
         })
         mark = "PASS" if step_ok else "FAIL"
-        print(f"[{mark}] {name} (exit={rc}, {secs}s) {extra if extra else ''}")
+        print(f"[{mark}] {name} (exit={rc}, {secs}s) {extra if extra else ''}", flush=True)
 
     def check_zero_lines(rc: int, out: str) -> tuple[bool, dict[str, Any]]:
         lines = [l for l in out.splitlines() if l.strip()]
@@ -769,7 +770,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
     if tier in {"android", "full"}:
         exec_step(
             "android_gradle_dual_flavor_tests",
-            "cd android; .\\gradlew.bat :app:testPlayDebugUnitTest :app:testGithubDebugUnitTest",
+            "cd android; .\\gradlew.bat --no-daemon :app:testPlayDebugUnitTest :app:testGithubDebugUnitTest",
         )
 
     # Restore benchmark json if flutter test touched it
@@ -904,6 +905,75 @@ def cmd_render_reports(args: argparse.Namespace) -> int:
                 f"| **{t['id']}** | {t['wave']} | {t['priority']} | {t['blocker_reason'] or 'Unspecified'} | {t['owner_action'] or 'Owner review required'} |"
             )
     atomic_write_text(UPGRADE_DIR / "BLOCKED_TASKS.md", "\n".join(blk_lines) + "\n")
+
+    # 5. Live Execution Checklist matching LifeOS_Full_Upgrade_Execution_Checklist.md
+    chk_lines = [
+        "# LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)",
+        "",
+        f"**Baseline:** `{reg['baseline_tag']}` / `{reg['baseline_sha']}`",
+        f"**Candidate HEAD:** `{head['branch']}` @ `{head['sha']}`",
+        f"**Cập nhật:** {sc['generated_at']}",
+        "**Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`",
+        "",
+        f"Tổng: **{sc['total_tasks']} task**; "
+        + ", ".join(f"{k}={v}" for k, v in sorted(sc["by_status"].items()))
+        + f". Rubric E4 (scored subset): **{sc['candidate_score_on_scored_subset']}/10** (Coverage: `{sc['verified_coverage_pct']}%`).",
+        "",
+        "**Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.",
+        "",
+        "## 1. Danh sách ưu tiên",
+        "",
+    ]
+    for prio in ["P0", "P1", "P2", "P3"]:
+        ptasks = [t for t in reg["tasks"] if t["priority"] == prio]
+        chk_lines.append(f"### {prio} — {len(ptasks)} task")
+        chk_lines.append("")
+        for t in ptasks:
+            box = "x" if t["status"] == "CLOSED" else " "
+            ev_parts = []
+            if t["evidence_ids"]:
+                ev_parts.append(", ".join(t["evidence_ids"]))
+            if t["last_sha"]:
+                ev_parts.append(f"SHA:{t['last_sha']}")
+            if t["rubric_score"] is not None:
+                ev_parts.append(f"Score:{t['rubric_score']}/10")
+            if t["blocker_reason"]:
+                ev_parts.append(f"Blocker:{t['blocker_reason']}")
+            ev_str = " | ".join(ev_parts) if ev_parts else "—"
+            chk_lines.append(f"- [{box}] **{t['id']}** — {t['title']} | Status: `{t['status']}` | Evidence: {ev_str}")
+        chk_lines.append("")
+
+    chk_lines.extend([
+        "## 2. Coverage theo module",
+        "",
+        "| Nhóm | Tổng task | Verified Automated+ | Closed | Blocked | Coverage % | Score (0–10) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    grouped_all = defaultdict(list)
+    for t in reg["tasks"]:
+        grouped_all[t["group"]].append(t)
+    for grp, gtasks in sorted(grouped_all.items()):
+        ver_cnt = sum(1 for t in gtasks if t["status"] in {"VERIFIED_AUTOMATED", "VERIFIED_STAGING", "VERIFIED_DEVICE", "CLOSED"})
+        cls_cnt = sum(1 for t in gtasks if t["status"] == "CLOSED")
+        blk_cnt = sum(1 for t in gtasks if t["status"] == "BLOCKED")
+        ginfo = sc["groups"].get(grp, {})
+        gscore = str(ginfo.get("score")) if ginfo.get("score") is not None else "UNKNOWN"
+        chk_lines.append(
+            f"| {grp} | {len(gtasks)} | {ver_cnt} | {cls_cnt} | {blk_cnt} | {ginfo.get('coverage_pct', 0.0)}% | {gscore} |"
+        )
+
+    chk_lines.extend(["", "## 3. E2E checklist (42 luồng)", ""])
+    for e in reg["e2e_journeys"]:
+        ebox = "x" if e["status"] == "PASS" else " "
+        eev = ", ".join(e["evidence_ids"]) if e["evidence_ids"] else "—"
+        chk_lines.append(f"- [{ebox}] **{e['id']}** — {e['flow']} | Status: `{e['status']}` | Tier: {e['min_tier']} | Evidence: {eev}")
+
+    chk_lines.extend(["", "## 4. Release gates (G01–G15)", ""])
+    for g in reg["gates"]:
+        gbox = "x" if g["status"] == "PASS" else " "
+        chk_lines.append(f"- [{gbox}] **{g['id']} {g['name']}** — Status: `{g['status']}` | Evidence: {g['evidence']}")
+
+    atomic_write_text(UPGRADE_DIR / "LifeOS_Full_Upgrade_Execution_Checklist.md", "\n".join(chk_lines) + "\n")
     return 0
 
 

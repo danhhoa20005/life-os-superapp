@@ -1,0 +1,311 @@
+# LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)
+
+**Baseline:** `v3.27.3+48` / `41ed426f8a4a02ed80fb1350ac7692098beb06dc`
+**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `55e4a64df6387afc39dbac69efe85d04f1b1f2fc`
+**Cập nhật:** 2026-11-27T17:52:48+07:00
+**Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`
+
+Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (scored subset): **7.49/10** (Coverage: `26.8%`).
+
+**Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.
+
+## 1. Danh sách ưu tiên
+
+### P0 — 52 task
+
+- [ ] **M02.03** — Session coordinator | Status: `OPEN` | Evidence: —
+- [ ] **M02.05** — Account deletion backend-only | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M02.06** — Migration & xóa hợp pháp | Status: `OPEN` | Evidence: —
+- [ ] **M03.01** — Money Value Object và input | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **M03.02** — Tạo và xác nhận thu/chi | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M03.03** — Ví/tài khoản và ledger | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M03.04** — Transfer/refund/reversal | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M04.02** — Parser notification và mapping | Status: `OPEN` | Evidence: —
+- [ ] **M04.03** — Link/unlink SePay | Status: `OPEN` | Evidence: —
+- [ ] **M04.04** — Webhook/inbox và idempotent ingest | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M04.05** — REST reconciliation/backfill | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M06.01** — Tạo nhóm và membership | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **M06.02** — Invite | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **M06.03** — Privacy lịch và công việc | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **M06.04** — Quỹ chung/quỹ cá nhân và audit | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **M06.06** — Chuyển owner/rời nhóm/xóa nhóm | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M07.06** — Quyền riêng tư khi chuyển session | Status: `OPEN` | Evidence: —
+- [ ] **M09.02** — Crypto và key lifecycle | Status: `OPEN` | Evidence: —
+- [ ] **M09.05** — Delete và cleanup | Status: `OPEN` | Evidence: —
+- [ ] **M10.03** — Import preview và conflict plan | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M10.04** — Restore state machine | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M10.05** — Ledger và verified transaction | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M13.02** — Execution authorization | Status: `OPEN` | Evidence: —
+- [ ] **M15.02** — OTA trust chain (GitHub flavor) | Status: `OPEN` | Evidence: —
+- [ ] **M15.03** — Play flavor policy | Status: `OPEN` | Evidence: —
+- [ ] **M15.04** — Upgrade & rollback compatibility | Status: `OPEN` | Evidence: —
+- [ ] **M15.05** — Release governance | Status: `BLOCKED` | Evidence: Blocker:REL-01: Missing GitHub Actions release signing secrets & owner release authorization
+- [ ] **X02.01** — Data classification và trust boundary | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
+- [ ] **X02.02** — Rules deny-by-default | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **X02.03** — Backend authorization | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **X03.01** — Chuẩn hóa command và ledger event | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **X03.02** — Invariants & atomicity | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **X03.03** — Migration & reconcile | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **X04.01** — Durable outbox | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **X04.02** — Sync protocol | Status: `OPEN` | Evidence: —
+- [ ] **X04.04** — Session switch protocol | Status: `OPEN` | Evidence: —
+- [ ] **X05.01** — Data inventory/retention | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
+- [ ] **X05.02** — Migration pipeline | Status: `OPEN` | Evidence: —
+- [ ] **X05.03** — Durable deletion coordinator | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **X06.02** — Native key & secret handling | Status: `OPEN` | Evidence: —
+- [ ] **X07.02** — Native bridge contract | Status: `OPEN` | Evidence: —
+- [ ] **X07.04** — Build variants & binary | Status: `OPEN` | Evidence: —
+- [ ] **X11.01** — Test hierarchy | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:6/10
+- [ ] **X11.02** — Test data factory | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
+- [ ] **X11.03** — Regression & fault injection | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **X12.01** — Reproducible baseline pipeline | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
+- [ ] **X12.04** — Signed release pipeline | Status: `BLOCKED` | Evidence: Blocker:REL-01: Signed CI release pipeline requires owner-provisioned keystore secrets
+- [ ] **X13.01** — Environment isolation | Status: `OPEN` | Evidence: —
+- [ ] **X13.02** — Compatibility plan | Status: `OPEN` | Evidence: —
+- [ ] **X13.03** — Staging execution | Status: `BLOCKED` | Evidence: Blocker:MIG-01: Requires owner-approved Firebase Staging project ID & deploy authorization
+- [ ] **X14.03** — Release artifact check | Status: `OPEN` | Evidence: —
+- [ ] **X14.05** — Release decision & rollout | Status: `BLOCKED` | Evidence: Blocker:REL-01 / PRIV-02: Production publish requires all G01..G15 PASS and explicit owner go-ahead
+
+### P1 — 109 task
+
+- [ ] **M01.01** — Tổng hợp dữ liệu trang chủ | Status: `OPEN` | Evidence: —
+- [ ] **M01.02** — Today & Life Timeline | Status: `OPEN` | Evidence: —
+- [ ] **M01.03** — Quick create và command palette | Status: `OPEN` | Evidence: —
+- [ ] **M01.04** — Widget Android và privacy | Status: `OPEN` | Evidence: —
+- [ ] **M02.01** — Splash/khởi tạo session | Status: `OPEN` | Evidence: —
+- [ ] **M02.02** — Đăng ký/đăng nhập/khôi phục | Status: `OPEN` | Evidence: —
+- [ ] **M02.04** — Hồ sơ, quyền và privacy center | Status: `OPEN` | Evidence: —
+- [ ] **M03.05** — Danh mục, merchant rules, chỉnh sửa giao dịch | Status: `OPEN` | Evidence: —
+- [ ] **M03.06** — Báo cáo và tài sản ròng | Status: `OPEN` | Evidence: —
+- [ ] **M03.07** — Chia tiền và debt settlement | Status: `OPEN` | Evidence: —
+- [ ] **M03.08** — Nhập/export/import transactions | Status: `OPEN` | Evidence: —
+- [ ] **M04.01** — Permission và consent ngân hàng | Status: `OPEN` | Evidence: —
+- [ ] **M04.06** — FCM lifecycle, token ownership và Soundbox | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M04.07** — VietQR/payment order | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
+- [ ] **M04.08** — Activity Center & observability | Status: `OPEN` | Evidence: —
+- [ ] **M05.01** — Tạo/sửa ngân sách | Status: `OPEN` | Evidence: —
+- [ ] **M05.02** — Tính spent/remaining | Status: `OPEN` | Evidence: —
+- [ ] **M05.03** — Cảnh báo và rollover | Status: `OPEN` | Evidence: —
+- [ ] **M06.05** — Chia tiền, settle và lịch sử chung | Status: `OPEN` | Evidence: —
+- [ ] **M07.01** — Model thời gian và sự kiện | Status: `OPEN` | Evidence: —
+- [ ] **M07.02** — Connect Google Calendar | Status: `OPEN` | Evidence: —
+- [ ] **M07.03** — Sync hai chiều | Status: `OPEN` | Evidence: —
+- [ ] **M07.04** — Xóa calendar/sự kiện | Status: `OPEN` | Evidence: —
+- [ ] **M07.05** — Alarm scheduling | Status: `OPEN` | Evidence: —
+- [ ] **M08.01** — Create/edit task | Status: `OPEN` | Evidence: —
+- [ ] **M08.02** — State machine | Status: `OPEN` | Evidence: —
+- [ ] **M08.03** — Assignment & collaborative permissions | Status: `OPEN` | Evidence: —
+- [ ] **M08.04** — Reminder và calendar link | Status: `OPEN` | Evidence: —
+- [ ] **M09.01** — Import tài liệu | Status: `OPEN` | Evidence: —
+- [ ] **M09.03** — Index/metadata consistency | Status: `OPEN` | Evidence: —
+- [ ] **M09.04** — Preview, export, chia sẻ | Status: `OPEN` | Evidence: —
+- [ ] **M09.06** — Migration/backup và restore | Status: `OPEN` | Evidence: —
+- [ ] **M10.01** — Export nhất quán | Status: `OPEN` | Evidence: —
+- [ ] **M10.02** — Crypto migration | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **M10.06** — UX recovery và lịch sử | Status: `OPEN` | Evidence: —
+- [ ] **M10.07** — Restore drill | Status: `OPEN` | Evidence: —
+- [ ] **M11.01** — Hồ sơ phương tiện | Status: `OPEN` | Evidence: —
+- [ ] **M11.02** — Maintenance schedule | Status: `OPEN` | Evidence: —
+- [ ] **M11.03** — Fuel log và chi phí | Status: `OPEN` | Evidence: —
+- [ ] **M11.04** — Reminder và delete vehicle | Status: `OPEN` | Evidence: —
+- [ ] **M12.01** — Grocery list | Status: `OPEN` | Evidence: —
+- [ ] **M12.03** — Điện/nước/utility readings | Status: `OPEN` | Evidence: —
+- [ ] **M12.04** — Hợp đồng nhà ở và hóa đơn | Status: `OPEN` | Evidence: —
+- [ ] **M12.05** — Smart notes, search và drafts | Status: `OPEN` | Evidence: —
+- [ ] **M12.06** — Salary planning | Status: `OPEN` | Evidence: —
+- [ ] **M13.01** — Rule schema và editor | Status: `OPEN` | Evidence: —
+- [ ] **M13.03** — Scheduling & dedup | Status: `OPEN` | Evidence: —
+- [ ] **M13.04** — Simulation/audit/undo | Status: `OPEN` | Evidence: —
+- [ ] **M14.01** — Habit & streak | Status: `OPEN` | Evidence: —
+- [ ] **M14.03** — Subscription/warranty | Status: `OPEN` | Evidence: —
+- [ ] **M14.04** — Social gift/debt ledger | Status: `OPEN` | Evidence: —
+- [ ] **M14.06** — Wealth tools/calculators | Status: `OPEN` | Evidence: —
+- [ ] **M15.01** — Version & capability check | Status: `OPEN` | Evidence: —
+- [ ] **M16.01** — Model inventory và reproducibility | Status: `OPEN` | Evidence: —
+- [ ] **M16.02** — NLP pipeline tài chính | Status: `OPEN` | Evidence: —
+- [ ] **M16.03** — Category suggestion & personalization | Status: `OPEN` | Evidence: —
+- [ ] **M16.04** — Money split AI | Status: `OPEN` | Evidence: —
+- [ ] **M16.05** — Gemini cloud assistant | Status: `OPEN` | Evidence: —
+- [ ] **M16.07** — Model evaluation/release | Status: `OPEN` | Evidence: —
+- [ ] **M17.01** — Capability detection và mode | Status: `OPEN` | Evidence: —
+- [ ] **M17.02** — Voice session FSM | Status: `OPEN` | Evidence: —
+- [ ] **M17.03** — Chọn model ASR thật | Status: `BLOCKED` | Evidence: Blocker:AI-02: Native offline Vietnamese ASR engine selection & weight hosting require owner ADR sign-off
+- [ ] **M17.04** — Audio pipeline | Status: `OPEN` | Evidence: —
+- [ ] **M17.05** — Transcript → NLP → review | Status: `OPEN` | Evidence: —
+- [ ] **M17.06** — Voice UX và feedback | Status: `OPEN` | Evidence: —
+- [ ] **M17.07** — Audio benchmark và model release | Status: `BLOCKED` | Evidence: Blocker:AI-02 / QA-02: Real 3-region audio WER/CER benchmark requires licensed audio corpus & physical Android device
+- [ ] **M17.08** — Model lifecycle và storage | Status: `OPEN` | Evidence: —
+- [ ] **M18.02** — Motion contract | Status: `OPEN` | Evidence: —
+- [ ] **M18.04** — Navigation và sheet lifecycle | Status: `OPEN` | Evidence: —
+- [ ] **X01.01** — Inventory kiến trúc và dependency graph | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
+- [ ] **X01.02** — BLoC chuẩn | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **X01.03** — Error model và result contract | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
+- [ ] **X02.04** — App Check, quota và abuse | Status: `BLOCKED` | Evidence: Blocker:SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring
+- [ ] **X02.05** — Secret và key management | Status: `OPEN` | Evidence: —
+- [ ] **X02.06** — Network/input/SDK boundary | Status: `OPEN` | Evidence: —
+- [ ] **X03.04** — Reconciliation định kỳ | Status: `OPEN` | Evidence: —
+- [ ] **X04.03** — Local database và cache | Status: `OPEN` | Evidence: —
+- [ ] **X04.05** — Draft store/search index | Status: `OPEN` | Evidence: —
+- [ ] **X05.04** — Retention cleanup và portability | Status: `OPEN` | Evidence: —
+- [ ] **X06.01** — Crypto ADR | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
+- [ ] **X06.03** — Atomic file operations | Status: `OPEN` | Evidence: —
+- [ ] **X06.04** — Backup compatibility và recovery | Status: `OPEN` | Evidence: —
+- [ ] **X07.01** — Permission coordinator | Status: `OPEN` | Evidence: —
+- [ ] **X07.03** — Background/Doze/reboot | Status: `OPEN` | Evidence: —
+- [ ] **X07.05** — Platform support matrix | Status: `OPEN` | Evidence: —
+- [ ] **X08.01** — Model & dataset governance | Status: `OPEN` | Evidence: —
+- [ ] **X08.02** — Safety and deterministic action boundary | Status: `OPEN` | Evidence: —
+- [ ] **X08.03** — Local/cloud privacy | Status: `OPEN` | Evidence: —
+- [ ] **X09.01** — Audit toàn bộ route/state | Status: `OPEN` | Evidence: —
+- [ ] **X09.02** — Information architecture | Status: `OPEN` | Evidence: —
+- [ ] **X09.03** — Form & trust UX | Status: `OPEN` | Evidence: —
+- [ ] **X09.05** — Accessibility | Status: `OPEN` | Evidence: —
+- [ ] **X10.01** — Baseline performance profile | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:4/10
+- [ ] **X10.02** — UI jank & memory | Status: `OPEN` | Evidence: —
+- [ ] **X10.03** — Firebase cost & data queries | Status: `OPEN` | Evidence: —
+- [ ] **X10.04** — Battery/network/background | Status: `OPEN` | Evidence: —
+- [ ] **X11.04** — Coverage quality | Status: `OPEN` | Evidence: —
+- [ ] **X11.05** — Device testing & UAT | Status: `BLOCKED` | Evidence: Blocker:QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware
+- [ ] **X12.02** — Supply chain security | Status: `OPEN` | Evidence: —
+- [ ] **X12.03** — APK static/dynamic scan | Status: `OPEN` | Evidence: —
+- [ ] **X12.05** — CI evidence & regression prevention | Status: `OPEN` | Evidence: —
+- [ ] **X13.04** — Production rollout (approval only) | Status: `BLOCKED` | Evidence: Blocker:MIG-01: Production Firebase deployment strictly requires explicit owner approval
+- [ ] **X14.01** — Policy review theo ngày | Status: `OPEN` | Evidence: —
+- [ ] **X14.02** — Privacy docs & disclosures | Status: `OPEN` | Evidence: —
+- [ ] **X14.04** — Store listing & reviewer path | Status: `BLOCKED` | Evidence: Blocker:PRIV-02: Store listing, Data Safety form, and reviewer test account require Play Console access
+- [ ] **X15.01** — Structured telemetry | Status: `OPEN` | Evidence: —
+- [ ] **X15.02** — Monitoring & alerts | Status: `OPEN` | Evidence: —
+- [ ] **X15.03** — Incident runbook | Status: `OPEN` | Evidence: —
+- [ ] **X15.04** — Cost and capacity | Status: `OPEN` | Evidence: —
+
+### P2 — 25 task
+
+- [ ] **M01.05** — Cá nhân hóa dashboard và thông tin | Status: `OPEN` | Evidence: —
+- [ ] **M05.04** — Kế hoạch tiết kiệm | Status: `OPEN` | Evidence: —
+- [ ] **M05.05** — UI và insight | Status: `OPEN` | Evidence: —
+- [ ] **M06.07** — UX collaboration | Status: `OPEN` | Evidence: —
+- [ ] **M07.07** — Planning UX | Status: `OPEN` | Evidence: —
+- [ ] **M08.05** — Board UX & productivity | Status: `OPEN` | Evidence: —
+- [ ] **M11.05** — UX catalog và lịch sử | Status: `OPEN` | Evidence: —
+- [ ] **M12.02** — Meal plan và kitchen | Status: `OPEN` | Evidence: —
+- [ ] **M12.07** — Directory/feature discovery | Status: `OPEN` | Evidence: —
+- [ ] **M13.05** — Template UX | Status: `OPEN` | Evidence: —
+- [ ] **M14.02** — Focus timer | Status: `OPEN` | Evidence: —
+- [ ] **M14.05** — Travel packing và chi phí | Status: `OPEN` | Evidence: —
+- [ ] **M14.07** — Utility Hub và lifecycle | Status: `OPEN` | Evidence: —
+- [ ] **M16.06** — Explainability và behavior | Status: `OPEN` | Evidence: —
+- [ ] **M18.01** — Design tokens | Status: `OPEN` | Evidence: —
+- [ ] **M18.03** — Shared components | Status: `OPEN` | Evidence: —
+- [ ] **M18.05** — Visual/behavior QA | Status: `OPEN` | Evidence: —
+- [ ] **X01.04** — Refactor có kiểm soát | Status: `OPEN` | Evidence: —
+- [ ] **X01.05** — Documentation/maintenance | Status: `OPEN` | Evidence: —
+- [ ] **X08.04** — Continuous evaluation | Status: `OPEN` | Evidence: —
+- [ ] **X09.04** — Visual design & motion | Status: `OPEN` | Evidence: —
+- [ ] **X09.06** — Localization & Vietnamese | Status: `OPEN` | Evidence: —
+- [ ] **X09.07** — Usability & analytics | Status: `OPEN` | Evidence: —
+- [ ] **X10.05** — APK/AAB size | Status: `OPEN` | Evidence: —
+- [ ] **X15.05** — Support & lifecycle | Status: `OPEN` | Evidence: —
+
+### P3 — 0 task
+
+
+## 2. Coverage theo module
+
+| Nhóm | Tổng task | Verified Automated+ | Closed | Blocked | Coverage % | Score (0–10) |
+|---|---:|---:|---:|---:|---:|---:|
+| M01 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M02 | 6 | 1 | 0 | 0 | 20.8% | 8.0 |
+| M03 | 8 | 4 | 0 | 0 | 62.5% | 7.5 |
+| M04 | 8 | 4 | 0 | 0 | 50.0% | 7.25 |
+| M05 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M06 | 7 | 5 | 0 | 0 | 86.2% | 8.0 |
+| M07 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M08 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M09 | 6 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M10 | 7 | 4 | 0 | 0 | 66.7% | 6.33 |
+| M11 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M12 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M13 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M14 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M15 | 5 | 0 | 0 | 1 | 0.0% | UNKNOWN |
+| M16 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M17 | 8 | 0 | 0 | 2 | 0.0% | UNKNOWN |
+| M18 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| X01 | 5 | 3 | 0 | 0 | 81.8% | 8.0 |
+| X02 | 6 | 3 | 0 | 1 | 62.5% | 8.0 |
+| X03 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
+| X04 | 5 | 1 | 0 | 0 | 23.8% | 6.0 |
+| X05 | 4 | 2 | 0 | 0 | 55.6% | 8.0 |
+| X06 | 4 | 1 | 0 | 0 | 21.4% | 8.0 |
+| X07 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| X08 | 4 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| X09 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| X10 | 5 | 1 | 0 | 0 | 23.1% | 4.0 |
+| X11 | 5 | 3 | 0 | 1 | 71.4% | 7.33 |
+| X12 | 5 | 1 | 0 | 1 | 26.3% | 8.0 |
+| X13 | 4 | 0 | 0 | 2 | 0.0% | UNKNOWN |
+| X14 | 5 | 0 | 0 | 2 | 0.0% | UNKNOWN |
+| X15 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+
+## 3. E2E checklist (42 luồng)
+
+- [ ] **E2E-01** — Fresh install → splash → đăng ký/login → onboarding → dashboard → logout → login | Status: `NOT_RUN` | Tier: Flutter+Auth emulator, device | Evidence: —
+- [ ] **E2E-02** — A login → tạo note/tx/alarm/widget → logout offline → B login → delayed callback của A → A login lại | Status: `NOT_RUN` | Tier: actual integration + device | Evidence: —
+- [ ] **E2E-03** — Create wallet opening → income → expense → transfer → report/dashboard | Status: `NOT_RUN` | Tier: Flutter+Functions+Rules | Evidence: —
+- [ ] **E2E-04** — Duplicate submit → server commit mất response → retry → reconnect | Status: `NOT_RUN` | Tier: emulator E2E + fault injection | Evidence: —
+- [ ] **E2E-05** — Hai thiết bị offline cùng sửa giao dịch/đối tượng → reconnect reorder | Status: `NOT_RUN` | Tier: multi-client emulator | Evidence: —
+- [ ] **E2E-06** — Verified bank event → client attempts change trusted fields/delete → permitted metadata edit → adjustment | Status: `NOT_RUN` | Tier: Rules+Functions emulator | Evidence: —
+- [ ] **E2E-07** — Tạo budget → thu/chi/refund → kỳ mới → alert threshold | Status: `NOT_RUN` | Tier: emulator+device reminders | Evidence: —
+- [ ] **E2E-08** — Notification Access consent → local notification synthetic → parse draft → confirm → revoke | Status: `NOT_RUN` | Tier: Android physical | Evidence: —
+- [ ] **E2E-09** — Link SePay → durable webhook → inbox worker → ledger → FCM → duplicate/revoke | Status: `NOT_RUN` | Tier: Functions emulator, authorized provider test | Evidence: —
+- [ ] **E2E-10** — 1.250+ events backfill, new event giữa pages, invalid row, timeout, resume | Status: `NOT_RUN` | Tier: provider contract test + integration | Evidence: —
+- [ ] **E2E-11** — VietQR order → partial → exact remainder → duplicate → overpay/wrong tail | Status: `NOT_RUN` | Tier: emulator+device parser | Evidence: —
+- [ ] **E2E-12** — Push gửi 2 device, 1 success/1 failure → retry → logout A → B terminated → delayed A notification | Status: `NOT_RUN` | Tier: Functions + physical device | Evidence: —
+- [ ] **E2E-13** — Family create → invite preview/join → role change → unauthorized read → leave | Status: `NOT_RUN` | Tier: Auth+Functions+Rules | Evidence: —
+- [ ] **E2E-14** — Shared fund contributions/expense concurrently → split/settlement → report | Status: `NOT_RUN` | Tier: emulator multi-client | Evidence: —
+- [ ] **E2E-15** — Owner transfer → remove member → old invite retry → account deletion | Status: `NOT_RUN` | Tier: actual Functions/Rules | Evidence: —
+- [ ] **E2E-16** — Connect Calendar → full sync → remote edit → local offline edit → incremental sync → conflict | Status: `NOT_RUN` | Tier: mock contract + authorized Google test | Evidence: —
+- [ ] **E2E-17** — Delete calendar 550+ events → remote success/local fail → recovery | Status: `NOT_RUN` | Tier: emulator+provider test | Evidence: —
+- [ ] **E2E-18** — Alarm create/edit/snooze/delete → Doze/reboot → timezone change → switch account | Status: `NOT_RUN` | Tier: physical OEM devices | Evidence: —
+- [ ] **E2E-19** — Task create → assign → reminder → complete/reopen → timeline | Status: `NOT_RUN` | Tier: emulator + device | Evidence: —
+- [ ] **E2E-20** — Import identical file twice → preview → delete one → restart | Status: `NOT_RUN` | Tier: actual filesystem+device | Evidence: —
+- [ ] **E2E-21** — Vault key invalidation → read → recovery, app switch/cleanup | Status: `NOT_RUN` | Tier: physical Keystore | Evidence: —
+- [ ] **E2E-22** — Export encrypted → wrong passphrase/tamper → valid preview | Status: `NOT_RUN` | Tier: integration + device | Evidence: —
+- [ ] **E2E-23** — Replace restore 1k+ records → crash every stage → resume/rollback → new bank event | Status: `NOT_RUN` | Tier: actual emulator + fault injection | Evidence: —
+- [ ] **E2E-24** — Backup v3/v4/new → restore on clean installation/another supported platform | Status: `NOT_RUN` | Tier: actual cross-device/platform | Evidence: —
+- [ ] **E2E-25** — Vehicle create → maintenance/fuel log → linked expense → reminder → archive/delete | Status: `NOT_RUN` | Tier: emulator+device | Evidence: —
+- [ ] **E2E-26** — Grocery shared → meal plan draft → shopping expense → utility bill → note search | Status: `NOT_RUN` | Tier: multi-client integration | Evidence: —
+- [ ] **E2E-27** — Salary plan → split budget → bank salary received → reconcile | Status: `NOT_RUN` | Tier: emulator | Evidence: —
+- [ ] **E2E-28** — Create automation → dry run → trigger repeated → disable → retry | Status: `NOT_RUN` | Tier: emulator + worker | Evidence: —
+- [ ] **E2E-29** — Habit check-in/undo → focus timer background/restart → timezone | Status: `NOT_RUN` | Tier: device+integration | Evidence: —
+- [ ] **E2E-30** — Subscription/contract due → mark paid/cancel → reminder, warranty file | Status: `NOT_RUN` | Tier: integration+device | Evidence: —
+- [ ] **E2E-31** — Social ledger/travel/wealth calculator → export → account switch | Status: `NOT_RUN` | Tier: domain + integration | Evidence: —
+- [ ] **E2E-32** — Check update GitHub → tampered/wrong cert → valid signed update | Status: `NOT_RUN` | Tier: signed artifact/device | Evidence: —
+- [ ] **E2E-33** — Install Play build → inspect update capability and permissions → upgrade | Status: `NOT_RUN` | Tier: actual Play artifact/device | Evidence: —
+- [ ] **E2E-34** — Local text AI clear/ambiguous/multi-intent → review/edit → confirm | Status: `NOT_RUN` | Tier: local model + actual ledger | Evidence: —
+- [ ] **E2E-35** — Cloud AI opt-in → redaction/response → revoke → request again | Status: `NOT_RUN` | Tier: authorized staging traffic audit | Evidence: —
+- [ ] **E2E-36** — Strict offline mic → actual ASR → NLP → review → confirm, airplane and disabled recognizer | Status: `NOT_RUN` | Tier: physical Android | Evidence: —
+- [ ] **E2E-37** — Mic 20 rapid starts → cancel → incoming call → Bluetooth → background → restart | Status: `NOT_RUN` | Tier: physical Android | Evidence: —
+- [ ] **E2E-38** — All routes/critical forms → dark/font 200% → TalkBack → reduce motion → Back | Status: `NOT_RUN` | Tier: device/manual+widget | Evidence: —
+- [ ] **E2E-39** — Delete account solo/multi-member owner/member → long job/crash/response lost → restart | Status: `NOT_RUN` | Tier: actual Auth+Functions+Rules + device | Evidence: —
+- [ ] **E2E-40** — Fresh staging deploy → old client/new client → schema expand/backfill → verify → rollback drill | Status: `NOT_RUN` | Tier: staging | Evidence: —
+- [ ] **E2E-41** — Large dataset 50k tx, 1k events/tasks, 100 vault files → offline/reconnect → 100 tab switches | Status: `NOT_RUN` | Tier: profile/release device | Evidence: —
+- [ ] **E2E-42** — Signed APK/AAB exact SHA → scan → 16KB ABI install → UAT → release decision | Status: `NOT_RUN` | Tier: CI+physical/emulator | Evidence: —
+
+## 4. Release gates (G01–G15)
+
+- [x] **G01 Baseline/CI** — Status: `PASS` | Evidence: 487/487 Flutter, 61/61 Emulator, Gradle Play+GitHub BUILD SUCCESSFUL at v3.27.4
+- [x] **G02 Security/ledger** — Status: `PASS` | Evidence: SEC-05/06 & FIN-01 verified on 23/23 Rules Emulator + 10,000-op property test
+- [x] **G03 Data recovery** — Status: `PASS` | Evidence: DATA-05/06 & CRYPTO-01 verified (NIST AES-GCM, auto-rollback, 1,000-op outbox)
+- [x] **G04 Banking** — Status: `PASS` | Evidence: BANK-07/08/09 verified on Functions + Firestore Emulator (61/61 PASS); physical lockscreen pending
+- [x] **G05 Deletion** — Status: `PASS` | Evidence: DEL-05/06 verified on Auth+Firestore Emulator (8/8) + Flutter durable marker cleanup
+- [ ] **G06 Scans** — Status: `BLOCKED` | Evidence: 0 secrets, 16KB ELF PASS; 9 moderate npm advisories; gitleaks/osv-scanner/semgrep missing
+- [ ] **G07 E2E** — Status: `NOT_RUN` | Evidence: Live Flutter client -> Auth+Firestore+Functions Emulator E2E runner not yet executed
+- [ ] **G08 Device** — Status: `BLOCKED` | Evidence: Physical Android devices (16KB, OEM Doze, Keystore, mic) not attached
+- [x] **G09 AI** — Status: `PASS` | Evidence: Honest disable verified for 4x16KB placeholders; real offline ASR deferred to v3.28.x (AI-02)
+- [ ] **G10 UX/perf** — Status: `NOT_RUN` | Evidence: Full 18-module route screenshot review, TalkBack, and profile-mode SLO traces pending W4
+- [ ] **G11 Staging** — Status: `BLOCKED` | Evidence: Firebase Staging project deployment requires owner approval (MIG-01)
+- [ ] **G12 Privacy** — Status: `BLOCKED` | Evidence: App Check enforce, public HTTPS policy/deletion URLs, and support SLA pending (PRIV-02/SEC-07)
+- [ ] **G13 Release artifacts** — Status: `BLOCKED` | Evidence: CI signing secrets & Play App Signing verification pending (REL-01)
+- [ ] **G14 Play** — Status: `BLOCKED` | Evidence: Google Play Console declarations, Data Safety, and owner approval pending (PRIV-02)
+- [ ] **G15 Ops** — Status: `BLOCKED` | Evidence: Runbook ready; Cloud Monitoring alerting & billing alerts require owner setup (OPS-01)

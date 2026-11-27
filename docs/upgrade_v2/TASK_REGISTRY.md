@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T15:44:21+07:00
+- **Generated:** 2026-11-27T17:52:48+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `6322d341537a162c958728d85f209fb0b7c3a127`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `150` · VERIFIED_AUTOMATED: `26`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `55e4a64df6387afc39dbac69efe85d04f1b1f2fc`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `140` · VERIFIED_AUTOMATED: `36`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -18,7 +18,7 @@
 | **M02.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ, quyền và privacy center | `-` | — |
 | **M02.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Account deletion backend-only | `44684ad` | V3274-BASELINE-GATE |
 | **M02.06** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration & xóa hợp pháp | `-` | — |
-| **M03.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Money Value Object và input | `-` | — |
+| **M03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Money Value Object và input | `55e4a64` | GATE-20261127-174145-FULL |
 | **M03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Tạo và xác nhận thu/chi | `44684ad` | V3274-BASELINE-GATE |
 | **M03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Ví/tài khoản và ledger | `44684ad` | V3274-BASELINE-GATE |
 | **M03.04** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Transfer/refund/reversal | `44684ad` | V3274-BASELINE-GATE |
@@ -39,10 +39,10 @@
 | **M05.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Cảnh báo và rollover | `-` | — |
 | **M05.04** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Kế hoạch tiết kiệm | `-` | — |
 | **M05.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UI và insight | `-` | — |
-| **M06.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Tạo nhóm và membership | `-` | — |
-| **M06.02** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Invite | `-` | — |
-| **M06.03** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Privacy lịch và công việc | `-` | — |
-| **M06.04** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Quỹ chung/quỹ cá nhân và audit | `-` | — |
+| **M06.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Tạo nhóm và membership | `55e4a64` | GATE-20261127-174145-FULL |
+| **M06.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invite | `55e4a64` | GATE-20261127-174145-FULL |
+| **M06.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Privacy lịch và công việc | `55e4a64` | GATE-20261127-174145-FULL |
+| **M06.04** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Quỹ chung/quỹ cá nhân và audit | `55e4a64` | GATE-20261127-174145-FULL |
 | **M06.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền, settle và lịch sử chung | `-` | — |
 | **M06.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuyển owner/rời nhóm/xóa nhóm | `44684ad` | V3274-BASELINE-GATE |
 | **M06.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UX collaboration | `-` | — |
@@ -121,8 +121,8 @@
 | **M18.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Navigation và sheet lifecycle | `-` | — |
 | **M18.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual/behavior QA | `-` | — |
 | **X01.01** | W0 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Inventory kiến trúc và dependency graph | `6322d34` | GATE-20261127-154111-FAST |
-| **X01.02** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | BLoC chuẩn | `-` | — |
-| **X01.03** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Error model và result contract | `-` | — |
+| **X01.02** | W1 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | BLoC chuẩn | `55e4a64` | GATE-20261127-174145-FULL |
+| **X01.03** | W1 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Error model và result contract | `55e4a64` | GATE-20261127-174145-FULL |
 | **X01.04** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Refactor có kiểm soát | `-` | — |
 | **X01.05** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Documentation/maintenance | `-` | — |
 | **X02.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data classification và trust boundary | `6322d34` | GATE-20261127-154111-FAST |
@@ -131,9 +131,9 @@
 | **X02.04** | W6 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | App Check, quota và abuse | `-` | SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring |
 | **X02.05** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Secret và key management | `-` | — |
 | **X02.06** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Network/input/SDK boundary | `-` | — |
-| **X03.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Chuẩn hóa command và ledger event | `-` | — |
+| **X03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuẩn hóa command và ledger event | `55e4a64` | GATE-20261127-174145-FULL |
 | **X03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invariants & atomicity | `44684ad` | V3274-BASELINE-GATE |
-| **X03.03** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration & reconcile | `-` | — |
+| **X03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration & reconcile | `55e4a64` | GATE-20261127-174145-FULL |
 | **X03.04** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reconciliation định kỳ | `-` | — |
 | **X04.01** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Durable outbox | `44684ad` | V3274-BASELINE-GATE |
 | **X04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Sync protocol | `-` | — |
@@ -171,7 +171,7 @@
 | **X10.05** | W4 | P2 | 1 | qa | `OPEN` | UNKNOWN | 0 | APK/AAB size | `-` | — |
 | **X11.01** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 6 | 0 | Test hierarchy | `6322d34` | GATE-20261127-154111-FAST |
 | **X11.02** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Test data factory | `6322d34` | GATE-20261127-154111-FAST |
-| **X11.03** | W1 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Regression & fault injection | `-` | — |
+| **X11.03** | W1 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Regression & fault injection | `55e4a64` | GATE-20261127-174145-FULL |
 | **X11.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Coverage quality | `-` | — |
 | **X11.05** | W7 | P1 | 3 | qa | `BLOCKED` | UNKNOWN | 0 | Device testing & UAT | `-` | QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware |
 | **X12.01** | W0 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Reproducible baseline pipeline | `6322d34` | GATE-20261127-154111-FAST |

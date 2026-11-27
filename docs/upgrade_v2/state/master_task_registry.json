@@ -4,7 +4,7 @@
   "baseline_tag": "v3.27.3+48",
   "baseline_sha": "41ed426f8a4a02ed80fb1350ac7692098beb06dc",
   "initialized_at": "2026-11-27T15:35:45+07:00",
-  "updated_at": "2026-11-27T15:44:21+07:00",
+  "updated_at": "2026-11-27T17:52:48+07:00",
   "initialized_head": {
     "sha": "44684adb89202f5bd08eafa62fe5328771a75fe1",
     "short_sha": "44684ad",
@@ -333,15 +333,17 @@
         "X03.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "BigInt VndAmount positive/signed parser + 1,250-value roundtrip fuzz + splitDeterministic PASS (514/514 Flutter)",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:07+07:00"
     },
     {
       "id": "M03.02",
@@ -930,15 +932,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Fixed self-promotion, outsider role injection & last-owner lock in FamilyRepositoryImpl + Emulator Rules 23/23 PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:21+07:00"
     },
     {
       "id": "M06.02",
@@ -957,15 +961,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Fixed cross-tenant revokeInviteCode, idempotent join preserving owner/admin role & PII-free invite preview PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:25+07:00"
     },
     {
       "id": "M06.03",
@@ -984,15 +990,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Verified strict private space isolation, availability cleanup on leave/remove & immediate FamilyBloc cache clear PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:30+07:00"
     },
     {
       "id": "M06.04",
@@ -1011,15 +1019,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Hardened shared fund membership guard, operationId on fund_audits & separation-of-duties PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:34+07:00"
     },
     {
       "id": "M06.05",
@@ -3196,15 +3206,17 @@
       ],
       "dependencies": [],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Audited 19/19 BLoC files (0 Cubit, 100% clean close()) + deterministic concurrency tests PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:39+07:00"
     },
     {
       "id": "X01.03",
@@ -3221,15 +3233,17 @@
       ],
       "dependencies": [],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "10 FailureCategory taxonomy, retryable/correlationId & PII/token/stacktrace redaction in ErrorMapper PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:43+07:00"
     },
     {
       "id": "X01.04",
@@ -3472,15 +3486,17 @@
         "X02.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Pure-Dart LedgerCommand + CanonicalLedgerLeg + trust classification + transfer zero-sum PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:12+07:00"
     },
     {
       "id": "X03.02",
@@ -3528,15 +3544,17 @@
         "X02.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "Independent read-only LedgerReconciler detecting drift/orphan/missing audit/legacy verified claims + LEDGER_INVARIANTS.md PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:16+07:00"
     },
     {
       "id": "X03.04",
@@ -4558,15 +4576,17 @@
       ],
       "dependencies": [],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "55e4a64",
+      "evidence_ids": [
+        "GATE-20261127-174145-FULL"
+      ],
+      "notes": "LifeOsFaultInjector (7 E2 fault points) + DeterministicRaceBarrier (0 sleep) verified in 514/514 Flutter + 61/61 Emulator",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T17:52:48+07:00"
     },
     {
       "id": "X11.04",

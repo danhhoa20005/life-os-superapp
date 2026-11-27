@@ -420,6 +420,28 @@ class BudgetRemoteDataSource {
         );
       }
 
+      if (scope == FundScope.family &&
+          familyId != null &&
+          familyId.trim().isNotEmpty) {
+        final famSnap = await tx.get(
+          _firestore.collection('families').doc(familyId.trim()),
+        );
+        if (famSnap.exists) {
+          final memberIds =
+              (famSnap.data()?['memberIds'] as List<dynamic>? ??
+                      const <dynamic>[])
+                  .map((e) => e.toString())
+                  .toSet();
+          if (!memberIds.contains(userId)) {
+            throw const AppException(
+              code: 'PERMISSION_DENIED',
+              message:
+                  'Chỉ thành viên hiện tại của nhóm mới được đóng góp quỹ.',
+            );
+          }
+        }
+      }
+
       DocumentReference<Map<String, dynamic>>? walletRef;
       DocumentSnapshot<Map<String, dynamic>>? walletSnap;
       if (hasSourceWallet) {
@@ -507,6 +529,7 @@ class BudgetRemoteDataSource {
         'id': fundAuditId,
         'fundId': fundId,
         'actorId': userId,
+        'operationId': cleanOpId,
         'eventType': 'contribution',
         'eventId': contribId,
         'previousBalanceMinor': currentBal,
@@ -627,6 +650,27 @@ class BudgetRemoteDataSource {
           message: 'Không tìm thấy quỹ.',
         );
       }
+      if (scope == FundScope.family &&
+          familyId != null &&
+          familyId.trim().isNotEmpty) {
+        final famSnap = await tx.get(
+          _firestore.collection('families').doc(familyId.trim()),
+        );
+        if (famSnap.exists) {
+          final memberIds =
+              (famSnap.data()?['memberIds'] as List<dynamic>? ??
+                      const <dynamic>[])
+                  .map((e) => e.toString())
+                  .toSet();
+          if (!memberIds.contains(userId)) {
+            throw const AppException(
+              code: 'PERMISSION_DENIED',
+              message:
+                  'Chỉ thành viên hiện tại của nhóm mới được đề xuất chi quỹ.',
+            );
+          }
+        }
+      }
 
       final fundData = snap.data() ?? const <String, dynamic>{};
       final currentBal = (fundData['balanceMinor'] as num?)?.toInt() ?? 0;
@@ -669,6 +713,7 @@ class BudgetRemoteDataSource {
           'id': auditId,
           'fundId': fundId,
           'actorId': userId,
+          'operationId': cleanOpId,
           'eventType': 'expense_executed',
           'eventId': expId,
           'previousBalanceMinor': currentBal,
