@@ -64,9 +64,9 @@ VALID_STATUSES = {
 SEVERITY_WEIGHTS = {"P0": 5, "P1": 3, "P2": 1, "P3": 1}
 WAVE_ORDER = ["W0", "W1", "W2", "W3", "W4", "W5", "W6", "W7"]
 
-# Baseline test floors (anti-regression & anti-silent-skip guard — ratcheted at W2)
-MIN_FLUTTER_TESTS_FLOOR = 541
-MIN_EMULATOR_TESTS_FLOOR = 61
+# Baseline test floors (anti-regression & anti-silent-skip guard — ratcheted at W3)
+MIN_FLUTTER_TESTS_FLOOR = 559
+MIN_EMULATOR_TESTS_FLOOR = 68
 MAX_CONSECUTIVE_RETRIES = 3
 
 # Default module/workstream -> Wave, primary role, owned path prefixes, and dependencies
@@ -763,7 +763,7 @@ def cmd_verify_gate(args: argparse.Namespace) -> int:
             "firebase emulators:exec --only auth,firestore --project demo-life-os "
             "\"node --test --test-concurrency=1 firebase/rules_tests/run_emulator_rules_tests.mjs "
             "functions/lib/test/realtime_banking.test.js functions/lib/test/family_invites.test.js "
-            "functions/lib/test/account_deletion.test.js functions/lib/test/firestore_emulator.test.js\"",
+            "functions/lib/test/account_deletion.test.js functions/lib/test/reconciliation_audit.test.js functions/lib/test/firestore_emulator.test.js\"",
             check_emulator_tests,
         )
 

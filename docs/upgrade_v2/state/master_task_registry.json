@@ -4,7 +4,7 @@
   "baseline_tag": "v3.27.3+48",
   "baseline_sha": "41ed426f8a4a02ed80fb1350ac7692098beb06dc",
   "initialized_at": "2026-11-27T15:35:45+07:00",
-  "updated_at": "2026-11-27T18:42:03+07:00",
+  "updated_at": "2026-11-27T19:27:57+07:00",
   "initialized_head": {
     "sha": "44684adb89202f5bd08eafa62fe5328771a75fe1",
     "short_sha": "44684ad",
@@ -563,15 +563,17 @@
         "X02.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-192239-FLUTTER"
+      ],
+      "notes": "Separated Notification Access vs POST_NOTIFICATIONS vs SePay consent; revoke clears queue/soundbox & rejects provisional Android txs PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:33+07:00"
     },
     {
       "id": "M04.02",
@@ -592,15 +594,17 @@
         "X02.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-192239-FLUTTER"
+      ],
+      "notes": "Fixed STB regex leading-digit bug, added NFD->NFC, 21 VN banks/wallets, 0% OTP/promo/failed-tx false positives & strict non-verified local parsing PASS (559/559)",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:38+07:00"
     },
     {
       "id": "M04.03",
@@ -621,15 +625,17 @@
         "X02.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-192239-FLUTTER"
+      ],
+      "notes": "SePay timeout-after-commit server-mirror reconciliation, zero plaintext token storage & redacted revocation errors PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:43+07:00"
     },
     {
       "id": "M04.04",
@@ -774,15 +780,17 @@
         "X02.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-192239-FLUTTER"
+      ],
+      "notes": "Redacted BankSyncDiagnosticsReport (0 PII/token), Activity category edit preserving bank provenance & 360x800@1.25x layout fix PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:47+07:00"
     },
     {
       "id": "M05.01",
@@ -3597,15 +3605,17 @@
         "X02.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-191250-FULL"
+      ],
+      "notes": "Read-only bounded periodic reconciliation auditor (10,000 events in 85.47ms, 0 PII, 5 discrepancy classes, 68/68 Emulator/Functions PASS) + API_CONTRACTS.md",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:52+07:00"
     },
     {
       "id": "X04.01",
@@ -3653,15 +3663,17 @@
         "X01.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "34b301f",
+      "evidence_ids": [
+        "GATE-20261127-192239-FLUTTER"
+      ],
+      "notes": "Pure-Dart OfflineSyncProtocol (4 domain conflict policies, zero money LWW, timeoutAfterCommit idempotency lookup, stale session abort) PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T19:27:57+07:00"
     },
     {
       "id": "X04.03",

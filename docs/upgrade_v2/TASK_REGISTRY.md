@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T18:42:03+07:00
+- **Generated:** 2026-11-27T19:27:57+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `2f50b464d791421dad179c012f88d57e80872e87`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `122` · VERIFIED_AUTOMATED: `54`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `34b301ff4bd52a2ba974412cdeea75fd647d0426`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `116` · VERIFIED_AUTOMATED: `60`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -26,14 +26,14 @@
 | **M03.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Báo cáo và tài sản ròng | `-` | — |
 | **M03.07** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền và debt settlement | `-` | — |
 | **M03.08** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Nhập/export/import transactions | `-` | — |
-| **M04.01** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Permission và consent ngân hàng | `-` | — |
-| **M04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Parser notification và mapping | `-` | — |
-| **M04.03** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Link/unlink SePay | `-` | — |
+| **M04.01** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Permission và consent ngân hàng | `34b301f` | GATE-20261127-192239-FLUTTER |
+| **M04.02** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Parser notification và mapping | `34b301f` | GATE-20261127-192239-FLUTTER |
+| **M04.03** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Link/unlink SePay | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **M04.04** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Webhook/inbox và idempotent ingest | `44684ad` | V3274-BASELINE-GATE |
 | **M04.05** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | REST reconciliation/backfill | `44684ad` | V3274-BASELINE-GATE |
 | **M04.06** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | FCM lifecycle, token ownership và Soundbox | `44684ad` | V3274-BASELINE-GATE |
 | **M04.07** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | VietQR/payment order | `44684ad` | V3274-BASELINE-GATE |
-| **M04.08** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Activity Center & observability | `-` | — |
+| **M04.08** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Activity Center & observability | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **M05.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tạo/sửa ngân sách | `-` | — |
 | **M05.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tính spent/remaining | `-` | — |
 | **M05.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Cảnh báo và rollover | `-` | — |
@@ -134,9 +134,9 @@
 | **X03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuẩn hóa command và ledger event | `55e4a64` | GATE-20261127-174145-FULL |
 | **X03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invariants & atomicity | `44684ad` | V3274-BASELINE-GATE |
 | **X03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration & reconcile | `55e4a64` | GATE-20261127-174145-FULL |
-| **X03.04** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reconciliation định kỳ | `-` | — |
+| **X03.04** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Reconciliation định kỳ | `34b301f` | GATE-20261127-191250-FULL |
 | **X04.01** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Durable outbox | `44684ad` | V3274-BASELINE-GATE |
-| **X04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Sync protocol | `-` | — |
+| **X04.02** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Sync protocol | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **X04.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Local database và cache | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X04.04** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Session switch protocol | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X04.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Draft store/search index | `-` | — |

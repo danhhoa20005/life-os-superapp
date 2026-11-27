@@ -394,8 +394,7 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
                           controlAffinity: ListTileControlAffinity.leading,
                           title: Text(
                             'Ghi nhớ tự động cho "$cleanKeyword"',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
+                            softWrap: true,
                           ),
                           value: rememberRule,
                           onChanged: (v) =>

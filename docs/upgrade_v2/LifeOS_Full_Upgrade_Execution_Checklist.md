@@ -1,11 +1,11 @@
 # LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)
 
 **Baseline:** `v3.27.3+48` / `41ed426f8a4a02ed80fb1350ac7692098beb06dc`
-**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `2f50b464d791421dad179c012f88d57e80872e87`
-**Cập nhật:** 2026-11-27T18:42:03+07:00
+**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `34b301ff4bd52a2ba974412cdeea75fd647d0426`
+**Cập nhật:** 2026-11-27T19:27:57+07:00
 **Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`
 
-Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (scored subset): **7.64/10** (Coverage: `38.24%`).
+Tổng: **186 task**; BLOCKED=10, OPEN=116, VERIFIED_AUTOMATED=60. Rubric E4 (scored subset): **7.67/10** (Coverage: `42.16%`).
 
 **Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.
 
@@ -20,8 +20,8 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 - [ ] **M03.02** — Tạo và xác nhận thu/chi | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M03.03** — Ví/tài khoản và ledger | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **M03.04** — Transfer/refund/reversal | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **M04.02** — Parser notification và mapping | Status: `OPEN` | Evidence: —
-- [ ] **M04.03** — Link/unlink SePay | Status: `OPEN` | Evidence: —
+- [ ] **M04.02** — Parser notification và mapping | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-192239-FLUTTER | SHA:34b301f | Score:8/10
+- [ ] **M04.03** — Link/unlink SePay | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-192239-FLUTTER | SHA:34b301f | Score:8/10
 - [ ] **M04.04** — Webhook/inbox và idempotent ingest | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **M04.05** — REST reconciliation/backfill | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **M06.01** — Tạo nhóm và membership | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
@@ -47,7 +47,7 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 - [ ] **X03.02** — Invariants & atomicity | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **X03.03** — Migration & reconcile | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **X04.01** — Durable outbox | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
-- [ ] **X04.02** — Sync protocol | Status: `OPEN` | Evidence: —
+- [ ] **X04.02** — Sync protocol | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-192239-FLUTTER | SHA:34b301f | Score:8/10
 - [ ] **X04.04** — Session switch protocol | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X05.01** — Data inventory/retention | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
 - [ ] **X05.02** — Migration pipeline | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
@@ -79,10 +79,10 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 - [ ] **M03.06** — Báo cáo và tài sản ròng | Status: `OPEN` | Evidence: —
 - [ ] **M03.07** — Chia tiền và debt settlement | Status: `OPEN` | Evidence: —
 - [ ] **M03.08** — Nhập/export/import transactions | Status: `OPEN` | Evidence: —
-- [ ] **M04.01** — Permission và consent ngân hàng | Status: `OPEN` | Evidence: —
+- [ ] **M04.01** — Permission và consent ngân hàng | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-192239-FLUTTER | SHA:34b301f | Score:8/10
 - [ ] **M04.06** — FCM lifecycle, token ownership và Soundbox | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M04.07** — VietQR/payment order | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
-- [ ] **M04.08** — Activity Center & observability | Status: `OPEN` | Evidence: —
+- [ ] **M04.08** — Activity Center & observability | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-192239-FLUTTER | SHA:34b301f | Score:8/10
 - [ ] **M05.01** — Tạo/sửa ngân sách | Status: `OPEN` | Evidence: —
 - [ ] **M05.02** — Tính spent/remaining | Status: `OPEN` | Evidence: —
 - [ ] **M05.03** — Cảnh báo và rollover | Status: `OPEN` | Evidence: —
@@ -143,7 +143,7 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 - [ ] **X02.04** — App Check, quota và abuse | Status: `BLOCKED` | Evidence: Blocker:SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring
 - [ ] **X02.05** — Secret và key management | Status: `OPEN` | Evidence: —
 - [ ] **X02.06** — Network/input/SDK boundary | Status: `OPEN` | Evidence: —
-- [ ] **X03.04** — Reconciliation định kỳ | Status: `OPEN` | Evidence: —
+- [ ] **X03.04** — Reconciliation định kỳ | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-191250-FULL | SHA:34b301f | Score:8/10
 - [ ] **X04.03** — Local database và cache | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X04.05** — Draft store/search index | Status: `OPEN` | Evidence: —
 - [ ] **X05.04** — Retention cleanup và portability | Status: `OPEN` | Evidence: —
@@ -216,7 +216,7 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 | M01 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M02 | 6 | 3 | 0 | 0 | 62.5% | 8.0 |
 | M03 | 8 | 4 | 0 | 0 | 62.5% | 7.5 |
-| M04 | 8 | 4 | 0 | 0 | 50.0% | 7.25 |
+| M04 | 8 | 8 | 0 | 0 | 100.0% | 7.62 |
 | M05 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M06 | 7 | 5 | 0 | 0 | 86.2% | 8.0 |
 | M07 | 7 | 1 | 0 | 0 | 23.8% | 8.0 |
@@ -233,8 +233,8 @@ Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (sc
 | M18 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | X01 | 5 | 3 | 0 | 0 | 81.8% | 8.0 |
 | X02 | 6 | 3 | 0 | 1 | 62.5% | 8.0 |
-| X03 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
-| X04 | 5 | 3 | 0 | 0 | 61.9% | 7.23 |
+| X03 | 4 | 4 | 0 | 0 | 100.0% | 8.0 |
+| X04 | 5 | 4 | 0 | 0 | 85.7% | 7.44 |
 | X05 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
 | X06 | 4 | 4 | 0 | 0 | 100.0% | 8.0 |
 | X07 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
