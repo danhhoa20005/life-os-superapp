@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:uuid/uuid.dart';
@@ -21,6 +22,8 @@ class FamilyRemoteDataSource {
   final FamilyCloudFunctionsInvoker? _functionsInvoker;
   static const Uuid _uuid = Uuid();
   static const String _inviteChars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  static final Expando<Map<String, Future<void>>> _joinQueues =
+      Expando<Map<String, Future<void>>>('_familyInviteJoinQueues');
 
   const FamilyRemoteDataSource(
     this._firestore, {
@@ -28,6 +31,50 @@ class FamilyRemoteDataSource {
     FamilyCloudFunctionsInvoker? functionsInvoker,
   }) : _firebaseAuth = firebaseAuth,
        _functionsInvoker = functionsInvoker;
+
+  Future<T> _serializeInviteJoin<T>(
+    String inviteCode,
+    Future<T> Function() action,
+  ) {
+    final queues = _joinQueues[_firestore] ??= <String, Future<void>>{};
+    final prev = queues[inviteCode] ?? Future<void>.value();
+    final completer = Completer<T>();
+    late final Future<void> tail;
+    tail = prev
+        .catchError((_) {})
+        .then((_) async {
+          try {
+            final res = await action();
+            completer.complete(res);
+          } catch (e, st) {
+            completer.completeError(e, st);
+          }
+        })
+        .whenComplete(() {
+          if (identical(queues[inviteCode], tail)) {
+            queues.remove(inviteCode);
+          }
+        });
+    queues[inviteCode] = tail;
+    return completer.future;
+  }
+
+  Future<void> _ensureAccountNotFrozenForDeletion(String userId) async {
+    try {
+      final snap = await _firestore.collection('users').doc(userId).get();
+      if (!snap.exists) return;
+      final d = snap.data() ?? const <String, dynamic>{};
+      if (d['deletionInProgress'] == true || d['accountFrozen'] == true) {
+        throw const AppException(
+          code: 'PERMISSION_DENIED',
+          message:
+              'Tài khoản đang trong quá trình xóa hoặc tạm khóa, không thể thực hiện thao tác nhóm.',
+        );
+      }
+    } on FirebaseException catch (e) {
+      if (e.code != 'permission-denied') rethrow;
+    }
+  }
 
   CollaborationSpaceType _parseSpaceType(String? raw) => switch (raw) {
     'roommates' => CollaborationSpaceType.roommates,
@@ -72,8 +119,10 @@ class FamilyRemoteDataSource {
 
   FamilyEntity _mapFamily(DocumentSnapshot<Map<String, dynamic>> doc) {
     final d = doc.data() ?? const <String, dynamic>{};
+    final seenIds = <String>{};
     final rawMemberIds = (d['memberIds'] as List<dynamic>? ?? const <dynamic>[])
-        .map((e) => e.toString())
+        .map((e) => e.toString().trim())
+        .where((id) => id.isNotEmpty && seenIds.add(id))
         .toList();
     final rawRoles = Map<String, dynamic>.from(
       (d['memberRoles'] as Map<dynamic, dynamic>?) ??
@@ -287,9 +336,13 @@ class FamilyRemoteDataSource {
   }
 
   Stream<List<FamilyEntity>> watchMyFamilies(String userId) {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) {
+      return Stream.value(const <FamilyEntity>[]);
+    }
     return _firestore
         .collection('families')
-        .where('memberIds', arrayContains: userId)
+        .where('memberIds', arrayContains: cleanUid)
         .snapshots()
         .map((snap) => snap.docs.map(_mapFamily).toList());
   }
@@ -366,23 +419,42 @@ class FamilyRemoteDataSource {
     required String familyName,
     CollaborationSpaceType spaceType = CollaborationSpaceType.family,
   }) async {
+    final cleanUserId = userId.trim();
+    final cleanFamilyName = familyName.trim();
+    if (cleanUserId.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu thông tin người tạo nhóm.',
+      );
+    }
+    if (cleanFamilyName.length < 2) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Tên nhóm / hộ gia đình phải có ít nhất 2 ký tự.',
+      );
+    }
+    await _ensureAccountNotFrozenForDeletion(cleanUserId);
+    final cleanUserName = userName.trim().isNotEmpty
+        ? userName.trim()
+        : 'Trưởng nhóm';
+
     final id = _uuid.v4();
     final now = DateTime.now();
     final docRef = _firestore.collection('families').doc(id);
     await docRef.set({
       'id': id,
-      'name': familyName,
+      'name': cleanFamilyName,
       'spaceType': spaceType.name,
-      'createdBy': userId,
-      'memberIds': <String>[userId],
-      'memberRoles': <String, String>{userId: 'owner'},
-      'memberNames': <String, String>{userId: userName},
+      'createdBy': cleanUserId,
+      'memberIds': <String>[cleanUserId],
+      'memberRoles': <String, String>{cleanUserId: 'owner'},
+      'memberNames': <String, String>{cleanUserId: cleanUserName},
       'createdAt': Timestamp.fromDate(now),
       'updatedAt': Timestamp.fromDate(now),
     });
 
-    await _firestore.collection('users').doc(userId).set({
-      'id': userId,
+    await _firestore.collection('users').doc(cleanUserId).set({
+      'id': cleanUserId,
       'familyId': id,
       'activeFamilyId': id,
       'familyIds': FieldValue.arrayUnion([id]),
@@ -405,6 +477,15 @@ class FamilyRemoteDataSource {
     int maxUses = 1,
     int ttlDays = 7,
   }) async {
+    final cleanUserId = userId.trim();
+    final cleanFamilyId = familyId.trim();
+    if (cleanUserId.isEmpty || cleanFamilyId.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu thông tin nhóm hoặc người tạo mã mời.',
+      );
+    }
+
     final cleanInviteeName = inviteeName?.trim();
     final cleanContact = inviteeContact?.trim();
     final hasContact = cleanContact != null && cleanContact.isNotEmpty;
@@ -441,6 +522,17 @@ class FamilyRemoteDataSource {
       );
     }
 
+    final recipientHash = hasContact
+        ? FamilyInviteCodeExtractor.hashRecipientContact(cleanContact)
+        : null;
+    if (effectiveKind == InviteKind.targeted &&
+        (recipientHash == null || recipientHash.isEmpty)) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Email hoặc SĐT người nhận không hợp lệ.',
+      );
+    }
+
     final cleanTtlDays = ttlDays.clamp(1, 30);
     final cleanInviter =
         (invitedByName != null && invitedByName.trim().isNotEmpty)
@@ -449,7 +541,7 @@ class FamilyRemoteDataSource {
 
     if (_functionsInvoker != null) {
       final res = await _functionsInvoker('createFamilyInvite', {
-        'familyId': familyId,
+        'familyId': cleanFamilyId,
         'familyName': familyName,
         'spaceType': spaceType.name,
         'invitedByName': cleanInviter,
@@ -470,17 +562,54 @@ class FamilyRemoteDataSource {
       return code;
     }
 
+    await _ensureAccountNotFrozenForDeletion(cleanUserId);
+
+    final familyRef = _firestore.collection('families').doc(cleanFamilyId);
+    final famSnap = await familyRef.get();
+    if (!famSnap.exists) {
+      throw const AppException(
+        code: 'NOT_FOUND',
+        message: 'Không tìm thấy không gian nhóm.',
+      );
+    }
+    final famData = famSnap.data() ?? const <String, dynamic>{};
+    final memberIds =
+        (famData['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+            .map((e) => e.toString())
+            .toSet();
+    final roles = Map<String, dynamic>.from(
+      (famData['memberRoles'] as Map?) ?? {},
+    );
+    final actorRole = roles[cleanUserId]?.toString();
+    if (!memberIds.contains(cleanUserId) ||
+        (actorRole != 'owner' && actorRole != 'admin')) {
+      throw const AppException(
+        code: 'PERMISSION_DENIED',
+        message: 'Chỉ Trưởng nhóm hoặc Quản trị viên mới có quyền tạo mã mời.',
+      );
+    }
+
     final rand = Random.secure();
-    final suffix = List.generate(
-      6,
-      (_) => _inviteChars[rand.nextInt(_inviteChars.length)],
-    ).join();
-    final code = 'FAM-$suffix';
+    String generateCode() {
+      final suffix = List.generate(
+        6,
+        (_) => _inviteChars[rand.nextInt(_inviteChars.length)],
+      ).join();
+      return 'FAM-$suffix';
+    }
+
+    var code = generateCode();
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final existing = await _firestore
+          .collection('family_invites')
+          .doc(code)
+          .get();
+      if (!existing.exists) break;
+      code = generateCode();
+    }
+
     final now = DateTime.now();
     final expiresAt = now.add(Duration(days: cleanTtlDays));
-    final recipientHash = hasContact
-        ? FamilyInviteCodeExtractor.hashRecipientContact(cleanContact)
-        : null;
     final publicInviteeName =
         FamilyInviteCodeExtractor.sanitizePublicInviteeName(cleanInviteeName);
 
@@ -488,13 +617,13 @@ class FamilyRemoteDataSource {
     final publicInvitePayload = <String, dynamic>{
       'inviteId': code,
       'inviteCode': code,
-      'familyId': familyId,
+      'familyId': cleanFamilyId,
       'familyName': familyName,
       'spaceType': spaceType.name,
       'inviteKind': effectiveKind.name,
       'isTargeted': effectiveKind == InviteKind.targeted,
-      'createdBy': userId,
-      'invitedByUserId': userId,
+      'createdBy': cleanUserId,
+      'invitedByUserId': cleanUserId,
       'invitedByName': cleanInviter,
       if (publicInviteeName != null && publicInviteeName.isNotEmpty)
         'inviteeName': publicInviteeName,
@@ -525,7 +654,7 @@ class FamilyRemoteDataSource {
       _firestore.collection('family_invites').doc(code),
       publicInvitePayload,
     );
-    batch.update(_firestore.collection('families').doc(familyId), {
+    batch.update(familyRef, {
       'pendingInvites.$code': internalPendingPayload,
       'updatedAt': Timestamp.fromDate(now),
     });
@@ -555,6 +684,35 @@ class FamilyRemoteDataSource {
         0,
         1000,
       );
+      final expiresAt = _readDateTime(
+        res['expiresAtMs'],
+        now.add(const Duration(days: 7)),
+      );
+      final parsedStatus = _parseInviteStatus(
+        res['status'] as String?,
+        revoked: (res['revoked'] as bool?) == true,
+        usedCount: usedCount,
+        maxUses: maxUses,
+      );
+      if (parsedStatus == InviteStatus.revoked) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Lời mời này đã bị quản trị viên thu hồi.',
+        );
+      }
+      if (!expiresAt.isAfter(now) || parsedStatus == InviteStatus.expired) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message:
+              'Mã mời này đã hết hạn sử dụng. Hãy nhờ trưởng nhóm cấp mã mới.',
+        );
+      }
+      if (parsedStatus == InviteStatus.consumed) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Mã mời này đã được sử dụng hết lượt.',
+        );
+      }
       return FamilyPendingInviteEntity(
         inviteId: (res['inviteId'] as String?) ?? cleanCode,
         inviteCode: (res['inviteCode'] as String?) ?? cleanCode,
@@ -565,23 +723,17 @@ class FamilyRemoteDataSource {
           res['inviteKind'] as String?,
           maxUses: maxUses,
         ),
-        inviteeName: res['inviteeName'] as String?,
+        inviteeName: FamilyInviteCodeExtractor.sanitizePublicInviteeName(
+          res['inviteeName'] as String?,
+        ),
         invitedByUserId: (res['invitedByUserId'] as String?) ?? '',
         invitedByName: (res['invitedByName'] as String?) ?? 'Trưởng nhóm',
         createdAt: _readDateTime(res['createdAtMs'], now),
-        expiresAt: _readDateTime(
-          res['expiresAtMs'],
-          now.add(const Duration(days: 7)),
-        ),
+        expiresAt: expiresAt,
         maxUses: maxUses,
         usedCount: usedCount,
         revoked: false,
-        status: _parseInviteStatus(
-          res['status'] as String?,
-          revoked: false,
-          usedCount: usedCount,
-          maxUses: maxUses,
-        ),
+        status: InviteStatus.active,
       );
     }
 
@@ -638,9 +790,9 @@ class FamilyRemoteDataSource {
         intendedRecipientHash: recipientHash,
         maxUses: maxUses,
       ),
-      inviteeName: d['inviteeName'] as String?,
-      inviteeUid: d['inviteeUid'] as String?,
-      inviteeEmail: d['inviteeEmail'] as String?,
+      inviteeName: FamilyInviteCodeExtractor.sanitizePublicInviteeName(
+        d['inviteeName'] as String?,
+      ),
       intendedRecipientHash: recipientHash,
       invitedByUserId:
           (d['invitedByUserId'] as String?) ??
@@ -668,25 +820,40 @@ class FamilyRemoteDataSource {
     required String familyId,
     required String inviteCode,
   }) async {
+    final cleanActor = actorUserId.trim();
+    final cleanFamilyId = familyId.trim();
     final cleanCode = FamilyInviteCodeExtractor.extractCode(inviteCode);
+    if (cleanActor.isEmpty || cleanFamilyId.isEmpty || cleanCode.length < 4) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu thông tin nhóm hoặc mã mời cần thu hồi.',
+      );
+    }
     if (_functionsInvoker != null) {
       await _functionsInvoker('revokeFamilyInvite', {
-        'familyId': familyId,
+        'familyId': cleanFamilyId,
         'inviteCode': cleanCode,
       });
       return;
     }
 
     final now = DateTime.now();
-    final familyRef = _firestore.collection('families').doc(familyId);
+    final familyRef = _firestore.collection('families').doc(cleanFamilyId);
     final famSnap = await familyRef.get();
     if (!famSnap.exists) {
-      return;
+      throw const AppException(
+        code: 'NOT_FOUND',
+        message: 'Không tìm thấy nhóm gia đình.',
+      );
     }
     final d = famSnap.data()!;
+    final memberIds = (d['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+        .map((e) => e.toString())
+        .toSet();
     final roles = Map<String, dynamic>.from((d['memberRoles'] as Map?) ?? {});
-    final actorRole = roles[actorUserId]?.toString();
-    if (actorRole != 'owner' && actorRole != 'admin') {
+    final actorRole = roles[cleanActor]?.toString();
+    if (!memberIds.contains(cleanActor) ||
+        (actorRole != 'owner' && actorRole != 'admin')) {
       throw const AppException(
         code: 'PERMISSION_DENIED',
         message: 'Chỉ trưởng nhóm hoặc quản trị mới có quyền thu hồi lời mời.',
@@ -695,12 +862,19 @@ class FamilyRemoteDataSource {
 
     final invRef = _firestore.collection('family_invites').doc(cleanCode);
     final invSnap = await invRef.get();
+    if (invSnap.exists &&
+        invSnap.data()?['familyId']?.toString() != cleanFamilyId) {
+      throw const AppException(
+        code: 'PERMISSION_DENIED',
+        message: 'Mã mời không thuộc không gian nhóm này.',
+      );
+    }
 
     final batch = _firestore.batch();
     if (invSnap.exists) {
       batch.update(invRef, {
         'revoked': true,
-        'revokedBy': actorUserId,
+        'revokedBy': cleanActor,
         'revokedAt': Timestamp.fromDate(now),
         'status': InviteStatus.revoked.name,
         'updatedAt': Timestamp.fromDate(now),
@@ -845,6 +1019,13 @@ class FamilyRemoteDataSource {
     String? userEmail,
     String? userPhone,
   }) async {
+    final cleanUserId = userId.trim();
+    if (cleanUserId.isEmpty) {
+      throw const AppException(
+        code: 'PERMISSION_DENIED',
+        message: 'Thiếu thông tin tài khoản tham gia nhóm.',
+      );
+    }
     final cleanCode = FamilyInviteCodeExtractor.extractCode(inviteCode);
     if (cleanCode.length < 4) {
       throw const AppException(
@@ -852,10 +1033,13 @@ class FamilyRemoteDataSource {
         message: 'Vui lòng nhập mã mời hợp lệ (ví dụ: FAM-8K2P9Q).',
       );
     }
+    final cleanUserName = userName.trim().isNotEmpty
+        ? userName.trim()
+        : 'Thành viên';
 
     if (_functionsInvoker != null) {
       final current = _firebaseAuth?.currentUser;
-      if (current != null && current.uid == userId) {
+      if (current != null && current.uid == cleanUserId) {
         try {
           await current.reload();
           await current.getIdToken(true);
@@ -863,7 +1047,7 @@ class FamilyRemoteDataSource {
       }
       final res = await _functionsInvoker('joinFamilyByInvite', {
         'inviteCode': cleanCode,
-        'userName': userName,
+        'userName': cleanUserName,
       });
       final famId = (res['familyId'] as String?)?.trim() ?? '';
       if (famId.isNotEmpty) {
@@ -880,11 +1064,11 @@ class FamilyRemoteDataSource {
         name: (res['familyName'] as String?) ?? 'Không gian chung',
         spaceType: _parseSpaceType(res['spaceType'] as String?),
         createdBy: '',
-        memberIds: [userId],
+        memberIds: [cleanUserId],
         members: [
           FamilyMemberInfo(
-            userId: userId,
-            fullName: userName,
+            userId: cleanUserId,
+            fullName: cleanUserName,
             role: HouseholdRole.member,
           ),
         ],
@@ -892,123 +1076,184 @@ class FamilyRemoteDataSource {
       );
     }
 
-    // FIX-002: Spark / Direct Firestore mode NEVER calls `get(familyRef)` before join!
-    final invRef = _firestore.collection('family_invites').doc(cleanCode);
-    final invSnap = await invRef.get();
-    if (!invSnap.exists) {
-      throw const AppException(
-        code: 'NOT_FOUND',
-        message: 'Mã mời gia đình không tồn tại.',
-      );
-    }
-    final invData = invSnap.data()!;
-    final rawStatus = invData['status'] as String?;
-    if ((invData['revoked'] as bool?) == true || rawStatus == 'revoked') {
-      throw const AppException(
-        code: 'VALIDATION_FAILURE',
-        message: 'Lời mời này đã bị thu hồi.',
-      );
-    }
-    final now = DateTime.now();
-    final expiresAt = _readDateTime(
-      invData['expiresAt'],
-      now.add(const Duration(days: 7)),
-    );
-    if (!expiresAt.isAfter(now) || rawStatus == 'expired') {
-      throw const AppException(
-        code: 'VALIDATION_FAILURE',
-        message: 'Mã mời đã hết hạn.',
-      );
-    }
+    await _ensureAccountNotFrozenForDeletion(cleanUserId);
 
-    final maxUses = ((invData['maxUses'] as num?)?.toInt() ?? 1).clamp(1, 100);
-    final usedCount = ((invData['usedCount'] as num?)?.toInt() ?? 0).clamp(
-      0,
-      1000,
-    );
-    if (usedCount >= maxUses || rawStatus == 'consumed') {
-      throw const AppException(
-        code: 'VALIDATION_FAILURE',
-        message: 'Mã mời này đã được sử dụng hết lượt.',
-      );
-    }
-
-    final inviteeUid = (invData['inviteeUid'] as String?)?.trim();
-    final inviteeEmail = (invData['inviteeEmail'] as String?)?.trim();
-    final recipientHash = (invData['intendedRecipientHash'] as String?)?.trim();
-    final isTargetedInvite =
-        (invData['isTargeted'] as bool?) == true ||
-        (invData['inviteKind'] as String?) == 'targeted' ||
-        (inviteeUid != null && inviteeUid.isNotEmpty) ||
-        (inviteeEmail != null && inviteeEmail.isNotEmpty) ||
-        (recipientHash != null && recipientHash.isNotEmpty);
-    if (isTargetedInvite) {
-      await _verifyTargetedInviteRecipient(
-        userId: userId,
-        inviteeUid: inviteeUid,
-        inviteeEmail: inviteeEmail,
-        recipientHash: recipientHash,
-      );
-    }
-
-    final familyId = invData['familyId'] as String;
-    final familyRef = _firestore.collection('families').doc(familyId);
-    final userRef = _firestore.collection('users').doc(userId);
-    final nextUsed = usedCount + 1;
-    final exhausted = nextUsed >= maxUses;
-
-    final batch = _firestore.batch();
-    batch.update(invRef, {
-      'usedCount': FieldValue.increment(1),
-      'consumedBy': userId,
-      'consumedAt': FieldValue.serverTimestamp(),
-      'status': exhausted
-          ? InviteStatus.consumed.name
-          : InviteStatus.active.name,
-      'updatedAt': FieldValue.serverTimestamp(),
-    });
-    batch.update(familyRef, {
-      'memberIds': FieldValue.arrayUnion([userId]),
-      'memberRoles.$userId': 'member',
-      'memberNames.$userId': userName,
-      'lastJoinedInviteCode': cleanCode,
-      'updatedAt': FieldValue.serverTimestamp(),
-      if (exhausted) 'pendingInvites.$cleanCode': FieldValue.delete(),
-    });
-    batch.set(userRef, {
-      'id': userId,
-      'familyId': familyId,
-      'activeFamilyId': familyId,
-      'familyIds': FieldValue.arrayUnion([familyId]),
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-
-    try {
-      await batch.commit();
-    } on FirebaseException catch (e) {
-      if (e.code == 'permission-denied') {
-        // Idempotent guard: if caller is already a member, reading familyRef now succeeds without burning an invite slot
-        try {
-          final existingSnap = await familyRef.get();
-          final existingMembers =
-              (existingSnap.data()?['memberIds'] as List<dynamic>? ??
-                      const <dynamic>[])
-                  .map((m) => m.toString());
-          if (existingSnap.exists && existingMembers.contains(userId)) {
-            return _mapFamily(existingSnap);
-          }
-        } catch (_) {}
+    return _serializeInviteJoin(cleanCode, () async {
+      // FIX-002: Spark / Direct Firestore mode never assumes pre-join read access for non-members.
+      final invRef = _firestore.collection('family_invites').doc(cleanCode);
+      final invSnap = await invRef.get();
+      if (!invSnap.exists) {
         throw const AppException(
-          code: 'PERMISSION_DENIED',
-          message:
-              'Không thể tham gia nhóm với lời mời này. Vui lòng cập nhật ứng dụng lên phiên bản mới nhất hoặc nhờ trưởng nhóm gửi lại lời mời.',
+          code: 'NOT_FOUND',
+          message: 'Mã mời gia đình không tồn tại.',
         );
       }
-      rethrow;
-    }
+      final invData = invSnap.data()!;
+      final rawStatus = invData['status'] as String?;
+      if ((invData['revoked'] as bool?) == true || rawStatus == 'revoked') {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Lời mời này đã bị thu hồi.',
+        );
+      }
+      final now = DateTime.now();
+      final expiresAt = _readDateTime(
+        invData['expiresAt'],
+        now.add(const Duration(days: 7)),
+      );
+      if (!expiresAt.isAfter(now) || rawStatus == 'expired') {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Mã mời đã hết hạn.',
+        );
+      }
 
-    final updated = await familyRef.get();
-    return _mapFamily(updated);
+      final maxUses = ((invData['maxUses'] as num?)?.toInt() ?? 1).clamp(
+        1,
+        100,
+      );
+      final usedCount = ((invData['usedCount'] as num?)?.toInt() ?? 0).clamp(
+        0,
+        1000,
+      );
+
+      final inviteeUid = (invData['inviteeUid'] as String?)?.trim();
+      final inviteeEmail = (invData['inviteeEmail'] as String?)?.trim();
+      final recipientHash = (invData['intendedRecipientHash'] as String?)
+          ?.trim();
+      final isTargetedInvite =
+          (invData['isTargeted'] as bool?) == true ||
+          (invData['inviteKind'] as String?) == 'targeted' ||
+          (inviteeUid != null && inviteeUid.isNotEmpty) ||
+          (inviteeEmail != null && inviteeEmail.isNotEmpty) ||
+          (recipientHash != null && recipientHash.isNotEmpty);
+      if (isTargetedInvite) {
+        await _verifyTargetedInviteRecipient(
+          userId: cleanUserId,
+          inviteeUid: inviteeUid,
+          inviteeEmail: inviteeEmail,
+          recipientHash: recipientHash,
+        );
+      }
+
+      final familyId = (invData['familyId'] as String?)?.trim() ?? '';
+      if (familyId.isEmpty) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không gian nhóm không còn tồn tại.',
+        );
+      }
+      final familyRef = _firestore.collection('families').doc(familyId);
+      final userRef = _firestore.collection('users').doc(cleanUserId);
+
+      // Idempotent & ban guard when familyRef is readable (member in Rules or FakeFirestore).
+      DocumentSnapshot<Map<String, dynamic>>? readableFamSnap;
+      try {
+        readableFamSnap = await familyRef.get();
+      } on FirebaseException catch (e) {
+        if (e.code != 'permission-denied') rethrow;
+      }
+
+      if (readableFamSnap != null) {
+        if (!readableFamSnap.exists) {
+          throw const AppException(
+            code: 'NOT_FOUND',
+            message: 'Không gian nhóm không còn tồn tại.',
+          );
+        }
+        final famData = readableFamSnap.data() ?? const <String, dynamic>{};
+        final banned =
+            (famData['bannedUserIds'] as List<dynamic>? ?? const <dynamic>[])
+                .map((e) => e.toString())
+                .toSet();
+        if (banned.contains(cleanUserId)) {
+          throw const AppException(
+            code: 'PERMISSION_DENIED',
+            message:
+                'Tài khoản này đã bị quản trị viên không gian nhóm hạn chế tham gia lại.',
+          );
+        }
+        final existingMembers =
+            (famData['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+                .map((e) => e.toString())
+                .toSet();
+        if (existingMembers.contains(cleanUserId)) {
+          final consumedBy = invData['consumedBy']?.toString();
+          if ((usedCount >= maxUses || rawStatus == 'consumed') &&
+              consumedBy != cleanUserId) {
+            throw const AppException(
+              code: 'VALIDATION_FAILURE',
+              message: 'Mã mời này đã được sử dụng hết lượt.',
+            );
+          }
+          // Idempotent return: never increment usedCount or overwrite memberRoles!
+          return _mapFamily(readableFamSnap);
+        }
+      }
+
+      if (usedCount >= maxUses || rawStatus == 'consumed') {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Mã mời này đã được sử dụng hết lượt.',
+        );
+      }
+
+      final nextUsed = usedCount + 1;
+      final exhausted = nextUsed >= maxUses;
+
+      final batch = _firestore.batch();
+      batch.update(invRef, {
+        'usedCount': FieldValue.increment(1),
+        'consumedBy': cleanUserId,
+        'consumedAt': FieldValue.serverTimestamp(),
+        'status': exhausted
+            ? InviteStatus.consumed.name
+            : InviteStatus.active.name,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+      batch.update(familyRef, {
+        'memberIds': FieldValue.arrayUnion([cleanUserId]),
+        'memberRoles.$cleanUserId': 'member',
+        'memberNames.$cleanUserId': cleanUserName,
+        'lastJoinedInviteCode': cleanCode,
+        'updatedAt': FieldValue.serverTimestamp(),
+        if (exhausted) 'pendingInvites.$cleanCode': FieldValue.delete(),
+      });
+      batch.set(userRef, {
+        'id': cleanUserId,
+        'familyId': familyId,
+        'activeFamilyId': familyId,
+        'familyIds': FieldValue.arrayUnion([familyId]),
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      try {
+        await batch.commit();
+      } on FirebaseException catch (e) {
+        if (e.code == 'permission-denied') {
+          // Idempotent guard: if caller is already a member, reading familyRef now succeeds without burning an invite slot
+          try {
+            final existingSnap = await familyRef.get();
+            final existingMembers =
+                (existingSnap.data()?['memberIds'] as List<dynamic>? ??
+                        const <dynamic>[])
+                    .map((m) => m.toString());
+            if (existingSnap.exists && existingMembers.contains(cleanUserId)) {
+              return _mapFamily(existingSnap);
+            }
+          } catch (_) {}
+          throw const AppException(
+            code: 'PERMISSION_DENIED',
+            message:
+                'Không thể tham gia nhóm với lời mời này. Vui lòng cập nhật ứng dụng lên phiên bản mới nhất hoặc nhờ trưởng nhóm gửi lại lời mời.',
+          );
+        }
+        rethrow;
+      }
+
+      final updated = await familyRef.get();
+      return _mapFamily(updated);
+    });
   }
 
   Future<void> updateMemberRole({
@@ -1017,35 +1262,80 @@ class FamilyRemoteDataSource {
     required String targetUserId,
     required HouseholdRole newRole,
   }) async {
-    if (newRole == HouseholdRole.owner) {
+    final cleanActor = actorUserId.trim();
+    final cleanFamilyId = familyId.trim();
+    final cleanTarget = targetUserId.trim();
+    if (cleanActor.isEmpty || cleanFamilyId.isEmpty || cleanTarget.isEmpty) {
       throw const AppException(
         code: 'VALIDATION_FAILURE',
-        message: 'Không thể cấp trùng vai trò Trưởng nhóm.',
+        message: 'Thiếu thông tin thành viên hoặc nhóm hợp lệ.',
       );
     }
-    final familyRef = _firestore.collection('families').doc(familyId);
+
+    final familyRef = _firestore.collection('families').doc(cleanFamilyId);
     await _firestore.runTransaction((tx) async {
       final snap = await tx.get(familyRef);
       if (!snap.exists) {
-        return;
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy nhóm gia đình.',
+        );
       }
       final d = snap.data()!;
+      final memberIds = (d['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+          .map((e) => e.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList();
       final roles = Map<String, dynamic>.from((d['memberRoles'] as Map?) ?? {});
-      if (roles[actorUserId]?.toString() != 'owner') {
+
+      if (cleanActor == cleanTarget) {
+        throw const AppException(
+          code: 'PERMISSION_DENIED',
+          message: 'Không thể tự thay đổi vai trò của chính mình.',
+        );
+      }
+      if (!memberIds.contains(cleanActor) ||
+          roles[cleanActor]?.toString() != 'owner') {
         throw const AppException(
           code: 'PERMISSION_DENIED',
           message: 'Chỉ Trưởng nhóm mới có quyền thay đổi vai trò thành viên.',
         );
       }
-      if (roles[targetUserId]?.toString() == 'owner') {
+      if (newRole == HouseholdRole.owner) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Không thể cấp trùng vai trò Trưởng nhóm.',
+        );
+      }
+      if (!memberIds.contains(cleanTarget)) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Người dùng không phải là thành viên của nhóm này.',
+        );
+      }
+      if (roles[cleanTarget]?.toString() == 'owner' ||
+          d['createdBy']?.toString() == cleanTarget) {
         throw const AppException(
           code: 'CONFLICT_FAILURE',
           message: 'Không thể hạ quyền của Trưởng nhóm.',
         );
       }
-      roles[targetUserId] = newRole.name;
+
+      roles[cleanTarget] = newRole.name;
+      final remainingOwners = memberIds
+          .where((id) => roles[id]?.toString() == 'owner')
+          .length;
+      if (remainingOwners < 1) {
+        throw const AppException(
+          code: 'CONFLICT_FAILURE',
+          message: 'Nhóm phải luôn có ít nhất một Trưởng nhóm.',
+        );
+      }
+
       tx.update(familyRef, {
-        'memberRoles': roles,
+        'memberIds': memberIds,
+        'memberRoles.$cleanTarget': newRole.name,
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       });
     });
@@ -1056,18 +1346,32 @@ class FamilyRemoteDataSource {
     required String familyId,
     required String targetUserId,
   }) async {
-    if (actorUserId == targetUserId) {
-      return leaveFamily(userId: actorUserId, familyId: familyId);
+    final cleanActor = actorUserId.trim();
+    final cleanFamilyId = familyId.trim();
+    final cleanTarget = targetUserId.trim();
+    if (cleanActor.isEmpty || cleanFamilyId.isEmpty || cleanTarget.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu thông tin thành viên hoặc nhóm hợp lệ.',
+      );
     }
-    final familyRef = _firestore.collection('families').doc(familyId);
+    if (cleanActor == cleanTarget) {
+      return leaveFamily(userId: cleanActor, familyId: cleanFamilyId);
+    }
+    final familyRef = _firestore.collection('families').doc(cleanFamilyId);
     await _firestore.runTransaction((tx) async {
       final snap = await tx.get(familyRef);
       if (!snap.exists) {
-        return;
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy nhóm gia đình.',
+        );
       }
       final d = snap.data()!;
       final memberIds = (d['memberIds'] as List<dynamic>? ?? const <dynamic>[])
-          .map((e) => e.toString())
+          .map((e) => e.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
           .toList();
       final roles = Map<String, dynamic>.from((d['memberRoles'] as Map?) ?? {});
       final names = Map<String, dynamic>.from((d['memberNames'] as Map?) ?? {});
@@ -1076,15 +1380,23 @@ class FamilyRemoteDataSource {
           .where((id) => id.isNotEmpty)
           .toSet();
 
-      final actorRole = roles[actorUserId]?.toString();
-      final targetRole = roles[targetUserId]?.toString();
-      if (actorRole != 'owner' && actorRole != 'admin') {
+      final actorRole = roles[cleanActor]?.toString();
+      if (!memberIds.contains(cleanActor) ||
+          (actorRole != 'owner' && actorRole != 'admin')) {
         throw const AppException(
           code: 'PERMISSION_DENIED',
           message: 'Bạn không có quyền xóa thành viên khỏi nhóm.',
         );
       }
+      if (!memberIds.contains(cleanTarget)) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Người dùng không phải là thành viên của nhóm này.',
+        );
+      }
+      final targetRole = roles[cleanTarget]?.toString();
       if (targetRole == 'owner' ||
+          d['createdBy']?.toString() == cleanTarget ||
           (actorRole == 'admin' && targetRole == 'admin')) {
         throw const AppException(
           code: 'CONFLICT_FAILURE',
@@ -1092,42 +1404,105 @@ class FamilyRemoteDataSource {
         );
       }
 
-      memberIds.remove(targetUserId);
-      roles.remove(targetUserId);
-      names.remove(targetUserId);
-      banned.add(targetUserId);
+      memberIds.remove(cleanTarget);
+      roles.remove(cleanTarget);
+      names.remove(cleanTarget);
+      banned.add(cleanTarget);
+
+      if (memberIds.isNotEmpty &&
+          !memberIds.any((id) => roles[id]?.toString() == 'owner')) {
+        throw const AppException(
+          code: 'CONFLICT_FAILURE',
+          message: 'Nhóm phải luôn có ít nhất một Trưởng nhóm.',
+        );
+      }
 
       tx.update(familyRef, {
         'memberIds': memberIds,
-        'memberRoles': roles,
-        'memberNames': names,
+        'memberRoles.$cleanTarget': FieldValue.delete(),
+        if (names.containsKey(cleanTarget))
+          'memberNames.$cleanTarget': FieldValue.delete(),
         'bannedUserIds': banned.toList(),
-        'lastRemovedMemberId': targetUserId,
+        'lastRemovedMemberId': cleanTarget,
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       });
     });
+
+    try {
+      final availSnap = await familyRef
+          .collection('availability')
+          .where('ownerId', isEqualTo: cleanTarget)
+          .get();
+      if (availSnap.docs.isNotEmpty) {
+        final batch = _firestore.batch();
+        for (final doc in availSnap.docs) {
+          batch.delete(doc.reference);
+        }
+        await batch.commit();
+      }
+    } on FirebaseException catch (_) {
+      // Ignore if rules/offline disallow client-side availability cleanup
+    }
   }
 
   Future<void> leaveFamily({
     required String userId,
     required String familyId,
   }) async {
-    final familyRef = _firestore.collection('families').doc(familyId);
+    final cleanUserId = userId.trim();
+    final cleanFamilyId = familyId.trim();
+    if (cleanUserId.isEmpty || cleanFamilyId.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu thông tin người dùng hoặc nhóm hợp lệ.',
+      );
+    }
+
+    final familyRef = _firestore.collection('families').doc(cleanFamilyId);
+    var ownAvailabilityRefs = const <DocumentReference<Map<String, dynamic>>>[];
+    try {
+      final availSnap = await familyRef
+          .collection('availability')
+          .where('ownerId', isEqualTo: cleanUserId)
+          .get();
+      ownAvailabilityRefs = availSnap.docs.map((d) => d.reference).toList();
+    } on FirebaseException catch (_) {}
+
     await _firestore.runTransaction((tx) async {
       final snap = await tx.get(familyRef);
-      if (!snap.exists) return;
+      if (!snap.exists) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy nhóm gia đình.',
+        );
+      }
       final d = snap.data()!;
       final memberIds = (d['memberIds'] as List<dynamic>? ?? const <dynamic>[])
-          .map((e) => e.toString())
+          .map((e) => e.toString().trim())
+          .where((id) => id.isNotEmpty)
+          .toSet()
           .toList();
       final roles = Map<String, dynamic>.from((d['memberRoles'] as Map?) ?? {});
       final names = Map<String, dynamic>.from((d['memberNames'] as Map?) ?? {});
 
-      if (roles[userId] == 'owner' && memberIds.length > 1) {
-        final otherOwners = memberIds
-            .where((id) => id != userId && roles[id] == 'owner')
+      if (!memberIds.contains(cleanUserId)) {
+        throw const AppException(
+          code: 'PERMISSION_DENIED',
+          message: 'Bạn không phải là thành viên của nhóm này.',
+        );
+      }
+
+      final remainingMembers = memberIds
+          .where((id) => id != cleanUserId)
+          .toList();
+      final isOwner =
+          roles[cleanUserId]?.toString() == 'owner' ||
+          d['createdBy']?.toString() == cleanUserId;
+      if (remainingMembers.isNotEmpty) {
+        final otherOwners = remainingMembers
+            .where((id) => roles[id]?.toString() == 'owner')
             .toList();
-        if (otherOwners.isEmpty) {
+        if (isOwner && otherOwners.isEmpty || otherOwners.isEmpty) {
           throw const AppException(
             code: 'CONFLICT_FAILURE',
             message:
@@ -1136,22 +1511,29 @@ class FamilyRemoteDataSource {
         }
       }
 
-      memberIds.remove(userId);
-      roles.remove(userId);
-      names.remove(userId);
+      for (final ref in ownAvailabilityRefs) {
+        tx.delete(ref);
+      }
+
+      memberIds.remove(cleanUserId);
+      roles.remove(cleanUserId);
+      names.remove(cleanUserId);
 
       tx.update(familyRef, {
         'memberIds': memberIds,
-        'memberRoles': roles,
-        'memberNames': names,
+        'memberRoles.$cleanUserId': FieldValue.delete(),
+        if (names.containsKey(cleanUserId))
+          'memberNames.$cleanUserId': FieldValue.delete(),
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       });
     });
 
-    await _firestore.collection('users').doc(userId).update({
+    await _firestore.collection('users').doc(cleanUserId).set({
+      'id': cleanUserId,
       'activeFamilyId': null,
+      'familyIds': FieldValue.arrayRemove([cleanFamilyId]),
       'updatedAt': Timestamp.fromDate(DateTime.now()),
-    });
+    }, SetOptions(merge: true));
   }
 
   Future<void> addShoppingItem({
@@ -1232,6 +1614,12 @@ class FamilyRemoteDataSource {
     String? choreOrTaskNote,
     String? operationId,
   }) async {
+    if (title.trim().isEmpty || paidByUserId.trim().isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu nội dung hoặc người ứng tiền cho khoản chia chung.',
+      );
+    }
     if (totalAmountMinor <= 0) {
       throw const AppException(
         code: 'VALIDATION_FAILURE',
@@ -1444,20 +1832,30 @@ class FamilyRemoteDataSource {
     required bool approve,
     String? disputeReason,
   }) async {
-    final reqRef = _firestore
-        .collection('families')
-        .doc(familyId)
-        .collection('settlement_requests')
-        .doc(requestId);
+    final famRef = _firestore.collection('families').doc(familyId);
+    final reqRef = famRef.collection('settlement_requests').doc(requestId);
     final stlId = 'stl_req_$requestId';
-    final stlRef = _firestore
-        .collection('families')
-        .doc(familyId)
-        .collection('settlements')
-        .doc(stlId);
+    final stlRef = famRef.collection('settlements').doc(stlId);
 
     var confirmed = false;
     await _firestore.runTransaction((tx) async {
+      final famSnap = await tx.get(famRef);
+      if (!famSnap.exists) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy nhóm gia đình.',
+        );
+      }
+      final famMembers =
+          (famSnap.data()?['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+              .map((e) => e.toString())
+              .toSet();
+      if (!famMembers.contains(actorUserId)) {
+        throw const AppException(
+          code: 'PERMISSION_DENIED',
+          message: 'Bạn không còn là thành viên của nhóm này.',
+        );
+      }
       final reqSnap = await tx.get(reqRef);
       if (!reqSnap.exists) {
         throw const AppException(
@@ -1569,12 +1967,25 @@ class FamilyRemoteDataSource {
         );
       }
       final famSnap = await tx.get(famRef);
+      if (!famSnap.exists) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy nhóm gia đình.',
+        );
+      }
+      final famData = famSnap.data() ?? const <String, dynamic>{};
+      final famMemberIds =
+          (famData['memberIds'] as List<dynamic>? ?? const <dynamic>[])
+              .map((e) => e.toString())
+              .toSet();
       final famRoles =
-          (famSnap.data()?['memberRoles'] as Map?) ??
-          const <dynamic, dynamic>{};
+          (famData['memberRoles'] as Map?) ?? const <dynamic, dynamic>{};
       final actorRole = famRoles[actorUserId]?.toString();
-      final isManager = actorRole == 'owner' || actorRole == 'admin';
-      if (actorUserId != orig.toUserId && !isManager) {
+      final isManager =
+          famMemberIds.contains(actorUserId) &&
+          (actorRole == 'owner' || actorRole == 'admin');
+      if (!famMemberIds.contains(actorUserId) ||
+          (actorUserId != orig.toUserId && !isManager)) {
         throw const AppException(
           code: 'PERMISSION_DENIED',
           message:

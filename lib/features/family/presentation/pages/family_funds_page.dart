@@ -913,9 +913,8 @@ class FamilyFundsPage extends StatelessWidget {
                                           if (fund
                                                   .recentContributions
                                                   .isNotEmpty ||
-                                              fund
-                                                  .expenseRequests
-                                                  .isNotEmpty) ...[
+                                              fund.expenseRequests.isNotEmpty ||
+                                              fund.auditTrail.isNotEmpty) ...[
                                             const SizedBox(height: 10),
                                             LifeOsDetailsDiscloseSection(
                                               label: 'Chi tiết quỹ',
@@ -924,7 +923,7 @@ class FamilyFundsPage extends StatelessWidget {
                                                     CrossAxisAlignment.start,
                                                 children: [
                                                   Text(
-                                                    'Lượt nạp gần nhất: ${fund.recentContributions.length} · Yêu cầu chi: ${fund.expenseRequests.length}',
+                                                    'Lượt nạp gần nhất: ${fund.recentContributions.length} · Yêu cầu chi: ${fund.expenseRequests.length} · Bút toán kiểm toán: ${fund.auditTrail.length}',
                                                     softWrap: true,
                                                     style: TextStyle(
                                                       fontSize: 12.2,
@@ -1009,7 +1008,10 @@ class FamilyFundsPage extends StatelessWidget {
                                       family.id == fund.familyId &&
                                       family.isManager(user.id);
                                   final memberCount =
-                                      family?.members.length ?? 1;
+                                      (family != null &&
+                                          family.id == fund.familyId)
+                                      ? family.members.length
+                                      : 1;
                                   final canDecide =
                                       isFamilyFund &&
                                       req.status ==
@@ -1206,6 +1208,9 @@ class FamilyFundsPage extends StatelessWidget {
                                                                   approve: true,
                                                                   actorUserId:
                                                                       user.id,
+                                                                  operationId:
+                                                                      const Uuid()
+                                                                          .v4(),
                                                                 ),
                                                               ),
                                                             ),
@@ -1238,6 +1243,9 @@ class FamilyFundsPage extends StatelessWidget {
                                                                       false,
                                                                   actorUserId:
                                                                       user.id,
+                                                                  operationId:
+                                                                      const Uuid()
+                                                                          .v4(),
                                                                 ),
                                                               ),
                                                             ),
@@ -1274,6 +1282,9 @@ class FamilyFundsPage extends StatelessWidget {
                                                                       req.id,
                                                                   actorUserId:
                                                                       user.id,
+                                                                  operationId:
+                                                                      const Uuid()
+                                                                          .v4(),
                                                                 ),
                                                               ),
                                                             ),
@@ -1305,6 +1316,9 @@ class FamilyFundsPage extends StatelessWidget {
                                                                       req.id,
                                                                   actorUserId:
                                                                       user.id,
+                                                                  operationId:
+                                                                      const Uuid()
+                                                                          .v4(),
                                                                 ),
                                                               ),
                                                             ),
@@ -1338,6 +1352,9 @@ class FamilyFundsPage extends StatelessWidget {
                                                                       req.id,
                                                                   actorUserId:
                                                                       user.id,
+                                                                  operationId:
+                                                                      const Uuid()
+                                                                          .v4(),
                                                                 ),
                                                               ),
                                                             ),
@@ -1528,6 +1545,8 @@ class FamilyFundsPage extends StatelessWidget {
                                                                             exp.id,
                                                                         actorUserId:
                                                                             user.id,
+                                                                        operationId:
+                                                                            const Uuid().v4(),
                                                                       ),
                                                                     ),
                                                                   ),

@@ -26,6 +26,12 @@ class CreateFamilyUseCase implements UseCase<FamilyEntity, CreateFamilyParams> {
 
   @override
   Future<Result<FamilyEntity>> call(CreateFamilyParams params) async {
+    final uid = params.userId.trim();
+    if (uid.isEmpty) {
+      return const Err(
+        ValidationFailure(message: 'Thiếu thông tin tài khoản tạo nhóm.'),
+      );
+    }
     final name = params.familyName.trim();
     if (name.length < 2) {
       return const Err(
@@ -35,7 +41,7 @@ class CreateFamilyUseCase implements UseCase<FamilyEntity, CreateFamilyParams> {
       );
     }
     return _repository.createFamily(
-      userId: params.userId,
+      userId: uid,
       userName: params.userName,
       familyName: name,
       spaceType: params.spaceType,
@@ -66,6 +72,12 @@ class JoinFamilyByCodeUseCase
 
   @override
   Future<Result<FamilyEntity>> call(JoinFamilyParams params) async {
+    final uid = params.userId.trim();
+    if (uid.isEmpty) {
+      return const Err(
+        ValidationFailure(message: 'Thiếu thông tin tài khoản tham gia nhóm.'),
+      );
+    }
     final code = FamilyInviteCodeExtractor.extractCode(params.inviteCode);
     if (code.length < 4) {
       return const Err(
@@ -75,7 +87,7 @@ class JoinFamilyByCodeUseCase
       );
     }
     return _repository.joinFamilyByInvite(
-      userId: params.userId,
+      userId: uid,
       userName: params.userName,
       inviteCode: code,
       userEmail: params.userEmail,
