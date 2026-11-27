@@ -6,9 +6,30 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_spacing.dart';
 import '../../../../core/constants/app_assets.dart';
 import '../../../../core/widgets/status_widgets.dart';
+import '../../domain/entities/app_update_entities.dart';
 import '../bloc/app_update_bloc.dart';
 
-/// Sleek OTA In-App Update notification card displayed on TodayPage whenever a newer release exists.
+String _downloadingLabel(OtaDownloadProgress? progress) {
+  final pct = progress?.percent ?? 0;
+  return switch (progress?.stage) {
+    OtaInstallStage.verifyingHash => 'Đang xác thực mã SHA-256 & chữ ký APK...',
+    OtaInstallStage.launchingInstaller =>
+      'Đang mở trình cài đặt hệ thống Android...',
+    _ => 'Đang tải gói cài đặt trực tiếp... $pct%',
+  };
+}
+
+String _shortShaPreview(String? rawSha) {
+  if (rawSha == null || rawSha.trim().isEmpty) {
+    return 'Chưa có (sẽ chặn cài đặt tự động)';
+  }
+  final cleaned = rawSha.trim().toLowerCase();
+  if (cleaned.length <= 16) return cleaned;
+  return '${cleaned.substring(0, 8)}…${cleaned.substring(cleaned.length - 8)}';
+}
+
+/// Sleek OTA In-App Update notification card displayed on TodayPage whenever a newer release exists
+/// on the `github` distribution flavor. Strictly hidden on the Google Play flavor (`M15.03`).
 class AppUpdateBanner extends StatelessWidget {
   const AppUpdateBanner({super.key});
 
@@ -30,6 +51,9 @@ class AppUpdateBanner extends StatelessWidget {
         }
       },
       builder: (context, state) {
+        if (state.isManagedByPlayStore) {
+          return const SizedBox.shrink();
+        }
         if (!state.hasUpdate || state.manifest == null) {
           return const SizedBox.shrink();
         }
@@ -40,7 +64,7 @@ class AppUpdateBanner extends StatelessWidget {
         final manifest = state.manifest!;
         final c = TammySemanticColors.of(context);
         final isDownloading = state.status == AppUpdateStatus.downloading;
-        final pct = state.downloadProgress?.percent ?? 0;
+        final compat = state.compatibilityPlan;
 
         return Padding(
           padding: const EdgeInsets.only(bottom: AppSpacing.md),
@@ -87,6 +111,7 @@ class AppUpdateBanner extends StatelessWidget {
                             state.isForceUpdate
                                 ? 'Cập nhật Bắt buộc · ${manifest.releaseTitle}'
                                 : 'Đã có bản cập nhật mới · v${manifest.latestVersion}',
+                            softWrap: true,
                             style: const TextStyle(
                               color: Colors.white,
                               fontWeight: FontWeight.w800,
@@ -96,6 +121,7 @@ class AppUpdateBanner extends StatelessWidget {
                           Text(
                             'Hiện tại: v${state.installedVersion} → Mới: v${manifest.latestVersion}'
                             '${manifest.formattedSizeMb != null ? " (${manifest.formattedSizeMb})" : ""}',
+                            softWrap: true,
                             style: TextStyle(
                               color: Colors.white.withValues(alpha: 0.82),
                               fontSize: 12,
@@ -110,6 +136,10 @@ class AppUpdateBanner extends StatelessWidget {
                     if (!state.isForceUpdate && !isDownloading)
                       IconButton(
                         tooltip: 'Tạm ẩn thông báo cập nhật',
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
                         onPressed: () => context.read<AppUpdateBloc>().add(
                           const AppUpdateBannerDismissed(),
                         ),
@@ -140,6 +170,7 @@ class AppUpdateBanner extends StatelessWidget {
                             Expanded(
                               child: Text(
                                 line,
+                                softWrap: true,
                                 style: TextStyle(
                                   color: Colors.white.withValues(alpha: 0.92),
                                   fontSize: 12.5,
@@ -150,6 +181,45 @@ class AppUpdateBanner extends StatelessWidget {
                         ),
                       ),
                     ),
+                const SizedBox(height: 8),
+                LifeOsDetailsDiscloseSection(
+                  toggleKey: const Key('ota_banner_details_toggle'),
+                  onDarkSurface: true,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Kênh: GitHub Releases · Gói: ${manifest.expectedPackageName}',
+                        softWrap: true,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.88),
+                          fontSize: 11.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Build: +${state.installedBuildNumber} → +${manifest.latestBuildNumber} · SHA-256: ${_shortShaPreview(manifest.apkSha256)}',
+                        softWrap: true,
+                        style: TextStyle(
+                          color: Colors.white.withValues(alpha: 0.88),
+                          fontSize: 11.5,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (compat != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          compat.subsystems.backupSchemaSummaryVi,
+                          softWrap: true,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: 0.84),
+                            fontSize: 11.5,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
                 if (isDownloading) ...[
                   const SizedBox(height: 10),
                   ClipRRect(
@@ -167,7 +237,8 @@ class AppUpdateBanner extends StatelessWidget {
                   ),
                   const SizedBox(height: 4),
                   Text(
-                    'Đang tải gói cài đặt trực tiếp... $pct%',
+                    _downloadingLabel(state.downloadProgress),
+                    softWrap: true,
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12,
@@ -223,6 +294,7 @@ class AppUpdateBanner extends StatelessWidget {
                       FilledButton.icon(
                         key: const Key('ota_install_now_button'),
                         style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
                           backgroundColor: const Color(0xFF86EFAC),
                           foregroundColor: const Color(0xFF052E16),
                         ),
@@ -253,7 +325,11 @@ class AppUpdateBanner extends StatelessWidget {
 }
 
 /// Full Version & OTA Update control card embedded inside AccountProfilePage.
+/// In the Google Play flavor (`managedByPlayStore`), never exposes GitHub APK download controls.
 class AppUpdateSettingsCard extends StatelessWidget {
+  static const String _playStoreUrl =
+      'https://play.google.com/store/apps/details?id=vn.lifeos.app.life_os';
+
   const AppUpdateSettingsCard({super.key});
 
   @override
@@ -264,6 +340,7 @@ class AppUpdateSettingsCard extends StatelessWidget {
       listenWhen: (p, n) =>
           p.infoMessage != n.infoMessage || p.failure != n.failure,
       listener: (context, state) {
+        if (!TickerMode.valuesOf(context).enabled) return;
         if (state.failure != null) {
           LifeOsTopToast.show(
             context,
@@ -277,7 +354,22 @@ class AppUpdateSettingsCard extends StatelessWidget {
       builder: (context, state) {
         final isChecking = state.status == AppUpdateStatus.checking;
         final isDownloading = state.status == AppUpdateStatus.downloading;
-        final manifest = state.manifest;
+        final isPlayManaged = state.isManagedByPlayStore;
+        final manifest = isPlayManaged ? null : state.manifest;
+        final compat = state.compatibilityPlan;
+
+        final SemanticStatusKind badgeKind;
+        final String badgeLabel;
+        if (isPlayManaged) {
+          badgeKind = SemanticStatusKind.success;
+          badgeLabel = 'Kênh Google Play · Tự động cập nhật qua Play Store';
+        } else if (state.hasUpdate && manifest != null) {
+          badgeKind = SemanticStatusKind.warning;
+          badgeLabel = 'Có bản cập nhật mới: v${manifest.latestVersion}';
+        } else {
+          badgeKind = SemanticStatusKind.success;
+          badgeLabel = 'Bạn đang sử dụng phiên bản mới nhất';
+        }
 
         return LifeOsSoftCard(
           padding: const EdgeInsets.all(16),
@@ -308,7 +400,7 @@ class AppUpdateSettingsCard extends StatelessWidget {
                           ),
                         ),
                         Text(
-                          'Đang dùng: v${state.installedVersion}',
+                          'Đang dùng: v${state.installedVersion}+${state.installedBuildNumber}',
                           softWrap: true,
                           style: TextStyle(
                             fontSize: 12.2,
@@ -322,15 +414,16 @@ class AppUpdateSettingsCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              SemanticStatusBadge(
-                kind: state.hasUpdate
-                    ? SemanticStatusKind.warning
-                    : SemanticStatusKind.success,
-                label: state.hasUpdate
-                    ? 'Có bản cập nhật mới: v${manifest?.latestVersion}'
-                    : 'Bạn đang sử dụng phiên bản mới nhất',
-              ),
-              if (state.hasUpdate && manifest != null) ...[
+              SemanticStatusBadge(kind: badgeKind, label: badgeLabel),
+              if (isPlayManaged) ...[
+                const SizedBox(height: 8),
+                Text(
+                  'Bản cài đặt từ Google Play vô hiệu hóa hoàn toàn tải APK ngoài để tuân thủ chính sách Google Play.',
+                  softWrap: true,
+                  style: TextStyle(fontSize: 12.2, color: c.textSecondary),
+                ),
+              ],
+              if (!isPlayManaged && state.hasUpdate && manifest != null) ...[
                 const SizedBox(height: 8),
                 Material(
                   color: c.surfaceRaised,
@@ -368,7 +461,53 @@ class AppUpdateSettingsCard extends StatelessWidget {
                   ),
                 ),
               ],
-              if (isDownloading) ...[
+              const SizedBox(height: 8),
+              LifeOsDetailsDiscloseSection(
+                toggleKey: const Key('ota_settings_details_toggle'),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      isPlayManaged
+                          ? 'Kênh phân phối: Google Play (ENABLE_GITHUB_OTA=false)'
+                          : 'Kênh phân phối: GitHub Releases (xác minh SHA-256 + signing lineage)',
+                      softWrap: true,
+                      style: TextStyle(fontSize: 12, color: c.textSecondary),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Mã gói: ${AppReleaseManifest.defaultExpectedPackageName} · Phiên bản hiện tại: ${state.installedDisplay}',
+                      softWrap: true,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: c.textSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    if (!isPlayManaged && manifest != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        'Bản đích: v${manifest.latestVersion}+${manifest.latestBuildNumber} · SHA-256: ${_shortShaPreview(manifest.apkSha256)}',
+                        softWrap: true,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: c.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                    if (compat != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        compat.subsystems.backupSchemaSummaryVi,
+                        softWrap: true,
+                        style: TextStyle(fontSize: 12, color: c.textSecondary),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (!isPlayManaged && isDownloading) ...[
                 const SizedBox(height: 8),
                 LinearProgressIndicator(
                   value: (state.downloadProgress?.totalBytes ?? 0) > 0
@@ -377,7 +516,8 @@ class AppUpdateSettingsCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Đang tải bản cập nhật... ${state.downloadProgress?.percent ?? 0}%',
+                  _downloadingLabel(state.downloadProgress),
+                  softWrap: true,
                   style: TextStyle(
                     fontSize: 11.8,
                     color: c.textSecondary,
@@ -421,36 +561,56 @@ class AppUpdateSettingsCard extends StatelessWidget {
                 spacing: AppSpacing.sm,
                 runSpacing: AppSpacing.xs,
                 children: [
-                  if (state.hasUpdate)
-                    FilledButton.icon(
-                      key: const Key('profile_download_update_button'),
-                      onPressed: isDownloading
+                  if (isPlayManaged)
+                    OutlinedButton.icon(
+                      key: const Key('play_store_update_button'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: () => context.read<AppUpdateBloc>().add(
+                        const AppUpdateOpenReleasePageRequested(_playStoreUrl),
+                      ),
+                      icon: const Icon(Icons.shop_rounded, size: 18),
+                      label: const Text('Mở Google Play Store'),
+                    )
+                  else ...[
+                    if (state.hasUpdate)
+                      FilledButton.icon(
+                        key: const Key('profile_download_update_button'),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size(48, 48),
+                        ),
+                        onPressed: isDownloading
+                            ? null
+                            : () => context.read<AppUpdateBloc>().add(
+                                const AppUpdateDownloadRequested(),
+                              ),
+                        icon: const Icon(
+                          Icons.system_update_alt_rounded,
+                          size: 18,
+                        ),
+                        label: const Text('Tải & Cài đặt bản mới'),
+                      ),
+                    OutlinedButton.icon(
+                      key: const Key('check_app_update_button'),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      onPressed: isChecking || isDownloading
                           ? null
                           : () => context.read<AppUpdateBloc>().add(
-                              const AppUpdateDownloadRequested(),
+                              const AppUpdateCheckRequested(silent: false),
                             ),
-                      icon: const Icon(
-                        Icons.system_update_alt_rounded,
-                        size: 18,
-                      ),
-                      label: const Text('Tải & Cài đặt bản mới'),
+                      icon: isChecking
+                          ? const SizedBox(
+                              width: 15,
+                              height: 15,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded, size: 18),
+                      label: const Text('Kiểm tra bản mới'),
                     ),
-                  OutlinedButton.icon(
-                    key: const Key('check_app_update_button'),
-                    onPressed: isChecking || isDownloading
-                        ? null
-                        : () => context.read<AppUpdateBloc>().add(
-                            const AppUpdateCheckRequested(silent: false),
-                          ),
-                    icon: isChecking
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync_rounded, size: 18),
-                    label: const Text('Kiểm tra bản mới'),
-                  ),
+                  ],
                 ],
               ),
             ],
