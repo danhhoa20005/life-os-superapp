@@ -361,4 +361,58 @@ class TransactionRepositoryImpl implements TransactionRepository {
       return Err(ErrorMapper.map(e));
     }
   }
+
+  @override
+  Future<Result<CategoryEntity>> renameCategory({
+    required String userId,
+    required String categoryId,
+    required String nextName,
+  }) async {
+    try {
+      final model = await _remoteDataSource.renameCategory(
+        userId: userId,
+        categoryId: categoryId,
+        nextName: nextName,
+      );
+      return Success(model.toEntity());
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<int>> archiveAndRemapCategory({
+    required String userId,
+    required String sourceCategoryId,
+    required String targetCategoryId,
+  }) async {
+    try {
+      final count = await _remoteDataSource.archiveAndRemapCategory(
+        userId: userId,
+        sourceCategoryId: sourceCategoryId,
+        targetCategoryId: targetCategoryId,
+      );
+      return Success(count);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<int>> importCsvTransactions({
+    required String userId,
+    required String walletId,
+    required String rawCsv,
+  }) async {
+    try {
+      final count = await _remoteDataSource.importCsvTransactions(
+        userId: userId,
+        walletId: walletId,
+        rawCsv: rawCsv,
+      );
+      return Success(count);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
 }

@@ -5,6 +5,7 @@ import 'package:bloc_concurrency/bloc_concurrency.dart';
 
 import '../../../../core/di/dependency_injection.dart';
 import '../../../../core/drafts/local_draft_store.dart';
+import '../../../../core/error/error_mapper.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/services/android_notification_bridge.dart';
 import '../../../../core/services/native_alarm_scheduler_bridge.dart';
@@ -13,6 +14,7 @@ import '../../../../core/services/personal_alarm_service.dart';
 import '../../../../core/usecases/usecase.dart';
 import '../../../../core/utils/user_behavior_prefs.dart';
 import '../../../voice_assistant/domain/services/voice_session_coordinator.dart';
+import '../../domain/entities/auth_session_fsm.dart';
 import '../../domain/usecases/auth_usecases.dart';
 import 'auth_event.dart';
 import 'auth_state.dart';
@@ -109,33 +111,91 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     on<AuthSignOutRequested>(_onSignOutRequested, transformer: sequential());
   }
 
+  void _clearLocalSessionCaches() {
+    UserBehaviorPrefs.clearSessionOnSignOut();
+    unawaited(PersonalAlarmStore.instance.clearSessionOnSignOut());
+    LocalDraftStore.clearAllInMemoryCaches();
+    if (sl.isRegistered<NativeHomeWidgetBridge>()) {
+      unawaited(sl<NativeHomeWidgetBridge>().clearWidgetsOnSignOut());
+    }
+    if (sl.isRegistered<VoiceSessionCoordinator>()) {
+      sl<VoiceSessionCoordinator>().onUserAccountChangedOrSignedOut();
+    }
+  }
+
   Future<void> _onSubscriptionRequested(
     AuthSubscriptionRequested event,
     Emitter<AuthState> emit,
   ) async {
+    emit(
+      state.copyWith(
+        sessionPhase: AuthSessionPhase.restoringSession,
+        clearRecoveryReason: true,
+        clearFailure: true,
+      ),
+    );
     await emit.forEach(
       _watchCurrentUser(),
       onData: (user) {
         if (user == null) {
-          UserBehaviorPrefs.clearSessionOnSignOut();
-          unawaited(PersonalAlarmStore.instance.clearSessionOnSignOut());
-          LocalDraftStore.clearAllInMemoryCaches();
-          if (sl.isRegistered<VoiceSessionCoordinator>()) {
-            sl<VoiceSessionCoordinator>().onUserAccountChangedOrSignedOut();
-          }
+          _clearLocalSessionCaches();
           return state.copyWith(
             status: AuthStatus.unauthenticated,
+            sessionPhase: AuthSessionPhase.unauthenticated,
             clearUser: true,
             isSubmitting: false,
+            serverVerified: false,
+            isStaleOfflineSession: false,
+            clearRecoveryReason: true,
           );
         }
         UserBehaviorPrefs.bindActiveUser(user.id);
         PersonalAlarmStore.instance.setActiveUserId(user.id);
         return state.copyWith(
           status: AuthStatus.authenticated,
+          sessionPhase: AuthSessionPhase.authenticated,
           user: user,
           isSubmitting: false,
+          serverVerified: true,
+          isStaleOfflineSession: false,
+          clearRecoveryReason: true,
           clearFailure: true,
+        );
+      },
+      onError: (error, _) {
+        final mapped = ErrorMapper.map(error);
+        final kind = AuthErrorClassifier.classify(
+          code: mapped.code,
+          message: mapped.message,
+        );
+        // Transient network error preserves valid local session offline
+        // without silently pretending server verification succeeded (`M02.01`).
+        if (kind == AuthErrorKind.network && state.user != null) {
+          return state.copyWith(
+            status: AuthStatus.authenticated,
+            sessionPhase: AuthSessionPhase.authenticated,
+            serverVerified: false,
+            isStaleOfflineSession: true,
+            isSubmitting: false,
+            failure: NetworkFailure(
+              message: AuthErrorClassifier.safeMessageFor(
+                AuthErrorKind.network,
+              ),
+              code: 'NETWORK_FAILURE',
+            ),
+          );
+        }
+
+        _clearLocalSessionCaches();
+        return state.copyWith(
+          status: AuthStatus.unauthenticated,
+          sessionPhase: AuthSessionPhase.recoveryRequired,
+          clearUser: true,
+          isSubmitting: false,
+          serverVerified: false,
+          isStaleOfflineSession: false,
+          recoveryReason: mapped.message,
+          failure: mapped,
         );
       },
     );
@@ -159,8 +219,12 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         emit(
           state.copyWith(
             status: AuthStatus.authenticated,
+            sessionPhase: AuthSessionPhase.authenticated,
             user: user,
             isSubmitting: false,
+            serverVerified: true,
+            isStaleOfflineSession: false,
+            clearRecoveryReason: true,
             clearFailure: true,
           ),
         );
@@ -193,8 +257,12 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         emit(
           state.copyWith(
             status: AuthStatus.authenticated,
+            sessionPhase: AuthSessionPhase.authenticated,
             user: user,
             isSubmitting: false,
+            serverVerified: true,
+            isStaleOfflineSession: false,
+            clearRecoveryReason: true,
             clearFailure: true,
           ),
         );
@@ -218,8 +286,12 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
         emit(
           state.copyWith(
             status: AuthStatus.authenticated,
+            sessionPhase: AuthSessionPhase.authenticated,
             user: user,
             isSubmitting: false,
+            serverVerified: true,
+            isStaleOfflineSession: false,
+            clearRecoveryReason: true,
             clearFailure: true,
           ),
         );
@@ -262,7 +334,7 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
       (_) => emit(
         state.copyWith(
           isSubmitting: false,
-          infoMessage: 'Đã gửi liên kết đặt lại mật khẩu tới email của bạn.',
+          infoMessage: AuthErrorClassifier.passwordResetNeutralMessage,
         ),
       ),
     );
@@ -473,8 +545,12 @@ class AuthBloc extends Bloc<AuthEvent, AuthState> {
     emit(
       state.copyWith(
         status: AuthStatus.unauthenticated,
+        sessionPhase: AuthSessionPhase.unauthenticated,
         clearUser: true,
         isSubmitting: false,
+        serverVerified: false,
+        isStaleOfflineSession: false,
+        clearRecoveryReason: true,
         clearFailure: true,
         clearInfo: true,
       ),

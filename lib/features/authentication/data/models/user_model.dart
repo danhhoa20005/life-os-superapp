@@ -1,4 +1,5 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
+import '../../domain/entities/auth_session_fsm.dart';
 import '../../domain/entities/user_entity.dart';
 
 class UserModel {
@@ -13,6 +14,7 @@ class UserModel {
   final bool onboardingCompleted;
   final bool availabilityOptIn;
   final String? activeFamilyId;
+  final List<ConsentRecord> consents;
   final int schemaVersion;
   final DateTime createdAt;
   final DateTime updatedAt;
@@ -29,6 +31,7 @@ class UserModel {
     required this.onboardingCompleted,
     required this.availabilityOptIn,
     this.activeFamilyId,
+    this.consents = const <ConsentRecord>[],
     this.schemaVersion = 2,
     required this.createdAt,
     required this.updatedAt,
@@ -45,6 +48,13 @@ class UserModel {
               .where((e) => e.isNotEmpty)
               .toList()
         : const <String>['password'];
+    final rawConsents = data['consents'];
+    final parsedConsents = rawConsents is Iterable
+        ? rawConsents
+              .map(ConsentRecord.fromDynamic)
+              .whereType<ConsentRecord>()
+              .toList(growable: false)
+        : const <ConsentRecord>[];
 
     return UserModel(
       id: (data['id'] as String?) ?? doc.id,
@@ -60,6 +70,7 @@ class UserModel {
       onboardingCompleted: (data['onboardingCompleted'] as bool?) ?? false,
       availabilityOptIn: (data['availabilityOptIn'] as bool?) ?? false,
       activeFamilyId: data['activeFamilyId'] as String?,
+      consents: List<ConsentRecord>.unmodifiable(parsedConsents),
       schemaVersion: (data['schemaVersion'] as int?) ?? 2,
       createdAt: createdTs is Timestamp ? createdTs.toDate() : DateTime.now(),
       updatedAt: updatedTs is Timestamp ? updatedTs.toDate() : DateTime.now(),
@@ -79,6 +90,8 @@ class UserModel {
       'onboardingCompleted': onboardingCompleted,
       'availabilityOptIn': availabilityOptIn,
       'activeFamilyId': activeFamilyId,
+      if (consents.isNotEmpty)
+        'consents': consents.map((c) => c.toMap()).toList(),
       'schemaVersion': schemaVersion,
       'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(updatedAt),
@@ -98,6 +111,7 @@ class UserModel {
       onboardingCompleted: onboardingCompleted,
       availabilityOptIn: availabilityOptIn,
       activeFamilyId: activeFamilyId,
+      consents: consents,
       createdAt: createdAt,
     );
   }

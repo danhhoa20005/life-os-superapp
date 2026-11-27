@@ -12,7 +12,6 @@ import '../../../../core/constants/app_assets.dart';
 import '../../../../core/di/dependency_injection.dart';
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/services/native_app_updater_bridge.dart';
-import '../../../../core/utils/csv_sanitizer.dart';
 import '../../../../core/utils/vnd_amount.dart';
 import '../../../../core/widgets/lifeos_design_system.dart';
 import '../../../../core/widgets/pro_max_widgets.dart';
@@ -21,7 +20,9 @@ import '../../../authentication/presentation/bloc/auth_bloc.dart';
 import '../../../notifications/domain/entities/notification_entities.dart';
 import '../../../notifications/presentation/bloc/notification_ingestion_bloc.dart';
 import '../../../vehicles/presentation/bloc/vehicle_bloc.dart';
+import '../../domain/entities/financial_aggregation_engine.dart';
 import '../../domain/entities/transaction_entities.dart';
+import '../../domain/entities/transaction_report_and_csv_engine.dart';
 import '../../domain/repositories/transaction_repository.dart';
 import '../bloc/transaction_bloc.dart';
 import '../bloc/transaction_event.dart';
@@ -713,9 +714,9 @@ class _AutoTransactionReviewPageState extends State<AutoTransactionReviewPage> {
                     <String>{
                           ..._categories,
                           ...context
-                              .watch<TransactionListBloc>()
-                              .state
-                              .categories
+                              .select(
+                                (TransactionListBloc b) => b.state.categories,
+                              )
                               .map((e) => e.name.trim())
                               .where((s) => s.isNotEmpty),
                           if (_selectedCategory.trim().isNotEmpty)
@@ -1424,21 +1425,21 @@ class _FinanceReportPageState extends State<FinanceReportPage> {
     }
 
     List<TransactionEntity> filterInWindow(List<TransactionEntity> source) {
-      return source
-          .where(
-            (t) =>
-                t.isConfirmedInLedger &&
-                !t.isReversed &&
-                !t.occurredAt.isBefore(startInclusive) &&
-                t.occurredAt.isBefore(endExclusive),
-          )
-          .toList(growable: false);
+      return TransactionReportAndCsvEngine.buildPeriodReport(
+        source,
+        startInclusive: startInclusive,
+        endExclusive: endExclusive,
+        wallets: wallets,
+      ).confirmedTransactions;
     }
 
     if (_period == 'month' && activeMonthKey == listMonthKey) {
-      final monthTxs = allTransactions
-          .where((t) => t.isConfirmedInLedger && !t.isReversed)
-          .toList(growable: false);
+      final monthTxs = TransactionReportAndCsvEngine.buildPeriodReport(
+        allTransactions,
+        startInclusive: startInclusive,
+        endExclusive: endExclusive,
+        wallets: wallets,
+      ).confirmedTransactions;
       return _buildReportScaffold(
         context: context,
         periodTxs: monthTxs,
@@ -1554,24 +1555,29 @@ class _FinanceReportPageState extends State<FinanceReportPage> {
     var totalExpense = 0;
 
     for (final t in periodTxs) {
+      if (t.verification == TransactionVerification.rejected ||
+          t.isReversed ||
+          t.kind == TransactionKind.reversal ||
+          t.kind == TransactionKind.transfer ||
+          t.kind == TransactionKind.creditCardPayment) {
+        continue;
+      }
+      final localAt = t.occurredAt.toLocal();
       final int bIdx;
       if (_period == 'week') {
-        final txDay = DateTime(
-          t.occurredAt.year,
-          t.occurredAt.month,
-          t.occurredAt.day,
-        );
+        final txDay = DateTime(localAt.year, localAt.month, localAt.day);
         bIdx = txDay
             .difference(startInclusive)
             .inDays
             .clamp(0, bucketCount - 1);
       } else if (_period == 'year') {
-        bIdx = (t.occurredAt.month - 1).clamp(0, bucketCount - 1);
+        bIdx = (localAt.month - 1).clamp(0, bucketCount - 1);
       } else {
-        bIdx = ((t.occurredAt.day - 1) ~/ 7).clamp(0, bucketCount - 1);
+        bIdx = ((localAt.day - 1) ~/ 7).clamp(0, bucketCount - 1);
       }
 
-      if (t.kind == TransactionKind.income) {
+      if (t.kind == TransactionKind.income &&
+          !FinancialAggregationEngine.isRefundTransaction(t)) {
         totalIncome += t.amountMinor;
         incomeBuckets[bIdx] += t.amountMinor;
       } else if (t.kind == TransactionKind.expense) {
@@ -2306,29 +2312,16 @@ class _FinanceReportPageState extends State<FinanceReportPage> {
                                 onPressed: periodTxs.isEmpty
                                     ? null
                                     : () async {
-                                        final buf = StringBuffer()
-                                          ..writeln(
-                                            'ThoiGian,HangMuc,DonVi,Loai,SoTienVND',
-                                          );
-                                        for (final tx in periodTxs) {
-                                          final signed =
-                                              tx.direction == 'credit'
-                                              ? tx.amountMinor
-                                              : -tx.amountMinor;
-                                          buf.writeln(
-                                            '${CsvSanitizer.escapeQuotedCell(tx.occurredAt.toIso8601String())},'
-                                            '${CsvSanitizer.escapeQuotedCell(tx.categoryName)},'
-                                            '${CsvSanitizer.escapeQuotedCell(tx.merchant)},'
-                                            '${CsvSanitizer.escapeQuotedCell(tx.kind.name)},'
-                                            '$signed',
-                                          );
-                                        }
+                                        final csvContent =
+                                            TransactionReportAndCsvEngine.exportPeriodReportCsv(
+                                              transactions: periodTxs,
+                                            );
                                         final fileName =
                                             'BaoCao_LifeOS_$exportTag.csv';
                                         await sl<NativeAppUpdaterBridge>()
                                             .shareTextFile(
                                               fileName: fileName,
-                                              content: buf.toString(),
+                                              content: csvContent,
                                               mimeType: 'text/csv',
                                               title:
                                                   'Báo cáo Tài chính LifeOS ($periodHeaderLabel)',

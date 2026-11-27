@@ -177,12 +177,8 @@ class FamilyPage extends StatelessWidget {
                   Expanded(
                     child: BlocBuilder<FamilyBloc, FamilyState>(
                       buildWhen: (p, c) =>
-                          (p.activeFamily != null) !=
-                              (c.activeFamily != null) ||
-                          p.activeFamily?.id != c.activeFamily?.id ||
-                          p.families.length != c.families.length ||
-                          (p.families.length > 1 &&
-                              !listEquals(p.families, c.families)),
+                          p.activeFamily != c.activeFamily ||
+                          !listEquals(p.families, c.families),
                       builder: (context, state) {
                         final family = state.activeFamily;
                         if (family == null) {
@@ -762,10 +758,27 @@ class _SplitBillsAndSettlementTabViewState
                               ),
                             ],
                           ),
-                          const LifeOsStatusPill(
-                            icon: Icons.verified_user_outlined,
-                            label: 'Chia sẻ an toàn',
-                            tone: LifeOsAccentTone.emerald,
+                          Builder(
+                            builder: (context) {
+                              final isActiveMember = family.isMember(
+                                currentUserId,
+                              );
+                              final role = family.roleOf(currentUserId);
+                              return LifeOsStatusPill(
+                                key: const Key(
+                                  'family_current_user_role_badge',
+                                ),
+                                icon: isActiveMember
+                                    ? Icons.verified_user_outlined
+                                    : Icons.lock_outline_rounded,
+                                label: isActiveMember
+                                    ? 'Vai trò: ${role.displayLabel}'
+                                    : 'Quyền truy cập đã bị thu hồi',
+                                tone: isActiveMember
+                                    ? LifeOsAccentTone.emerald
+                                    : LifeOsAccentTone.amber,
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -817,23 +830,29 @@ class _SplitBillsAndSettlementTabViewState
                         children: [
                           BlocSelector<FamilyBloc, FamilyState, bool>(
                             selector: (s) => s.isSubmitting,
-                            builder: (context, isSubmitting) =>
-                                FilledButton.icon(
-                                  key: const Key('open_add_split_bill_button'),
-                                  onPressed: isSubmitting
-                                      ? null
-                                      : () => showSharedBillSplitSheet(
-                                          context,
-                                          family: family,
-                                          currentUserId: currentUserId,
-                                          currentUserName: currentUserName,
-                                        ),
-                                  icon: const Icon(
-                                    Icons.call_split_rounded,
-                                    size: 18,
-                                  ),
-                                  label: const Text('Chia khoản mới'),
+                            builder: (context, isSubmitting) {
+                              final canMutate = family.isMember(currentUserId);
+                              return FilledButton.icon(
+                                key: const Key('open_add_split_bill_button'),
+                                onPressed: (isSubmitting || !canMutate)
+                                    ? null
+                                    : () => showSharedBillSplitSheet(
+                                        context,
+                                        family: family,
+                                        currentUserId: currentUserId,
+                                        currentUserName: currentUserName,
+                                      ),
+                                icon: const Icon(
+                                  Icons.call_split_rounded,
+                                  size: 18,
                                 ),
+                                label: Text(
+                                  canMutate
+                                      ? 'Chia khoản mới'
+                                      : 'Đã khóa (hết quyền)',
+                                ),
+                              );
+                            },
                           ),
                           OutlinedButton.icon(
                             onPressed: () => context.push('/family-funds'),
@@ -842,6 +861,18 @@ class _SplitBillsAndSettlementTabViewState
                           ),
                         ],
                       ),
+                      if (!family.isMember(currentUserId)) ...[
+                        const SizedBox(height: 8),
+                        Text(
+                          'Vai trò của bạn trong nhóm đã thay đổi hoặc bị thu hồi. Mọi thao tác ghi chi chung và tất toán đã được khóa.',
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: c.error,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 10),
                       LifeOsDetailsDiscloseSection(
                         toggleKey: const Key(
@@ -1311,130 +1342,166 @@ class _SplitBillsAndSettlementTabViewState
                             const SizedBox(height: 10),
                             BlocSelector<FamilyBloc, FamilyState, bool>(
                               selector: (s) => s.isSubmitting,
-                              builder: (context, isSubmitting) => Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  OutlinedButton.icon(
-                                    onPressed: isSubmitting
-                                        ? null
-                                        : () {
-                                            showVietQrSettlementSheet(
-                                              context: context,
-                                              fromName: tr.fromUserName,
-                                              toName: tr.toUserName,
-                                              amountMinor: tr.amountMinor,
-                                              sePayCode: tr.sePayTransferCode,
-                                              onConfirmSettled: () {
-                                                context.read<FamilyBloc>().add(
-                                                  DebtSettlementRecorded(
-                                                    RecordDebtSettlementParams(
-                                                      familyId: family.id,
-                                                      fromUserId: tr.fromUserId,
-                                                      fromUserName:
-                                                          tr.fromUserName,
-                                                      toUserId: tr.toUserId,
-                                                      toUserName: tr.toUserName,
-                                                      amountMinor:
-                                                          tr.amountMinor,
-                                                      paymentCode:
-                                                          tr.sePayTransferCode,
+                              builder: (context, isSubmitting) {
+                                final canMutate = family.isMember(
+                                  currentUserId,
+                                );
+                                return Wrap(
+                                  spacing: 8,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    OutlinedButton.icon(
+                                      onPressed: (isSubmitting || !canMutate)
+                                          ? null
+                                          : () {
+                                              showVietQrSettlementSheet(
+                                                context: context,
+                                                fromName: tr.fromUserName,
+                                                toName: tr.toUserName,
+                                                amountMinor: tr.amountMinor,
+                                                sePayCode: tr.sePayTransferCode,
+                                                // QR only creates a pending request; receiver confirmation or bank reconciliation settles the ledger (`M03.07` / `M06.05`).
+                                                onConfirmSettled: () {
+                                                  final activeFam = context
+                                                      .read<FamilyBloc>()
+                                                      .state
+                                                      .activeFamily;
+                                                  if (activeFam == null ||
+                                                      !activeFam.isMember(
+                                                        currentUserId,
+                                                      )) {
+                                                    return;
+                                                  }
+                                                  context.read<FamilyBloc>().add(
+                                                    DebtSettlementRequested(
+                                                      RequestDebtSettlementParams(
+                                                        familyId: family.id,
+                                                        fromUserId:
+                                                            tr.fromUserId,
+                                                        fromUserName:
+                                                            tr.fromUserName,
+                                                        toUserId: tr.toUserId,
+                                                        toUserName:
+                                                            tr.toUserName,
+                                                        amountMinor:
+                                                            tr.amountMinor,
+                                                        paymentCode: tr
+                                                            .sePayTransferCode,
+                                                        note:
+                                                            'Yêu cầu xác nhận tất toán qua VietQR',
+                                                      ),
                                                     ),
-                                                  ),
+                                                  );
+                                                },
+                                              );
+                                            },
+                                      icon: const Icon(
+                                        Icons.qr_code_2_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Mã QR (Gửi YC)'),
+                                    ),
+                                    OutlinedButton.icon(
+                                      onPressed: () {
+                                        Clipboard.setData(
+                                          ClipboardData(
+                                            text: tr.sePayTransferCode,
+                                          ),
+                                        );
+                                        LifeOsTopToast.show(
+                                          context,
+                                          'Đã sao chép mã chuyển khoản.',
+                                          kind: LifeOsToastKind.success,
+                                        );
+                                      },
+                                      icon: const Icon(
+                                        Icons.copy_rounded,
+                                        size: 15,
+                                      ),
+                                      label: const Text('Sao chép mã'),
+                                    ),
+                                    FilledButton.tonalIcon(
+                                      onPressed: (isSubmitting || !canMutate)
+                                          ? null
+                                          : () async {
+                                              final confirmed =
+                                                  await showDialog<bool>(
+                                                    context: context,
+                                                    builder: (ctx) => AlertDialog(
+                                                      title: const Text(
+                                                        'Gửi xác nhận tất toán?',
+                                                      ),
+                                                      content: Text(
+                                                        'Ghi nhận ${tr.fromUserName} đã chuyển ${VndAmount.format(tr.amountMinor)} cho ${tr.toUserName}?',
+                                                      ),
+                                                      actions: [
+                                                        TextButton(
+                                                          onPressed: () =>
+                                                              Navigator.of(
+                                                                ctx,
+                                                              ).pop(false),
+                                                          child: const Text(
+                                                            'Hủy',
+                                                          ),
+                                                        ),
+                                                        FilledButton(
+                                                          onPressed: () =>
+                                                              Navigator.of(
+                                                                ctx,
+                                                              ).pop(true),
+                                                          child: const Text(
+                                                            'Xác nhận tất toán',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  ) ??
+                                                  false;
+                                              if (!confirmed ||
+                                                  !context.mounted) {
+                                                return;
+                                              }
+                                              final activeFam = context
+                                                  .read<FamilyBloc>()
+                                                  .state
+                                                  .activeFamily;
+                                              if (activeFam == null ||
+                                                  !activeFam.isMember(
+                                                    currentUserId,
+                                                  )) {
+                                                LifeOsTopToast.show(
+                                                  context,
+                                                  'Quyền thành viên đã thay đổi — không thể tất toán.',
+                                                  kind: LifeOsToastKind.warning,
                                                 );
-                                              },
-                                            );
-                                          },
-                                    icon: const Icon(
-                                      Icons.qr_code_2_rounded,
-                                      size: 16,
-                                    ),
-                                    label: const Text('Mã QR'),
-                                  ),
-                                  OutlinedButton.icon(
-                                    onPressed: () {
-                                      Clipboard.setData(
-                                        ClipboardData(
-                                          text: tr.sePayTransferCode,
-                                        ),
-                                      );
-                                      LifeOsTopToast.show(
-                                        context,
-                                        'Đã sao chép mã chuyển khoản.',
-                                        kind: LifeOsToastKind.success,
-                                      );
-                                    },
-                                    icon: const Icon(
-                                      Icons.copy_rounded,
-                                      size: 15,
-                                    ),
-                                    label: const Text('Sao chép mã'),
-                                  ),
-                                  FilledButton.tonalIcon(
-                                    onPressed: isSubmitting
-                                        ? null
-                                        : () async {
-                                            final confirmed =
-                                                await showDialog<bool>(
-                                                  context: context,
-                                                  builder: (ctx) => AlertDialog(
-                                                    title: const Text(
-                                                      'Xác nhận đã tất toán?',
-                                                    ),
-                                                    content: Text(
-                                                      'Ghi nhận ${tr.fromUserName} đã chuyển ${VndAmount.format(tr.amountMinor)} cho ${tr.toUserName}?',
-                                                    ),
-                                                    actions: [
-                                                      TextButton(
-                                                        onPressed: () =>
-                                                            Navigator.of(
-                                                              ctx,
-                                                            ).pop(false),
-                                                        child: const Text(
-                                                          'Hủy',
-                                                        ),
-                                                      ),
-                                                      FilledButton(
-                                                        onPressed: () =>
-                                                            Navigator.of(
-                                                              ctx,
-                                                            ).pop(true),
-                                                        child: const Text(
-                                                          'Xác nhận tất toán',
-                                                        ),
-                                                      ),
-                                                    ],
+                                                return;
+                                              }
+                                              context.read<FamilyBloc>().add(
+                                                DebtSettlementRecorded(
+                                                  RecordDebtSettlementParams(
+                                                    familyId: family.id,
+                                                    fromUserId: tr.fromUserId,
+                                                    fromUserName:
+                                                        tr.fromUserName,
+                                                    toUserId: tr.toUserId,
+                                                    toUserName: tr.toUserName,
+                                                    amountMinor: tr.amountMinor,
+                                                    paymentCode:
+                                                        tr.sePayTransferCode,
                                                   ),
-                                                ) ??
-                                                false;
-                                            if (!confirmed ||
-                                                !context.mounted) {
-                                              return;
-                                            }
-                                            context.read<FamilyBloc>().add(
-                                              DebtSettlementRecorded(
-                                                RecordDebtSettlementParams(
-                                                  familyId: family.id,
-                                                  fromUserId: tr.fromUserId,
-                                                  fromUserName: tr.fromUserName,
-                                                  toUserId: tr.toUserId,
-                                                  toUserName: tr.toUserName,
-                                                  amountMinor: tr.amountMinor,
-                                                  paymentCode:
-                                                      tr.sePayTransferCode,
                                                 ),
-                                              ),
-                                            );
-                                          },
-                                    icon: const Icon(
-                                      Icons.check_circle_outline_rounded,
-                                      size: 16,
+                                              );
+                                            },
+                                      icon: const Icon(
+                                        Icons.check_circle_outline_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Ghi nhận đã tất toán'),
                                     ),
-                                    label: const Text('Ghi nhận đã tất toán'),
-                                  ),
-                                ],
-                              ),
+                                  ],
+                                );
+                              },
                             ),
                           ],
                         ),

@@ -39,6 +39,14 @@ final class BudgetUpsertSubmitted extends BudgetEvent {
   List<Object?> get props => [params];
 }
 
+final class BudgetRolloverSubmitted extends BudgetEvent {
+  final RolloverBudgetsParams params;
+  const BudgetRolloverSubmitted(this.params);
+
+  @override
+  List<Object?> get props => [params];
+}
+
 final class FundCreateSubmitted extends BudgetEvent {
   final CreateFundParams params;
   const FundCreateSubmitted(this.params);
@@ -180,6 +188,7 @@ final class BudgetState extends Equatable {
 class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
   final BudgetRepository _repository;
   final UpsertBudgetUseCase _upsertBudget;
+  final RolloverBudgetsUseCase _rolloverBudgets;
   final CreateFundUseCase _createFund;
   final ContributeToFundUseCase _contributeToFund;
   final RequestFundExpenseUseCase _requestFundExpense;
@@ -196,6 +205,7 @@ class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
   BudgetBloc({
     required BudgetRepository repository,
     required UpsertBudgetUseCase upsertBudget,
+    RolloverBudgetsUseCase? rolloverBudgets,
     required CreateFundUseCase createFund,
     required ContributeToFundUseCase contributeToFund,
     required RequestFundExpenseUseCase requestFundExpense,
@@ -208,6 +218,7 @@ class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
     CancelFundExpenseUseCase? cancelFundExpense,
   }) : _repository = repository,
        _upsertBudget = upsertBudget,
+       _rolloverBudgets = rolloverBudgets ?? RolloverBudgetsUseCase(repository),
        _createFund = createFund,
        _contributeToFund = contributeToFund,
        _requestFundExpense = requestFundExpense,
@@ -230,6 +241,7 @@ class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
       transformer: restartable(),
     );
     on<BudgetUpsertSubmitted>(_onUpsertBudget, transformer: sequential());
+    on<BudgetRolloverSubmitted>(_onRolloverBudgets, transformer: sequential());
     on<FundCreateSubmitted>(_onCreateFund, transformer: sequential());
     on<FundContributionSubmitted>(_onContributeFund, transformer: sequential());
     on<FundExpenseRequested>(_onRequestExpense, transformer: sequential());
@@ -286,9 +298,16 @@ class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
     BudgetsSubscriptionRequested event,
     Emitter<BudgetState> emit,
   ) async {
+    final userChanged = _activeUserId != null && _activeUserId != event.userId;
     _activeUserId = event.userId;
     emit(
-      state.copyWith(isLoading: true, clearFailure: true, clearMessage: true),
+      state.copyWith(
+        isLoading: true,
+        budgets: userChanged ? const <BudgetEntity>[] : null,
+        funds: userChanged ? const <FundEntity>[] : null,
+        clearFailure: true,
+        clearMessage: true,
+      ),
     );
     final stream =
         StreamCombiner.combine2<
@@ -351,6 +370,32 @@ class BudgetBloc extends Bloc<BudgetEvent, BudgetState> {
         state.copyWith(
           isSaving: false,
           actionMessage: 'Đã lưu ngân sách tháng.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onRolloverBudgets(
+    BudgetRolloverSubmitted event,
+    Emitter<BudgetState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        isSaving: true,
+        clearFailure: true,
+        clearMessage: true,
+        clearOperationId: true,
+      ),
+    );
+    final res = await _rolloverBudgets(event.params);
+    res.fold(
+      (f) => emit(state.copyWith(isSaving: false, failure: f)),
+      (count) => emit(
+        state.copyWith(
+          isSaving: false,
+          actionMessage: count > 0
+              ? 'Đã chuyển tiếp $count ngân sách sang kỳ mới.'
+              : 'Kỳ mới đã có đủ ngân sách, không có mục nào bị ghi đè.',
         ),
       ),
     );

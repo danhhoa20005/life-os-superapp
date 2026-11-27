@@ -2,6 +2,7 @@ import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/usecases/usecase.dart';
 import '../entities/budget_entities.dart';
+import '../entities/budget_lifecycle_engine.dart';
 import '../repositories/budget_repository.dart';
 
 final class UpsertBudgetParams {
@@ -11,6 +12,7 @@ final class UpsertBudgetParams {
   final String monthKey;
   final int limitMinor;
   final int alertThresholdPct;
+  final BudgetRolloverPolicy rolloverPolicy;
 
   const UpsertBudgetParams({
     required this.userId,
@@ -19,6 +21,7 @@ final class UpsertBudgetParams {
     required this.monthKey,
     required this.limitMinor,
     this.alertThresholdPct = 80,
+    this.rolloverPolicy = BudgetRolloverPolicy.reset,
   });
 }
 
@@ -28,18 +31,62 @@ class UpsertBudgetUseCase implements UseCase<void, UpsertBudgetParams> {
 
   @override
   Future<Result<void>> call(UpsertBudgetParams params) async {
-    if (params.limitMinor <= 0) {
-      return const Err(
-        ValidationFailure(message: 'Hạn mức ngân sách phải lớn hơn 0 ₫.'),
-      );
+    final validationError = BudgetLifecycleEngine.validateBudgetInput(
+      monthKey: params.monthKey,
+      limitMinor: params.limitMinor,
+      alertThresholdPct: params.alertThresholdPct,
+      categoryName: params.categoryName,
+    );
+    if (validationError != null) {
+      return Err(ValidationFailure(message: validationError));
     }
     return _repository.upsertBudget(
       userId: params.userId,
       categoryId: params.categoryId,
-      categoryName: params.categoryName,
-      monthKey: params.monthKey,
+      categoryName: params.categoryName.trim(),
+      monthKey: params.monthKey.trim(),
       limitMinor: params.limitMinor,
       alertThresholdPct: params.alertThresholdPct,
+      rolloverPolicy: params.rolloverPolicy,
+    );
+  }
+}
+
+final class RolloverBudgetsParams {
+  final String userId;
+  final String sourceMonthKey;
+  final String targetMonthKey;
+
+  const RolloverBudgetsParams({
+    required this.userId,
+    required this.sourceMonthKey,
+    required this.targetMonthKey,
+  });
+}
+
+class RolloverBudgetsUseCase implements UseCase<int, RolloverBudgetsParams> {
+  final BudgetRepository _repository;
+  const RolloverBudgetsUseCase(this._repository);
+
+  @override
+  Future<Result<int>> call(RolloverBudgetsParams params) async {
+    if (BudgetPeriodBounds.parseMonthKey(params.sourceMonthKey) == null ||
+        BudgetPeriodBounds.parseMonthKey(params.targetMonthKey) == null) {
+      return const Err(
+        ValidationFailure(
+          message: 'Kỳ nguồn/đích phải đúng định dạng YYYY-MM.',
+        ),
+      );
+    }
+    if (params.sourceMonthKey.trim() == params.targetMonthKey.trim()) {
+      return const Err(
+        ValidationFailure(message: 'Kỳ chuyển tiếp phải khác kỳ gốc.'),
+      );
+    }
+    return _repository.rolloverBudgetsToMonth(
+      userId: params.userId,
+      sourceMonthKey: params.sourceMonthKey.trim(),
+      targetMonthKey: params.targetMonthKey.trim(),
     );
   }
 }

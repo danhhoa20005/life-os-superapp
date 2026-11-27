@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'auth_session_fsm.dart';
 
 class UserEntity extends Equatable {
   final String id;
@@ -12,6 +13,7 @@ class UserEntity extends Equatable {
   final bool onboardingCompleted;
   final bool availabilityOptIn;
   final String? activeFamilyId;
+  final List<ConsentRecord> consents;
   final DateTime createdAt;
 
   const UserEntity({
@@ -26,6 +28,7 @@ class UserEntity extends Equatable {
     required this.onboardingCompleted,
     required this.availabilityOptIn,
     this.activeFamilyId,
+    this.consents = const <ConsentRecord>[],
     required this.createdAt,
   });
 
@@ -64,6 +67,7 @@ class UserEntity extends Equatable {
     bool? availabilityOptIn,
     String? activeFamilyId,
     bool clearActiveFamily = false,
+    List<ConsentRecord>? consents,
   }) {
     return UserEntity(
       id: id,
@@ -79,6 +83,7 @@ class UserEntity extends Equatable {
       activeFamilyId: clearActiveFamily
           ? null
           : (activeFamilyId ?? this.activeFamilyId),
+      consents: consents ?? this.consents,
       createdAt: createdAt,
     );
   }
@@ -96,6 +101,7 @@ class UserEntity extends Equatable {
     onboardingCompleted,
     availabilityOptIn,
     activeFamilyId,
+    consents,
     createdAt,
   ];
 }

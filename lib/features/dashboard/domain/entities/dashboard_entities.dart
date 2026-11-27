@@ -56,6 +56,12 @@ class TodayDashboardEntity extends Equatable {
   final List<int> recent7DayIncomesMinor;
   final List<DashboardCategorySlice> topCategories;
   final List<DashboardAlertItem> highlights;
+  final DateTime? updatedAt;
+  final bool hasPendingWrites;
+  final int provisionalAmountMinor;
+  final int archivedWalletsBalanceMinor;
+  final bool includeArchivedWallets;
+  final Map<String, String> sourceErrors;
 
   const TodayDashboardEntity({
     required this.netWorthMinor,
@@ -78,9 +84,17 @@ class TodayDashboardEntity extends Equatable {
     this.recent7DayIncomesMinor = const [0, 0, 0, 0, 0, 0, 0],
     this.topCategories = const [],
     this.highlights = const [],
+    this.updatedAt,
+    this.hasPendingWrites = false,
+    this.provisionalAmountMinor = 0,
+    this.archivedWalletsBalanceMinor = 0,
+    this.includeArchivedWallets = false,
+    this.sourceErrors = const <String, String>{},
   });
 
   int get netCashFlowMinor => monthlyIncomeMinor - monthlyExpenseMinor;
+
+  bool get hasDegradedSources => sourceErrors.isNotEmpty;
 
   static const TodayDashboardEntity empty = TodayDashboardEntity(
     netWorthMinor: 0,
@@ -116,5 +130,11 @@ class TodayDashboardEntity extends Equatable {
     recent7DayIncomesMinor,
     topCategories,
     highlights,
+    updatedAt,
+    hasPendingWrites,
+    provisionalAmountMinor,
+    archivedWalletsBalanceMinor,
+    includeArchivedWallets,
+    sourceErrors,
   ];
 }

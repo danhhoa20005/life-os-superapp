@@ -5,5 +5,6 @@ abstract interface class DashboardRepository {
   Stream<Result<TodayDashboardEntity>> watchTodayDashboard({
     required String userId,
     String? familyId,
+    bool includeArchivedWallets = false,
   });
 }

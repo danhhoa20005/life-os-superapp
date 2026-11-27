@@ -27,6 +27,7 @@ class LifeTimelineEntry extends Equatable {
   final String badgeLabel;
   final String targetRoute;
   final bool isUpcoming;
+  final bool isOverdue;
 
   const LifeTimelineEntry({
     required this.dedupKey,
@@ -40,7 +41,14 @@ class LifeTimelineEntry extends Equatable {
     required this.badgeLabel,
     required this.targetRoute,
     this.isUpcoming = false,
+    this.isOverdue = false,
   });
+
+  String get normalizedDedupKey {
+    final clean = dedupKey.trim();
+    if (clean.isNotEmpty) return clean;
+    return '${domain.code}:$sourceId';
+  }
 
   @override
   List<Object?> get props => [
@@ -55,6 +63,7 @@ class LifeTimelineEntry extends Equatable {
     badgeLabel,
     targetRoute,
     isUpcoming,
+    isOverdue,
   ];
 }
 
@@ -86,6 +95,7 @@ abstract final class LifeTimelineEngine {
     required List<LifeTimelineEntry> rawEntries,
     LifeTimelineDomain? domainFilter,
     String query = '',
+    int offset = 0,
     int maxEntries = 200,
   }) {
     final seen = <String>{};
@@ -95,7 +105,8 @@ abstract final class LifeTimelineEngine {
     ).split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
 
     for (final entry in rawEntries) {
-      if (!seen.add(entry.dedupKey)) continue;
+      final key = entry.normalizedDedupKey;
+      if (!seen.add(key)) continue;
       if (domainFilter != null && entry.domain != domainFilter) continue;
       if (queryTokens.isNotEmpty) {
         final haystack = _foldVi(
@@ -106,24 +117,30 @@ abstract final class LifeTimelineEngine {
       deduped.add(entry);
     }
 
+    // Sort canonically in UTC so cross-timezone / DST timestamps never reorder wrongly.
     deduped.sort((a, b) {
-      final tsCmp = b.timestamp.compareTo(a.timestamp);
+      final tsCmp = b.timestamp.toUtc().compareTo(a.timestamp.toUtc());
       if (tsCmp != 0) return tsCmp;
-      return a.dedupKey.compareTo(b.dedupKey);
+      if (a.isOverdue != b.isOverdue) return a.isOverdue ? -1 : 1;
+      final domCmp = a.domain.index.compareTo(b.domain.index);
+      if (domCmp != 0) return domCmp;
+      return a.normalizedDedupKey.compareTo(b.normalizedDedupKey);
     });
 
-    if (deduped.length > maxEntries) {
-      return deduped.sublist(0, maxEntries);
+    final safeOffset = offset < 0 ? 0 : offset;
+    if (safeOffset >= deduped.length || maxEntries <= 0) {
+      return const <LifeTimelineEntry>[];
     }
-    return deduped;
+    final end = (safeOffset + maxEntries).clamp(0, deduped.length);
+    return deduped.sublist(safeOffset, end);
   }
 
   static List<LifeTimelineDayGroup> groupByDay(
     List<LifeTimelineEntry> entries, {
     DateTime? referenceNow,
   }) {
-    final now = referenceNow ?? DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
+    final nowLocal = (referenceNow ?? DateTime.now()).toLocal();
+    final today = DateTime(nowLocal.year, nowLocal.month, nowLocal.day);
     final yesterday = today.subtract(const Duration(days: 1));
     final tomorrow = today.add(const Duration(days: 1));
 
@@ -131,11 +148,8 @@ abstract final class LifeTimelineEngine {
     final dates = <String, DateTime>{};
 
     for (final entry in entries) {
-      final d = DateTime(
-        entry.timestamp.year,
-        entry.timestamp.month,
-        entry.timestamp.day,
-      );
+      final localTs = entry.timestamp.toLocal();
+      final d = DateTime(localTs.year, localTs.month, localTs.day);
       final key =
           '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
       map.putIfAbsent(key, () => <LifeTimelineEntry>[]).add(entry);

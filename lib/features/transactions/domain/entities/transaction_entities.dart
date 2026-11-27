@@ -58,6 +58,8 @@ class WalletEntity extends Equatable {
   final bool isEstimatedBalance;
   final String? lastAuditId;
   final bool hasPendingWrites;
+  final bool isArchived;
+  final bool isDeleted;
 
   const WalletEntity({
     required this.id,
@@ -71,7 +73,43 @@ class WalletEntity extends Equatable {
     this.isEstimatedBalance = true,
     this.lastAuditId,
     this.hasPendingWrites = false,
+    this.isArchived = false,
+    this.isDeleted = false,
   });
+
+  bool get isIncludedInAvailableBalance => !isArchived && !isDeleted;
+
+  WalletEntity copyWith({
+    String? id,
+    String? ownerId,
+    String? name,
+    WalletType? type,
+    String? bankCode,
+    String? maskedAccount,
+    int? balanceMinor,
+    int? creditLimitMinor,
+    bool? isEstimatedBalance,
+    String? lastAuditId,
+    bool? hasPendingWrites,
+    bool? isArchived,
+    bool? isDeleted,
+  }) {
+    return WalletEntity(
+      id: id ?? this.id,
+      ownerId: ownerId ?? this.ownerId,
+      name: name ?? this.name,
+      type: type ?? this.type,
+      bankCode: bankCode ?? this.bankCode,
+      maskedAccount: maskedAccount ?? this.maskedAccount,
+      balanceMinor: balanceMinor ?? this.balanceMinor,
+      creditLimitMinor: creditLimitMinor ?? this.creditLimitMinor,
+      isEstimatedBalance: isEstimatedBalance ?? this.isEstimatedBalance,
+      lastAuditId: lastAuditId ?? this.lastAuditId,
+      hasPendingWrites: hasPendingWrites ?? this.hasPendingWrites,
+      isArchived: isArchived ?? this.isArchived,
+      isDeleted: isDeleted ?? this.isDeleted,
+    );
+  }
 
   @override
   List<Object?> get props => [
@@ -86,6 +124,8 @@ class WalletEntity extends Equatable {
     isEstimatedBalance,
     lastAuditId,
     hasPendingWrites,
+    isArchived,
+    isDeleted,
   ];
 }
 
@@ -95,6 +135,8 @@ class CategoryEntity extends Equatable {
   final String name;
   final String direction; // 'debit' | 'credit'
   final String iconKey;
+  final bool isArchived;
+  final bool isSystem;
 
   const CategoryEntity({
     required this.id,
@@ -102,10 +144,40 @@ class CategoryEntity extends Equatable {
     required this.name,
     required this.direction,
     required this.iconKey,
+    this.isArchived = false,
+    this.isSystem = false,
   });
 
+  CategoryEntity copyWith({
+    String? id,
+    String? ownerId,
+    String? name,
+    String? direction,
+    String? iconKey,
+    bool? isArchived,
+    bool? isSystem,
+  }) {
+    return CategoryEntity(
+      id: id ?? this.id,
+      ownerId: ownerId ?? this.ownerId,
+      name: name ?? this.name,
+      direction: direction ?? this.direction,
+      iconKey: iconKey ?? this.iconKey,
+      isArchived: isArchived ?? this.isArchived,
+      isSystem: isSystem ?? this.isSystem,
+    );
+  }
+
   @override
-  List<Object?> get props => [id, ownerId, name, direction, iconKey];
+  List<Object?> get props => [
+    id,
+    ownerId,
+    name,
+    direction,
+    iconKey,
+    isArchived,
+    isSystem,
+  ];
 }
 
 class TransactionEntity extends Equatable {

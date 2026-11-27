@@ -1,4 +1,5 @@
 import 'package:equatable/equatable.dart';
+import 'budget_lifecycle_engine.dart';
 
 enum FundScope { personal, family }
 
@@ -139,7 +140,10 @@ class BudgetEntity extends Equatable {
   final String monthKey;
   final int limitMinor;
   final int spentMinor;
+  final int provisionalSpentMinor;
   final int alertThresholdPct;
+  final int version;
+  final BudgetRolloverPolicy rolloverPolicy;
 
   const BudgetEntity({
     required this.id,
@@ -149,19 +153,26 @@ class BudgetEntity extends Equatable {
     required this.monthKey,
     required this.limitMinor,
     this.spentMinor = 0,
+    this.provisionalSpentMinor = 0,
     this.alertThresholdPct = 80,
+    this.version = 1,
+    this.rolloverPolicy = BudgetRolloverPolicy.reset,
   });
 
   int get remainingMinor => limitMinor - spentMinor;
 
+  /// Never clamped at 100% — allows accurate overspend percentages like 125% (`M05.02`).
   int get percentUsed =>
       limitMinor > 0 ? ((spentMinor * 100) / limitMinor).round() : 0;
 
-  bool get isExceeded => spentMinor > limitMinor;
+  bool get isExceeded => limitMinor > 0 && spentMinor > limitMinor;
 
-  bool get isWarning => !isExceeded && percentUsed >= alertThresholdPct;
+  bool get isWarning =>
+      limitMinor > 0 && !isExceeded && percentUsed >= alertThresholdPct;
 
-  BudgetEntity withSpent(int computedSpentMinor) {
+  bool get isOverall => categoryId == BudgetLifecycleEngine.overallCategoryId;
+
+  BudgetEntity withSpent(int computedSpentMinor, {int? provisionalMinor}) {
     return BudgetEntity(
       id: id,
       ownerId: ownerId,
@@ -170,7 +181,10 @@ class BudgetEntity extends Equatable {
       monthKey: monthKey,
       limitMinor: limitMinor,
       spentMinor: computedSpentMinor,
+      provisionalSpentMinor: provisionalMinor ?? provisionalSpentMinor,
       alertThresholdPct: alertThresholdPct,
+      version: version,
+      rolloverPolicy: rolloverPolicy,
     );
   }
 
@@ -183,7 +197,10 @@ class BudgetEntity extends Equatable {
     monthKey,
     limitMinor,
     spentMinor,
+    provisionalSpentMinor,
     alertThresholdPct,
+    version,
+    rolloverPolicy,
   ];
 }
 

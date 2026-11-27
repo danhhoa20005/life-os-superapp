@@ -3,8 +3,10 @@ import 'package:uuid/uuid.dart';
 
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/security/bank_notification_parser.dart';
+import '../../domain/entities/category_and_rule_engine.dart';
 import '../../domain/entities/financial_aggregation_engine.dart';
 import '../../domain/entities/ledger_integrity_engine.dart';
+import '../../domain/entities/transaction_csv_import_engine.dart';
 import '../../domain/entities/transaction_entities.dart';
 import '../models/transaction_models.dart';
 
@@ -239,7 +241,12 @@ class TransactionRemoteDataSource {
     String? note,
     required DateTime occurredAt,
     List<TransactionSplitLine> splitLines = const [],
+    TransactionSourceKind sourceKind = TransactionSourceKind.manual,
+    String? externalRef,
   }) async {
+    final safeSourceKind = sourceKind == TransactionSourceKind.csv
+        ? TransactionSourceKind.csv
+        : TransactionSourceKind.manual;
     if (amountMinor <= 0) {
       throw const AppException(
         code: 'VALIDATION_FAILURE',
@@ -478,7 +485,7 @@ class TransactionRemoteDataSource {
         merchant: merchant,
         note: note,
         occurredAt: occurredAt,
-        sourceKind: TransactionSourceKind.manual,
+        sourceKind: safeSourceKind,
         verification: TransactionVerification.userConfirmed,
         verificationStatus: LedgerVerificationStatuses.userConfirmed,
         crossSourceFingerprint: fingerprint,
@@ -490,6 +497,9 @@ class TransactionRemoteDataSource {
         walletName: sourceName,
         now: now,
       )..['partialRefundTotalMinor'] = 0;
+      if (externalRef != null && externalRef.trim().isNotEmpty) {
+        txPayload['externalRef'] = externalRef.trim();
+      }
       tx.set(txRef, txPayload);
     });
 
@@ -1227,5 +1237,129 @@ class TransactionRemoteDataSource {
       'expenseByCategory': summary.expenseByCategory,
       'updatedAt': Timestamp.fromDate(now),
     }, SetOptions(merge: true));
+  }
+
+  Future<CategoryModel> renameCategory({
+    required String userId,
+    required String categoryId,
+    required String nextName,
+  }) async {
+    final allCats = await fetchAllCategoriesPaginated(userId: userId);
+    final entities = allCats.map((m) => m.toEntity()).toList();
+    final targetIdx = entities.indexWhere((c) => c.id == categoryId);
+    if (targetIdx < 0) {
+      throw const AppException(
+        code: 'NOT_FOUND',
+        message: 'Không tìm thấy danh mục cần đổi tên.',
+      );
+    }
+    late final CategoryEntity updated;
+    try {
+      updated = CategoryAndMerchantRuleEngine.renameCategory(
+        category: entities[targetIdx],
+        nextName: nextName,
+        siblings: entities,
+      );
+    } on ArgumentError catch (e) {
+      throw AppException(
+        code: 'VALIDATION_FAILURE',
+        message: e.message?.toString() ?? 'Tên danh mục không hợp lệ.',
+      );
+    } on StateError catch (e) {
+      throw AppException(code: 'CONFLICT_FAILURE', message: e.message);
+    }
+    await _categoriesCol(userId).doc(categoryId).update({
+      'name': updated.name,
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    });
+    final snap = await _categoriesCol(userId).doc(categoryId).get();
+    return CategoryModel.fromFirestore(snap);
+  }
+
+  Future<int> archiveAndRemapCategory({
+    required String userId,
+    required String sourceCategoryId,
+    required String targetCategoryId,
+  }) async {
+    if (sourceCategoryId == targetCategoryId) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Danh mục đích không được trùng danh mục nguồn.',
+      );
+    }
+    final srcDoc = await _categoriesCol(userId).doc(sourceCategoryId).get();
+    final tgtDoc = await _categoriesCol(userId).doc(targetCategoryId).get();
+    if (!srcDoc.exists || !tgtDoc.exists) {
+      throw const AppException(
+        code: 'NOT_FOUND',
+        message: 'Không tìm thấy danh mục nguồn hoặc đích.',
+      );
+    }
+    final tgt = CategoryModel.fromFirestore(tgtDoc).toEntity();
+
+    final txSnap = await _txCol(
+      userId,
+    ).where('categoryId', isEqualTo: sourceCategoryId).get();
+    var remappedCount = 0;
+    for (final doc in txSnap.docs) {
+      final entity = TransactionModel.fromFirestore(doc).entity;
+      // Preserve provenance of bank-verified records (`M03.05`).
+      if (_isServerVerifiedImmutableBankTx(entity)) continue;
+      await doc.reference.update({
+        'categoryId': tgt.id,
+        'categoryName': tgt.name,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      });
+      remappedCount += 1;
+    }
+
+    await _categoriesCol(userId).doc(sourceCategoryId).update({
+      'isArchived': true,
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    });
+    return remappedCount;
+  }
+
+  Future<int> importCsvTransactions({
+    required String userId,
+    required String walletId,
+    required String rawCsv,
+  }) async {
+    final existingSnap = await _txCol(userId).get();
+    final existingRefs = <String>{
+      for (final d in existingSnap.docs)
+        if ((d.data()['externalRef'] as String?)?.trim().isNotEmpty == true)
+          (d.data()['externalRef'] as String).trim(),
+      for (final d in existingSnap.docs) d.id,
+    };
+
+    final preview = TransactionCsvImportEngine.previewCsv(
+      rawCsv: rawCsv,
+      walletId: walletId,
+      existingExternalRefs: existingRefs,
+    );
+    if (preview.validRows.isEmpty) {
+      return 0;
+    }
+
+    var imported = 0;
+    for (final row in preview.validRows) {
+      await createTransaction(
+        operationId: row.operationId,
+        userId: userId,
+        walletId: row.walletId,
+        categoryId: row.categoryId,
+        categoryName: row.categoryName,
+        kind: row.kind,
+        amountMinor: row.amountMinor,
+        merchant: row.merchant,
+        note: row.note,
+        occurredAt: row.occurredAt,
+        sourceKind: TransactionSourceKind.csv,
+        externalRef: row.externalRef,
+      );
+      imported += 1;
+    }
+    return imported;
   }
 }

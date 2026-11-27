@@ -48,6 +48,7 @@ class DashboardRepositoryImpl implements DashboardRepository {
   Stream<Result<TodayDashboardEntity>> watchTodayDashboard({
     required String userId,
     String? familyId,
+    bool includeArchivedWallets = false,
   }) {
     return Stream<Result<TodayDashboardEntity>>.multi((controller) {
       final initialNow = _now();
@@ -61,7 +62,7 @@ class DashboardRepositoryImpl implements DashboardRepository {
       Result<List<CalendarEventEntity>>? lastEvents;
       Result<List<VehicleEntity>>? lastVehicles;
 
-      var lastPersistedNetWorth = -1;
+      int? lastPersistedNetWorth;
       var lastPersistedSummaryKey = '';
 
       StreamSubscription<Result<List<WalletEntity>>>? subWallets;
@@ -85,7 +86,7 @@ class DashboardRepositoryImpl implements DashboardRepository {
           return;
         }
 
-        // Propagate errors honestly — NEVER fall back to empty list / 0 VND!
+        // Critical financial ledger errors must surface honestly — NEVER fall back to 0 VND!
         if (lastWallets is Err<List<WalletEntity>>) {
           controller.add(
             Err((lastWallets! as Err<List<WalletEntity>>).failure),
@@ -98,34 +99,44 @@ class DashboardRepositoryImpl implements DashboardRepository {
           );
           return;
         }
+
+        // Secondary cards isolate independent failures so partial errors degrade gracefully.
+        final sourceErrors = <String, String>{};
+        final List<TaskEntity> tasks;
         if (lastTasks is Err<List<TaskEntity>>) {
-          controller.add(Err((lastTasks! as Err<List<TaskEntity>>).failure));
-          return;
+          sourceErrors['tasks'] =
+              (lastTasks! as Err<List<TaskEntity>>).failure.message;
+          tasks = const <TaskEntity>[];
+        } else {
+          tasks = (lastTasks! as Success<List<TaskEntity>>).value;
         }
+
+        final List<CalendarEventEntity> events;
         if (lastEvents is Err<List<CalendarEventEntity>>) {
-          controller.add(
-            Err((lastEvents! as Err<List<CalendarEventEntity>>).failure),
-          );
-          return;
+          sourceErrors['events'] =
+              (lastEvents! as Err<List<CalendarEventEntity>>).failure.message;
+          events = const <CalendarEventEntity>[];
+        } else {
+          events = (lastEvents! as Success<List<CalendarEventEntity>>).value;
         }
+
+        final List<VehicleEntity> vehicles;
         if (lastVehicles is Err<List<VehicleEntity>>) {
-          controller.add(
-            Err((lastVehicles! as Err<List<VehicleEntity>>).failure),
-          );
-          return;
+          sourceErrors['vehicles'] =
+              (lastVehicles! as Err<List<VehicleEntity>>).failure.message;
+          vehicles = const <VehicleEntity>[];
+        } else {
+          vehicles = (lastVehicles! as Success<List<VehicleEntity>>).value;
         }
 
         final wallets = (lastWallets! as Success<List<WalletEntity>>).value;
         final txs = (lastTxs! as Success<List<TransactionEntity>>).value;
-        final tasks = (lastTasks! as Success<List<TaskEntity>>).value;
-        final events =
-            (lastEvents! as Success<List<CalendarEventEntity>>).value;
-        final vehicles = (lastVehicles! as Success<List<VehicleEntity>>).value;
 
         final agg = FinancialAggregationEngine.forMonthKey(
           txs,
           activeMonthKey,
           wallets: wallets,
+          includeArchivedWallets: includeArchivedWallets,
         );
         final summary = agg.toOverviewSummary();
 
@@ -255,6 +266,10 @@ class DashboardRepositoryImpl implements DashboardRepository {
             )
             .toList(growable: false);
 
+        final hasPending =
+            wallets.any((w) => w.hasPendingWrites && !w.isDeleted) ||
+            txs.any((t) => t.hasPendingWrites);
+
         controller.add(
           Success<TodayDashboardEntity>(
             TodayDashboardEntity(
@@ -262,7 +277,7 @@ class DashboardRepositoryImpl implements DashboardRepository {
               liquidAssetsMinor: summary.liquidAssetsMinor,
               savingsAssetsMinor: summary.savingsAssetsMinor,
               creditDebtMinor: summary.creditLiabilityMinor,
-              walletCount: wallets.length,
+              walletCount: agg.activeWalletCount,
               todayExpenseMinor: dailyWindow.todayExpenseMinor,
               monthlyExpenseMinor: summary.monthlyExpenseMinor,
               monthlyIncomeMinor: summary.monthlyIncomeMinor,
@@ -278,6 +293,12 @@ class DashboardRepositoryImpl implements DashboardRepository {
               recent7DayIncomesMinor: dailyWindow.dailyIncomesMinor,
               topCategories: topCats,
               highlights: alerts.take(8).toList(growable: false),
+              updatedAt: now.toUtc(),
+              hasPendingWrites: hasPending,
+              provisionalAmountMinor: agg.provisionalAmountMinor,
+              archivedWalletsBalanceMinor: agg.archivedWalletsBalanceMinor,
+              includeArchivedWallets: includeArchivedWallets,
+              sourceErrors: Map<String, String>.unmodifiable(sourceErrors),
             ),
           ),
         );

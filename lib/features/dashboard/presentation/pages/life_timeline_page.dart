@@ -7,6 +7,7 @@ import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_spacing.dart';
 import '../../../../core/utils/vnd_amount.dart';
 import '../../../../core/widgets/lifeos_design_system.dart';
+import '../../../authentication/presentation/bloc/auth_bloc.dart';
 import '../../../budgets/domain/entities/budget_entities.dart';
 import '../../../budgets/presentation/bloc/budget_bloc.dart';
 import '../../../calendar/domain/entities/calendar_entities.dart';
@@ -127,8 +128,22 @@ class _LifeTimelinePageState extends State<LifeTimelinePage> {
       (s) => s.tasks,
     );
     if (tasks != null) {
-      for (final task in tasks.take(60)) {
+      for (final task in tasks) {
         final ts = task.dueAt ?? now;
+        final isDone = task.status == TaskWorkflowStatus.done;
+        final isDeclined = task.status == TaskWorkflowStatus.declined;
+        final isOverdue =
+            !isDone &&
+            !isDeclined &&
+            task.dueAt != null &&
+            task.dueAt!.isBefore(now);
+        final badge = isDone
+            ? 'Hoàn tất'
+            : isDeclined
+            ? 'Đã từ chối'
+            : isOverdue
+            ? 'Quá hạn'
+            : 'Công việc';
         entries.add(
           LifeTimelineEntry(
             dedupKey: 'tasks:${task.id}',
@@ -137,9 +152,10 @@ class _LifeTimelinePageState extends State<LifeTimelinePage> {
             timestamp: ts,
             title: task.title,
             subtitle: 'Phụ trách: ${task.assigneeName}',
-            badgeLabel: task.status.name == 'done' ? 'Hoàn tất' : 'Công việc',
+            badgeLabel: badge,
             targetRoute: '/tasks-board',
-            isUpcoming: ts.isAfter(now),
+            isUpcoming: !isDone && !isDeclined && ts.isAfter(now),
+            isOverdue: isOverdue,
           ),
         );
       }
@@ -418,6 +434,32 @@ class _LifeTimelinePageState extends State<LifeTimelinePage> {
                           padding: const EdgeInsets.only(bottom: 8),
                           child: LifeOsSoftCard(
                             onTap: () {
+                              AuthBloc? authBloc;
+                              try {
+                                authBloc = context.read<AuthBloc>();
+                              } catch (_) {
+                                authBloc = null;
+                              }
+                              if (authBloc != null &&
+                                  !authBloc.state.isAuthenticated) {
+                                LifeOsTopToast.show(
+                                  context,
+                                  'Vui lòng đăng nhập lại để mở chi tiết.',
+                                  kind: LifeOsToastKind.warning,
+                                );
+                                return;
+                              }
+                              const allowedRoutes = <String>{
+                                '/finance',
+                                '/planning',
+                                '/tasks-board',
+                                '/assets',
+                                '/family',
+                                '/family-funds',
+                              };
+                              if (!allowedRoutes.contains(item.targetRoute)) {
+                                return;
+                              }
                               final router = GoRouter.maybeOf(context);
                               if (router != null) {
                                 context.push(item.targetRoute);
