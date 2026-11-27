@@ -81,11 +81,13 @@ class ProPillTabContainer extends StatelessWidget {
 class ProHeroGradientCard extends StatelessWidget {
   final Widget child;
   final List<Color>? gradientColors;
+  final EdgeInsetsGeometry padding;
 
   const ProHeroGradientCard({
     super.key,
     required this.child,
     this.gradientColors,
+    this.padding = const EdgeInsets.all(AppSpacing.lg),
   });
 
   @override
@@ -163,10 +165,7 @@ class ProHeroGradientCard extends StatelessWidget {
                   ),
                 ),
               ),
-              Padding(
-                padding: const EdgeInsets.all(AppSpacing.lg),
-                child: child,
-              ),
+              Padding(padding: padding, child: child),
             ],
           ),
         ),

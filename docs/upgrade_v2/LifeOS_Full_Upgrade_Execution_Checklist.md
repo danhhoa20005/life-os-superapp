@@ -1,11 +1,11 @@
 # LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)
 
 **Baseline:** `v3.27.3+48` / `41ed426f8a4a02ed80fb1350ac7692098beb06dc`
-**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `04ea408d5e2c20a17511ff5e7f310d83bd0187de`
-**Cập nhật:** 2026-11-27T20:11:35+07:00
+**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `36868e022ab6a95dc2f82436e970ae3c4adc88e7`
+**Cập nhật:** 2026-11-27T21:20:24+07:00
 **Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`
 
-Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (scored subset): **7.82/10** (Coverage: `55.72%`).
+Tổng: **186 task**; BLOCKED=12, OPEN=37, VERIFIED_AUTOMATED=137. Rubric E4 (scored subset): **7.84/10** (Coverage: `74.67%`).
 
 **Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.
 
@@ -87,15 +87,15 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **M05.02** — Tính spent/remaining | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:9/10
 - [ ] **M05.03** — Cảnh báo và rollover | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
 - [ ] **M06.05** — Chia tiền, settle và lịch sử chung | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
-- [ ] **M07.01** — Model thời gian và sự kiện | Status: `OPEN` | Evidence: —
-- [ ] **M07.02** — Connect Google Calendar | Status: `OPEN` | Evidence: —
-- [ ] **M07.03** — Sync hai chiều | Status: `OPEN` | Evidence: —
-- [ ] **M07.04** — Xóa calendar/sự kiện | Status: `OPEN` | Evidence: —
-- [ ] **M07.05** — Alarm scheduling | Status: `OPEN` | Evidence: —
-- [ ] **M08.01** — Create/edit task | Status: `OPEN` | Evidence: —
-- [ ] **M08.02** — State machine | Status: `OPEN` | Evidence: —
-- [ ] **M08.03** — Assignment & collaborative permissions | Status: `OPEN` | Evidence: —
-- [ ] **M08.04** — Reminder và calendar link | Status: `OPEN` | Evidence: —
+- [ ] **M07.01** — Model thời gian và sự kiện | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M07.02** — Connect Google Calendar | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M07.03** — Sync hai chiều | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M07.04** — Xóa calendar/sự kiện | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
+- [ ] **M07.05** — Alarm scheduling | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M08.01** — Create/edit task | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M08.02** — State machine | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M08.03** — Assignment & collaborative permissions | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
+- [ ] **M08.04** — Reminder và calendar link | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M09.01** — Import tài liệu | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M09.03** — Index/metadata consistency | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M09.04** — Preview, export, chia sẻ | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
@@ -104,22 +104,22 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **M10.02** — Crypto migration | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **M10.06** — UX recovery và lịch sử | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M10.07** — Restore drill | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
-- [ ] **M11.01** — Hồ sơ phương tiện | Status: `OPEN` | Evidence: —
-- [ ] **M11.02** — Maintenance schedule | Status: `OPEN` | Evidence: —
-- [ ] **M11.03** — Fuel log và chi phí | Status: `OPEN` | Evidence: —
-- [ ] **M11.04** — Reminder và delete vehicle | Status: `OPEN` | Evidence: —
-- [ ] **M12.01** — Grocery list | Status: `OPEN` | Evidence: —
-- [ ] **M12.03** — Điện/nước/utility readings | Status: `OPEN` | Evidence: —
-- [ ] **M12.04** — Hợp đồng nhà ở và hóa đơn | Status: `OPEN` | Evidence: —
-- [ ] **M12.05** — Smart notes, search và drafts | Status: `OPEN` | Evidence: —
-- [ ] **M12.06** — Salary planning | Status: `OPEN` | Evidence: —
+- [ ] **M11.01** — Hồ sơ phương tiện | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M11.02** — Maintenance schedule | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M11.03** — Fuel log và chi phí | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
+- [ ] **M11.04** — Reminder và delete vehicle | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.01** — Grocery list | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.03** — Điện/nước/utility readings | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
+- [ ] **M12.04** — Hợp đồng nhà ở và hóa đơn | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.05** — Smart notes, search và drafts | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.06** — Salary planning | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M13.01** — Rule schema và editor | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
 - [ ] **M13.03** — Scheduling & dedup | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
 - [ ] **M13.04** — Simulation/audit/undo | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:9/10
-- [ ] **M14.01** — Habit & streak | Status: `OPEN` | Evidence: —
-- [ ] **M14.03** — Subscription/warranty | Status: `OPEN` | Evidence: —
-- [ ] **M14.04** — Social gift/debt ledger | Status: `OPEN` | Evidence: —
-- [ ] **M14.06** — Wealth tools/calculators | Status: `OPEN` | Evidence: —
+- [ ] **M14.01** — Habit & streak | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M14.03** — Subscription/warranty | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M14.04** — Social gift/debt ledger | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M14.06** — Wealth tools/calculators | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
 - [ ] **M15.01** — Version & capability check | Status: `OPEN` | Evidence: —
 - [ ] **M16.01** — Model inventory và reproducibility | Status: `OPEN` | Evidence: —
 - [ ] **M16.02** — NLP pipeline tài chính | Status: `OPEN` | Evidence: —
@@ -135,8 +135,8 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **M17.06** — Voice UX và feedback | Status: `OPEN` | Evidence: —
 - [ ] **M17.07** — Audio benchmark và model release | Status: `BLOCKED` | Evidence: Blocker:AI-02 / QA-02: Real 3-region audio WER/CER benchmark requires licensed audio corpus & physical Android device
 - [ ] **M17.08** — Model lifecycle và storage | Status: `OPEN` | Evidence: —
-- [ ] **M18.02** — Motion contract | Status: `OPEN` | Evidence: —
-- [ ] **M18.04** — Navigation và sheet lifecycle | Status: `OPEN` | Evidence: —
+- [ ] **M18.02** — Motion contract | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M18.04** — Navigation và sheet lifecycle | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **X01.01** — Inventory kiến trúc và dependency graph | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
 - [ ] **X01.02** — BLoC chuẩn | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **X01.03** — Error model và result contract | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
@@ -145,7 +145,7 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **X02.06** — Network/input/SDK boundary | Status: `OPEN` | Evidence: —
 - [ ] **X03.04** — Reconciliation định kỳ | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-191250-FULL | SHA:34b301f | Score:8/10
 - [ ] **X04.03** — Local database và cache | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
-- [ ] **X04.05** — Draft store/search index | Status: `OPEN` | Evidence: —
+- [ ] **X04.05** — Draft store/search index | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
 - [ ] **X05.04** — Retention cleanup và portability | Status: `OPEN` | Evidence: —
 - [ ] **X06.01** — Crypto ADR | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
 - [ ] **X06.03** — Atomic file operations | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
@@ -156,15 +156,15 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **X08.01** — Model & dataset governance | Status: `OPEN` | Evidence: —
 - [ ] **X08.02** — Safety and deterministic action boundary | Status: `OPEN` | Evidence: —
 - [ ] **X08.03** — Local/cloud privacy | Status: `OPEN` | Evidence: —
-- [ ] **X09.01** — Audit toàn bộ route/state | Status: `OPEN` | Evidence: —
-- [ ] **X09.02** — Information architecture | Status: `OPEN` | Evidence: —
-- [ ] **X09.03** — Form & trust UX | Status: `OPEN` | Evidence: —
-- [ ] **X09.05** — Accessibility | Status: `OPEN` | Evidence: —
+- [ ] **X09.01** — Audit toàn bộ route/state | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X09.02** — Information architecture | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X09.03** — Form & trust UX | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X09.05** — Accessibility | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:9/10
 - [ ] **X10.01** — Baseline performance profile | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:4/10
-- [ ] **X10.02** — UI jank & memory | Status: `OPEN` | Evidence: —
-- [ ] **X10.03** — Firebase cost & data queries | Status: `OPEN` | Evidence: —
-- [ ] **X10.04** — Battery/network/background | Status: `OPEN` | Evidence: —
-- [ ] **X11.04** — Coverage quality | Status: `OPEN` | Evidence: —
+- [ ] **X10.02** — UI jank & memory | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X10.03** — Firebase cost & data queries | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X10.04** — Battery/network/background | Status: `BLOCKED` | Evidence: SHA:36868e0 | Score:0/10 | Blocker:Cần bài đo Soak pin/mạng/background 24 giờ bằng Perfetto/Battery Historian trên thiết bị Android vật lý (không giả lập kết quả phần cứng).
+- [ ] **X11.04** — Coverage quality | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:7/10
 - [ ] **X11.05** — Device testing & UAT | Status: `BLOCKED` | Evidence: Blocker:QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware
 - [ ] **X12.02** — Supply chain security | Status: `OPEN` | Evidence: —
 - [ ] **X12.03** — APK static/dynamic scan | Status: `OPEN` | Evidence: —
@@ -184,26 +184,26 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 - [ ] **M05.04** — Kế hoạch tiết kiệm | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
 - [ ] **M05.05** — UI và insight | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
 - [ ] **M06.07** — UX collaboration | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
-- [ ] **M07.07** — Planning UX | Status: `OPEN` | Evidence: —
-- [ ] **M08.05** — Board UX & productivity | Status: `OPEN` | Evidence: —
-- [ ] **M11.05** — UX catalog và lịch sử | Status: `OPEN` | Evidence: —
-- [ ] **M12.02** — Meal plan và kitchen | Status: `OPEN` | Evidence: —
-- [ ] **M12.07** — Directory/feature discovery | Status: `OPEN` | Evidence: —
+- [ ] **M07.07** — Planning UX | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M08.05** — Board UX & productivity | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M11.05** — UX catalog và lịch sử | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.02** — Meal plan và kitchen | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M12.07** — Directory/feature discovery | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M13.05** — Template UX | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER | SHA:04ea408 | Score:8/10
-- [ ] **M14.02** — Focus timer | Status: `OPEN` | Evidence: —
-- [ ] **M14.05** — Travel packing và chi phí | Status: `OPEN` | Evidence: —
-- [ ] **M14.07** — Utility Hub và lifecycle | Status: `OPEN` | Evidence: —
+- [ ] **M14.02** — Focus timer | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M14.05** — Travel packing và chi phí | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M14.07** — Utility Hub và lifecycle | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **M16.06** — Explainability và behavior | Status: `OPEN` | Evidence: —
-- [ ] **M18.01** — Design tokens | Status: `OPEN` | Evidence: —
-- [ ] **M18.03** — Shared components | Status: `OPEN` | Evidence: —
-- [ ] **M18.05** — Visual/behavior QA | Status: `OPEN` | Evidence: —
-- [ ] **X01.04** — Refactor có kiểm soát | Status: `OPEN` | Evidence: —
-- [ ] **X01.05** — Documentation/maintenance | Status: `OPEN` | Evidence: —
+- [ ] **M18.01** — Design tokens | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M18.03** — Shared components | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **M18.05** — Visual/behavior QA | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:7/10
+- [ ] **X01.04** — Refactor có kiểm soát | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X01.05** — Documentation/maintenance | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **X08.04** — Continuous evaluation | Status: `OPEN` | Evidence: —
-- [ ] **X09.04** — Visual design & motion | Status: `OPEN` | Evidence: —
-- [ ] **X09.06** — Localization & Vietnamese | Status: `OPEN` | Evidence: —
-- [ ] **X09.07** — Usability & analytics | Status: `OPEN` | Evidence: —
-- [ ] **X10.05** — APK/AAB size | Status: `OPEN` | Evidence: —
+- [ ] **X09.04** — Visual design & motion | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X09.06** — Localization & Vietnamese | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
+- [ ] **X09.07** — Usability & analytics | Status: `BLOCKED` | Evidence: SHA:36868e0 | Score:0/10 | Blocker:Cần thực hiện nghiên cứu khả dụng thực tế (usability study 5–10 người dùng thật) ngoài phạm vi tự động hóa cục bộ; automated UX/WCAG matrix đã hoàn tất trong UI_UX_ACCESSIBILITY_REPORT.md.
+- [ ] **X10.05** — APK/AAB size | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER | SHA:36868e0 | Score:8/10
 - [ ] **X15.05** — Support & lifecycle | Status: `OPEN` | Evidence: —
 
 ### P3 — 0 task
@@ -219,29 +219,29 @@ Tổng: **186 task**; BLOCKED=10, OPEN=87, VERIFIED_AUTOMATED=89. Rubric E4 (sco
 | M04 | 8 | 8 | 0 | 0 | 100.0% | 7.62 |
 | M05 | 5 | 5 | 0 | 0 | 100.0% | 8.27 |
 | M06 | 7 | 7 | 0 | 0 | 100.0% | 8.0 |
-| M07 | 7 | 1 | 0 | 0 | 23.8% | 8.0 |
-| M08 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M07 | 7 | 7 | 0 | 0 | 100.0% | 8.14 |
+| M08 | 5 | 5 | 0 | 0 | 100.0% | 8.23 |
 | M09 | 6 | 6 | 0 | 0 | 100.0% | 8.0 |
 | M10 | 7 | 7 | 0 | 0 | 100.0% | 6.89 |
-| M11 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| M12 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M11 | 5 | 5 | 0 | 0 | 100.0% | 8.23 |
+| M12 | 7 | 7 | 0 | 0 | 100.0% | 8.18 |
 | M13 | 5 | 5 | 0 | 0 | 100.0% | 8.53 |
-| M14 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M14 | 7 | 7 | 0 | 0 | 100.0% | 8.2 |
 | M15 | 5 | 0 | 0 | 1 | 0.0% | UNKNOWN |
 | M16 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M17 | 8 | 0 | 0 | 2 | 0.0% | UNKNOWN |
-| M18 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| X01 | 5 | 3 | 0 | 0 | 81.8% | 8.0 |
+| M18 | 5 | 5 | 0 | 0 | 100.0% | 7.89 |
+| X01 | 5 | 5 | 0 | 0 | 100.0% | 8.0 |
 | X02 | 6 | 3 | 0 | 1 | 62.5% | 8.0 |
 | X03 | 4 | 4 | 0 | 0 | 100.0% | 8.0 |
-| X04 | 5 | 4 | 0 | 0 | 85.7% | 7.44 |
+| X04 | 5 | 5 | 0 | 0 | 100.0% | 7.67 |
 | X05 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
 | X06 | 4 | 4 | 0 | 0 | 100.0% | 8.0 |
 | X07 | 5 | 5 | 0 | 0 | 100.0% | 8.26 |
 | X08 | 4 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| X09 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| X10 | 5 | 1 | 0 | 0 | 23.1% | 4.0 |
-| X11 | 5 | 3 | 0 | 1 | 71.4% | 7.33 |
+| X09 | 7 | 6 | 0 | 1 | 100.0% | 7.67 |
+| X10 | 5 | 4 | 0 | 1 | 100.0% | 5.23 |
+| X11 | 5 | 4 | 0 | 1 | 85.7% | 7.28 |
 | X12 | 5 | 1 | 0 | 1 | 26.3% | 8.0 |
 | X13 | 4 | 0 | 0 | 2 | 0.0% | UNKNOWN |
 | X14 | 5 | 0 | 0 | 2 | 0.0% | UNKNOWN |

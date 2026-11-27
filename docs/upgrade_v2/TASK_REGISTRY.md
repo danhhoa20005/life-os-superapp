@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T20:11:35+07:00
+- **Generated:** 2026-11-27T21:20:24+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `04ea408d5e2c20a17511ff5e7f310d83bd0187de`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `87` · VERIFIED_AUTOMATED: `89`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `36868e022ab6a95dc2f82436e970ae3c4adc88e7`
+- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `37` · VERIFIED_AUTOMATED: `137`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -46,18 +46,18 @@
 | **M06.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chia tiền, settle và lịch sử chung | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M06.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuyển owner/rời nhóm/xóa nhóm | `44684ad` | V3274-BASELINE-GATE |
 | **M06.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UX collaboration | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
-| **M07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model thời gian và sự kiện | `-` | — |
-| **M07.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Connect Google Calendar | `-` | — |
-| **M07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Sync hai chiều | `-` | — |
-| **M07.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Xóa calendar/sự kiện | `-` | — |
-| **M07.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Alarm scheduling | `-` | — |
+| **M07.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Model thời gian và sự kiện | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M07.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Connect Google Calendar | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M07.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Sync hai chiều | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M07.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Xóa calendar/sự kiện | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M07.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Alarm scheduling | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M07.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Quyền riêng tư khi chuyển session | `2f50b46` | GATE-20261127-183528-FLUTTER |
-| **M07.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Planning UX | `-` | — |
-| **M08.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Create/edit task | `-` | — |
-| **M08.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | State machine | `-` | — |
-| **M08.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Assignment & collaborative permissions | `-` | — |
-| **M08.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reminder và calendar link | `-` | — |
-| **M08.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Board UX & productivity | `-` | — |
+| **M07.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Planning UX | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M08.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Create/edit task | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M08.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | State machine | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M08.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Assignment & collaborative permissions | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M08.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Reminder và calendar link | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M08.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Board UX & productivity | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M09.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Import tài liệu | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M09.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto và key lifecycle | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M09.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Index/metadata consistency | `2f50b46` | GATE-20261127-183528-FLUTTER |
@@ -71,30 +71,30 @@
 | **M10.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Ledger và verified transaction | `44684ad` | V3274-BASELINE-GATE |
 | **M10.06** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UX recovery và lịch sử | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M10.07** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Restore drill | `2f50b46` | GATE-20261127-183528-FLUTTER |
-| **M11.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ phương tiện | `-` | — |
-| **M11.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Maintenance schedule | `-` | — |
-| **M11.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Fuel log và chi phí | `-` | — |
-| **M11.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reminder và delete vehicle | `-` | — |
-| **M11.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UX catalog và lịch sử | `-` | — |
-| **M12.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Grocery list | `-` | — |
-| **M12.02** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Meal plan và kitchen | `-` | — |
-| **M12.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Điện/nước/utility readings | `-` | — |
-| **M12.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hợp đồng nhà ở và hóa đơn | `-` | — |
-| **M12.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Smart notes, search và drafts | `-` | — |
-| **M12.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Salary planning | `-` | — |
-| **M12.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Directory/feature discovery | `-` | — |
+| **M11.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Hồ sơ phương tiện | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M11.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Maintenance schedule | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M11.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Fuel log và chi phí | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M11.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Reminder và delete vehicle | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M11.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UX catalog và lịch sử | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Grocery list | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.02** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Meal plan và kitchen | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Điện/nước/utility readings | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Hợp đồng nhà ở và hóa đơn | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Smart notes, search và drafts | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.06** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Salary planning | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M12.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Directory/feature discovery | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M13.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rule schema và editor | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M13.02** | W4 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Execution authorization | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M13.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Scheduling & dedup | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M13.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Simulation/audit/undo | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M13.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Template UX | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
-| **M14.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Habit & streak | `-` | — |
-| **M14.02** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Focus timer | `-` | — |
-| **M14.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Subscription/warranty | `-` | — |
-| **M14.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Social gift/debt ledger | `-` | — |
-| **M14.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Travel packing và chi phí | `-` | — |
-| **M14.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Wealth tools/calculators | `-` | — |
-| **M14.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Utility Hub và lifecycle | `-` | — |
+| **M14.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Habit & streak | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.02** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Focus timer | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Subscription/warranty | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Social gift/debt ledger | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Travel packing và chi phí | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.06** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Wealth tools/calculators | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M14.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Utility Hub và lifecycle | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M15.01** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Version & capability check | `-` | — |
 | **M15.02** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | OTA trust chain (GitHub flavor) | `-` | — |
 | **M15.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Play flavor policy | `-` | — |
@@ -115,16 +115,16 @@
 | **M17.06** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Voice UX và feedback | `-` | — |
 | **M17.07** | W5 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | Audio benchmark và model release | `-` | AI-02 / QA-02: Real 3-region audio WER/CER benchmark requires licensed audio corpus & physical Android device |
 | **M17.08** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model lifecycle và storage | `-` | — |
-| **M18.01** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Design tokens | `-` | — |
-| **M18.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Motion contract | `-` | — |
-| **M18.03** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Shared components | `-` | — |
-| **M18.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Navigation và sheet lifecycle | `-` | — |
-| **M18.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual/behavior QA | `-` | — |
+| **M18.01** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Design tokens | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M18.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Motion contract | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M18.03** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Shared components | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M18.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Navigation và sheet lifecycle | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **M18.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 7 | 0 | Visual/behavior QA | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X01.01** | W0 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Inventory kiến trúc và dependency graph | `6322d34` | GATE-20261127-154111-FAST |
 | **X01.02** | W1 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | BLoC chuẩn | `55e4a64` | GATE-20261127-174145-FULL |
 | **X01.03** | W1 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Error model và result contract | `55e4a64` | GATE-20261127-174145-FULL |
-| **X01.04** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Refactor có kiểm soát | `-` | — |
-| **X01.05** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Documentation/maintenance | `-` | — |
+| **X01.04** | W4 | P2 | 1 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Refactor có kiểm soát | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X01.05** | W4 | P2 | 1 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Documentation/maintenance | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X02.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data classification và trust boundary | `6322d34` | GATE-20261127-154111-FAST |
 | **X02.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rules deny-by-default | `44684ad` | V3274-BASELINE-GATE |
 | **X02.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backend authorization | `44684ad` | V3274-BASELINE-GATE |
@@ -139,7 +139,7 @@
 | **X04.02** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Sync protocol | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **X04.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Local database và cache | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X04.04** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Session switch protocol | `2f50b46` | GATE-20261127-183528-FLUTTER |
-| **X04.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Draft store/search index | `-` | — |
+| **X04.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Draft store/search index | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X05.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data inventory/retention | `6322d34` | GATE-20261127-154111-FAST |
 | **X05.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration pipeline | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X05.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Durable deletion coordinator | `44684ad` | V3274-BASELINE-GATE |
@@ -157,22 +157,22 @@
 | **X08.02** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Safety and deterministic action boundary | `-` | — |
 | **X08.03** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Local/cloud privacy | `-` | — |
 | **X08.04** | W5 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Continuous evaluation | `-` | — |
-| **X09.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Audit toàn bộ route/state | `-` | — |
-| **X09.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Information architecture | `-` | — |
-| **X09.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Form & trust UX | `-` | — |
-| **X09.04** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual design & motion | `-` | — |
-| **X09.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Accessibility | `-` | — |
-| **X09.06** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Localization & Vietnamese | `-` | — |
-| **X09.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Usability & analytics | `-` | — |
+| **X09.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Audit toàn bộ route/state | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Information architecture | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Form & trust UX | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.04** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Visual design & motion | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Accessibility | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.06** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Localization & Vietnamese | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X09.07** | W4 | P2 | 1 | developer | `BLOCKED` | 0 | 0 | Usability & analytics | `36868e0` | Cần thực hiện nghiên cứu khả dụng thực tế (usability study 5–10 người dùng thật) ngoài phạm vi tự động hóa cục bộ; automated UX/WCAG matrix đã hoàn tất trong UI_UX_ACCESSIBILITY_REPORT.md. |
 | **X10.01** | W0 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 4 | 0 | Baseline performance profile | `6322d34` | GATE-20261127-154111-FAST |
-| **X10.02** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | UI jank & memory | `-` | — |
-| **X10.03** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Firebase cost & data queries | `-` | — |
-| **X10.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Battery/network/background | `-` | — |
-| **X10.05** | W4 | P2 | 1 | qa | `OPEN` | UNKNOWN | 0 | APK/AAB size | `-` | — |
+| **X10.02** | W4 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | UI jank & memory | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X10.03** | W4 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Firebase cost & data queries | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
+| **X10.04** | W4 | P1 | 3 | qa | `BLOCKED` | 0 | 0 | Battery/network/background | `36868e0` | Cần bài đo Soak pin/mạng/background 24 giờ bằng Perfetto/Battery Historian trên thiết bị Android vật lý (không giả lập kết quả phần cứng). |
+| **X10.05** | W4 | P2 | 1 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | APK/AAB size | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X11.01** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 6 | 0 | Test hierarchy | `6322d34` | GATE-20261127-154111-FAST |
 | **X11.02** | W0 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Test data factory | `6322d34` | GATE-20261127-154111-FAST |
 | **X11.03** | W1 | P0 | 5 | qa | `VERIFIED_AUTOMATED` | 8 | 0 | Regression & fault injection | `55e4a64` | GATE-20261127-174145-FULL |
-| **X11.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Coverage quality | `-` | — |
+| **X11.04** | W4 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 7 | 0 | Coverage quality | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X11.05** | W7 | P1 | 3 | qa | `BLOCKED` | UNKNOWN | 0 | Device testing & UAT | `-` | QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware |
 | **X12.01** | W0 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Reproducible baseline pipeline | `6322d34` | GATE-20261127-154111-FAST |
 | **X12.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Supply chain security | `-` | — |

@@ -1095,7 +1095,7 @@ class _TodayPageState extends State<TodayPage> {
                           itemBuilder: (context, index) => switch (index) {
                             0 => const AppUpdateBanner(),
                             1 => Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
+                              padding: const EdgeInsets.only(bottom: 6),
                               child: _TodayMintSummarySection(
                                 formatDateVi: _formatDateVi,
                                 dateIsoFmt: _dateIsoFmt,
@@ -1729,6 +1729,7 @@ class _TodayWealthHeroSection extends StatelessWidget {
       itemId: 'today_wealth_hero',
       staggerIndex: 0,
       child: ProHeroGradientCard(
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -2091,7 +2092,7 @@ class _TodayWealthHeroSection extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 6),
             LifeOsDetailsDiscloseSection(
               toggleKey: const Key('today_hero_details_toggle'),
               onDarkSurface: true,
