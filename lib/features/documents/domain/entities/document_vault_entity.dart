@@ -83,6 +83,11 @@ class DocumentVaultEntity extends Equatable {
   final String? attachmentSha256;
   final int? encryptedSizeBytes;
 
+  /// Truthful on-device availability flag (`M09.04`):
+  /// `true` ONLY when the encrypted `.enc` file has been verified to exist
+  /// inside the current user's local vault directory on this device.
+  final bool localFileAvailable;
+
   String? get localEncryptedPath => localAttachmentPath;
 
   const DocumentVaultEntity({
@@ -104,6 +109,7 @@ class DocumentVaultEntity extends Equatable {
     this.localAttachmentStorageKey,
     this.attachmentSha256,
     this.encryptedSizeBytes,
+    this.localFileAvailable = false,
   }) : storageScope =
            storageScope ??
            ((attachmentId != null && attachmentId != '') ||
@@ -112,6 +118,20 @@ class DocumentVaultEntity extends Equatable {
                        DocumentStorageLifecycle.localDeviceOnlyBinary
                ? DocumentStorageScope.localEncryptedVault
                : DocumentStorageScope.cloudMetadataOnly);
+
+  /// True when cloud metadata references a local/binary attachment.
+  bool get hasAttachmentReference =>
+      (attachmentId != null && attachmentId!.isNotEmpty) ||
+      (localAttachmentPath != null && localAttachmentPath!.isNotEmpty) ||
+      (localAttachmentStorageKey != null &&
+          localAttachmentStorageKey!.isNotEmpty) ||
+      storageScope == DocumentStorageScope.localEncryptedVault ||
+      storageLifecycle == DocumentStorageLifecycle.localDeviceOnlyBinary;
+
+  /// True when cloud metadata references a binary attachment that is NOT
+  /// available locally on the current device (`M09.04` / `M09.06`).
+  bool get isLocalAttachmentMissingOnCurrentDevice =>
+      hasAttachmentReference && !localFileAvailable;
 
   /// Honest multi-device backup status label (`F19` / `DOC-01`).
   String get syncStatusLabelVi => switch (storageLifecycle) {
@@ -122,6 +142,62 @@ class DocumentVaultEntity extends Equatable {
     DocumentStorageLifecycle.cloudEncryptedBackup =>
       'Đã sao lưu mã hóa đa thiết bị',
   };
+
+  /// Truthful on-device attachment availability label (`M09.04`).
+  String get localAvailabilityLabelVi {
+    if (!hasAttachmentReference) {
+      return 'Chỉ lưu thông tin văn bản trên đám mây';
+    }
+    if (localFileAvailable) {
+      return 'Có sẵn tệp mã hóa trên thiết bị này';
+    }
+    return 'Chỉ lưu trên thiết bị gốc — tệp không có trên thiết bị này';
+  }
+
+  DocumentVaultEntity copyWith({
+    String? id,
+    String? ownerId,
+    String? familyId,
+    bool? isFamilyShared,
+    DocumentFolderCategory? folder,
+    String? title,
+    String? referenceCode,
+    String? note,
+    String? uploadedByName,
+    DateTime? expiryDate,
+    DateTime? createdAt,
+    DocumentStorageLifecycle? storageLifecycle,
+    DocumentStorageScope? storageScope,
+    String? attachmentId,
+    String? localAttachmentPath,
+    String? localAttachmentStorageKey,
+    String? attachmentSha256,
+    int? encryptedSizeBytes,
+    bool? localFileAvailable,
+  }) {
+    return DocumentVaultEntity(
+      id: id ?? this.id,
+      ownerId: ownerId ?? this.ownerId,
+      familyId: familyId ?? this.familyId,
+      isFamilyShared: isFamilyShared ?? this.isFamilyShared,
+      folder: folder ?? this.folder,
+      title: title ?? this.title,
+      referenceCode: referenceCode ?? this.referenceCode,
+      note: note ?? this.note,
+      uploadedByName: uploadedByName ?? this.uploadedByName,
+      expiryDate: expiryDate ?? this.expiryDate,
+      createdAt: createdAt ?? this.createdAt,
+      storageLifecycle: storageLifecycle ?? this.storageLifecycle,
+      storageScope: storageScope ?? this.storageScope,
+      attachmentId: attachmentId ?? this.attachmentId,
+      localAttachmentPath: localAttachmentPath ?? this.localAttachmentPath,
+      localAttachmentStorageKey:
+          localAttachmentStorageKey ?? this.localAttachmentStorageKey,
+      attachmentSha256: attachmentSha256 ?? this.attachmentSha256,
+      encryptedSizeBytes: encryptedSizeBytes ?? this.encryptedSizeBytes,
+      localFileAvailable: localFileAvailable ?? this.localFileAvailable,
+    );
+  }
 
   bool get isRestorableOnNewDevice =>
       storageLifecycle != DocumentStorageLifecycle.localDeviceOnlyBinary;
@@ -157,5 +233,6 @@ class DocumentVaultEntity extends Equatable {
     localAttachmentStorageKey,
     attachmentSha256,
     encryptedSizeBytes,
+    localFileAvailable,
   ];
 }
