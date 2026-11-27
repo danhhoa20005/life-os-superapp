@@ -215,13 +215,16 @@ class NotificationsRemoteDataSource {
         BankNotificationParser.sanitizeAllowedBankPackages(allowedPackages);
     final now = DateTime.now();
     final batch = _firestore.batch();
+    final effectivePackages = enabled ? sanitizedPackages : const <String>[];
+    final effectiveAutoConfirm = enabled ? autoConfirmSignals : false;
+    final effectiveSoundbox = enabled ? voiceSoundboxEnabled : false;
     batch.set(_consentRef(userId), {
       'sourceId': 'android_notification',
       'ownerId': userId,
       'enabled': enabled,
-      if (autoConfirmSignals != null) 'autoConfirmSignals': autoConfirmSignals,
-      if (voiceSoundboxEnabled != null)
-        'voiceSoundboxEnabled': voiceSoundboxEnabled,
+      if (effectiveAutoConfirm != null)
+        'autoConfirmSignals': effectiveAutoConfirm,
+      if (effectiveSoundbox != null) 'voiceSoundboxEnabled': effectiveSoundbox,
       if (syncObservedBalance != null)
         'syncObservedBalance': syncObservedBalance,
       'allowedPackages': sanitizedPackages,
@@ -240,6 +243,7 @@ class NotificationsRemoteDataSource {
         if (doc.data()['sourceKind'] == 'androidNotification') {
           batch.update(doc.reference, {
             'verification': 'rejected',
+            'verificationStatus': 'REJECTED',
             'updatedAt': Timestamp.fromDate(now),
           });
         }
@@ -249,9 +253,12 @@ class NotificationsRemoteDataSource {
     await batch.commit();
     await _bridge.syncConsentConfig(
       enabled: enabled,
-      allowedPackages: sanitizedPackages,
-      voiceSoundboxEnabled: voiceSoundboxEnabled,
+      allowedPackages: effectivePackages,
+      voiceSoundboxEnabled: effectiveSoundbox,
     );
+    if (!enabled) {
+      await _bridge.clearAllQueuedNotifications();
+    }
   }
 
   LinkedBankAccountEntity _mapBankAccount(String id, Map<String, dynamic> d) {
@@ -579,12 +586,16 @@ class NotificationsRemoteDataSource {
     final autoConfirm = (consentData['autoConfirmSignals'] as bool?) ?? false;
     final syncObservedBalance =
         (consentData['syncObservedBalance'] as bool?) ?? true;
-    final allowedPackages =
+    final allowedPackagesLower =
         (consentData['allowedPackages'] as List<dynamic>? ?? const <dynamic>[])
-            .map((e) => e.toString())
+            .map((e) => e.toString().trim().toLowerCase())
+            .where((e) => e.isNotEmpty)
             .toSet();
+    final cleanPkgLower = packageName.trim().toLowerCase();
 
-    if (!enabled || !allowedPackages.contains(packageName)) {
+    if (!enabled ||
+        BankNotificationParser.isBlockedSmsOrMessagingPackage(packageName) ||
+        !allowedPackagesLower.contains(cleanPkgLower)) {
       if (notificationId != null && notificationId.isNotEmpty) {
         await _bridge.acknowledgeQueuedNotification(notificationId);
       }
@@ -602,6 +613,7 @@ class NotificationsRemoteDataSource {
       body: body,
       postedAt: postedAt,
       notificationId: notificationId,
+      enforcePackageAllowlist: false,
     );
 
     if (parsed.dropReason == BankSignalDropReason.otpOrSecret) {
@@ -666,6 +678,20 @@ class NotificationsRemoteDataSource {
         resolvedSpecificBankWallet = true;
       } else if (matchingWalletIds.length > 1) {
         isAmbiguousWalletRouting = true;
+      } else {
+        final bankCandidateWalletIds = <String>{
+          ...accounts
+              .where(
+                (a) =>
+                    a.bankCode.toUpperCase() == signal.bankCode.toUpperCase() &&
+                    a.walletId.isNotEmpty,
+              )
+              .map((a) => a.walletId),
+          ...bankWalletsForCode.map((w) => w.id),
+        };
+        if (bankCandidateWalletIds.length > 1) {
+          isAmbiguousWalletRouting = true;
+        }
       }
     } else {
       final candidateWalletIds = <String>{
@@ -863,7 +889,10 @@ class NotificationsRemoteDataSource {
     }
 
     final effectiveAutoConfirm =
-        autoConfirm && aiAllowsAutoConfirm && !isAmbiguousWalletRouting;
+        autoConfirm &&
+        aiAllowsAutoConfirm &&
+        !isAmbiguousWalletRouting &&
+        !signal.needsReview;
     var isDuplicate = false;
     final txId = candidateOrder != null
         ? 'qr_${signal.sourceEventKey.substring(0, 20)}'
@@ -911,7 +940,9 @@ class NotificationsRemoteDataSource {
         var effectiveWalletId = targetWalletId;
         var effectiveIsAmbiguousRouting = isAmbiguousWalletRouting;
         var shouldCommitLedger =
-            effectiveAutoConfirm && !effectiveIsAmbiguousRouting;
+            effectiveAutoConfirm &&
+            !effectiveIsAmbiguousRouting &&
+            !signal.needsReview;
         Map<String, dynamic>? orderUpdatePayload;
         Map<String, dynamic>? duplicateOrderEventPayload;
 
@@ -1170,6 +1201,8 @@ class NotificationsRemoteDataSource {
             ? 'qr_order_reconciled'
             : effectiveIsAmbiguousRouting
             ? 'ambiguous_wallet_needs_review'
+            : signal.needsReview
+            ? 'weak_signal_needs_review'
             : (effectiveAutoConfirm ? 'auto_confirmed' : 'provisional_created');
 
         tx.set(eventRef, {
@@ -1194,19 +1227,19 @@ class NotificationsRemoteDataSource {
                   : 'unknownBalance');
 
         // F09 & F08 & H1: QR match from Android notification uses `matchedPaymentOrder`
-        // (NEVER claims bank-verified `VERIFIED`), while mismatches/overpays/ambiguous routing use `needsReview`!
+        // (NEVER claims bank-verified `VERIFIED`), while mismatches/overpays/ambiguous/weak signals use `needsReview`!
         final verifStr = orderNeedsReview
             ? 'needsReview'
             : orderWasApplied
             ? 'matchedPaymentOrder'
-            : effectiveIsAmbiguousRouting
+            : (effectiveIsAmbiguousRouting || signal.needsReview)
             ? 'needsReview'
             : (effectiveAutoConfirm ? 'userConfirmed' : 'provisional');
         final verifUpper = orderNeedsReview
             ? 'NEEDS_REVIEW'
             : orderWasApplied
             ? 'MATCHED_PAYMENT_ORDER'
-            : effectiveIsAmbiguousRouting
+            : (effectiveIsAmbiguousRouting || signal.needsReview)
             ? 'NEEDS_REVIEW'
             : (effectiveAutoConfirm ? 'USER_CONFIRMED' : 'PROVISIONAL');
         final reconciliationStatus = orderMismatched
@@ -1219,6 +1252,8 @@ class NotificationsRemoteDataSource {
             ? 'matched_qr_order'
             : effectiveIsAmbiguousRouting
             ? 'ambiguous_wallet_needs_review'
+            : signal.needsReview
+            ? 'weak_signal_needs_review'
             : 'unreconciled_provisional';
 
         final txNote = orderNeedsReview && verifiedFreshOrder != null
@@ -1775,12 +1810,40 @@ class NotificationsRemoteDataSource {
         .collection('private_events')
         .get();
 
+    dynamic sanitizeValue(String key, dynamic v) {
+      final lowerKey = key.toLowerCase();
+      if (lowerKey == 'apitoken' ||
+          lowerKey == 'sepayapitoken' ||
+          lowerKey == 'accesstoken' ||
+          lowerKey == 'refreshtoken' ||
+          lowerKey == 'secret' ||
+          lowerKey == 'password' ||
+          lowerKey == 'otp' ||
+          lowerKey == 'pin' ||
+          lowerKey == 'privatekey') {
+        return '[REDACTED]';
+      }
+      if (lowerKey == 'accountnumber' && v is String) {
+        return OtpRedactor.maskAccountNumber(v);
+      }
+      if (v is Timestamp) return v.toDate().toIso8601String();
+      if (v is Map) {
+        return v.map(
+          (mk, mv) => MapEntry(mk.toString(), sanitizeValue(mk.toString(), mv)),
+        );
+      }
+      if (v is List) {
+        return v.map((item) => sanitizeValue(key, item)).toList();
+      }
+      if (v is String) {
+        return OtpRedactor.redact(v);
+      }
+      return v;
+    }
+
     Map<String, dynamic> sanitizeMap(Map<String, dynamic>? m) {
       if (m == null) return {};
-      return m.map((k, v) {
-        if (v is Timestamp) return MapEntry(k, v.toDate().toIso8601String());
-        return MapEntry(k, v);
-      });
+      return m.map((k, v) => MapEntry(k, sanitizeValue(k, v)));
     }
 
     final payload = {
@@ -2402,44 +2465,92 @@ class NotificationsRemoteDataSource {
       );
     }
 
-    final resp = await _invokeBackendFunction('verifyAndLinkBankConnection', {
-      'bankCode': bankCode,
-      'accountNumber': cleanAcc,
-      'subAccount': subAccount.trim(),
-      'linkedWalletId': linkedWalletId,
-      'sepayApiToken': sepayApiToken.trim(),
-    });
+    final cap = BankIntegrationCapability.forBankCode(bankCode);
+    final tail4 = cleanAcc.substring(cleanAcc.length - 4);
+    try {
+      final resp = await _invokeBackendFunction('verifyAndLinkBankConnection', {
+        'bankCode': bankCode,
+        'accountNumber': cleanAcc,
+        'subAccount': subAccount.trim(),
+        'linkedWalletId': linkedWalletId,
+        'sepayApiToken': sepayApiToken.trim(),
+      });
 
-    if (resp['ok'] != true) {
-      throw AppException(
-        code: 'PERMISSION_DENIED',
-        message:
+      if (resp['ok'] != true) {
+        throw AppException(
+          code: 'PERMISSION_DENIED',
+          message: OtpRedactor.redactBankSummary(
             (resp['message'] as String?) ??
-            'Xác minh liên kết ngân hàng thất bại.',
+                'Xác minh liên kết ngân hàng thất bại.',
+          ),
+        );
+      }
+
+      final connId =
+          (resp['connectionId'] as String?) ?? 'conn_${bankCode.toLowerCase()}';
+      final masked = (resp['accountMasked'] as String?) ?? '•••• $tail4';
+      return BankConnectionEntity(
+        id: connId,
+        ownerId: userId,
+        provider: 'sepay',
+        providerConnectionId: connId,
+        bankCode: cap.bankCode,
+        bankName: cap.bankName,
+        accountMasked: masked,
+        subAccount: subAccount.trim(),
+        linkedWalletId: linkedWalletId,
+        consentStatus: 'granted',
+        status: BankConnectionStatus.connected,
+        capabilities: cap,
+        lastSyncedAt: DateTime.now(),
+      );
+    } catch (e) {
+      if (e is AppException && e.code == 'PERMISSION_DENIED') {
+        rethrow;
+      }
+      // Timeout-after-commit recovery: reload authoritative server mirror in `bank_connections`
+      // BEFORE failing! Client NEVER fabricates `status: 'connected'` when mirror isn't connected.
+      try {
+        final snap = await _bankConnectionsCol(userId).get();
+        for (final doc in snap.docs) {
+          final data = doc.data();
+          final status = (data['status'] as String?)?.trim();
+          final consentStatus = (data['consentStatus'] as String?)?.trim();
+          final bankMatch =
+              ((data['bankCode'] as String?)?.trim().toUpperCase() ?? '') ==
+              cap.bankCode.toUpperCase();
+          final walletMatch =
+              linkedWalletId.isEmpty ||
+              ((data['linkedWalletId'] as String?)?.trim() ?? '') ==
+                  linkedWalletId;
+          final maskMatch = ((data['accountMasked'] as String?)?.trim() ?? '')
+              .endsWith(tail4);
+          if ((data['provider'] as String?) == 'sepay' &&
+              status == 'connected' &&
+              consentStatus == 'granted' &&
+              bankMatch &&
+              walletMatch &&
+              maskMatch) {
+            return _mapBankConnection(doc.id, data);
+          }
+        }
+      } catch (_) {}
+
+      if (e is AppException) {
+        throw AppException(
+          code: e.code,
+          message: OtpRedactor.redactBankSummary(e.message),
+          correlationId: e.correlationId,
+          retryable: e.retryable,
+        );
+      }
+      throw AppException(
+        code: 'SERVER_LINK_FAILED',
+        message:
+            'Chưa thể xác nhận kết nối SePay từ máy chủ (${OtpRedactor.redactBankSummary(e.toString())}).',
+        retryable: true,
       );
     }
-
-    final connId =
-        (resp['connectionId'] as String?) ?? 'conn_${bankCode.toLowerCase()}';
-    final masked =
-        (resp['accountMasked'] as String?) ??
-        '•••• ${cleanAcc.substring(cleanAcc.length - 4)}';
-    final cap = BankIntegrationCapability.forBankCode(bankCode);
-    return BankConnectionEntity(
-      id: connId,
-      ownerId: userId,
-      provider: 'sepay',
-      providerConnectionId: connId,
-      bankCode: cap.bankCode,
-      bankName: cap.bankName,
-      accountMasked: masked,
-      subAccount: subAccount.trim(),
-      linkedWalletId: linkedWalletId,
-      consentStatus: 'granted',
-      status: BankConnectionStatus.connected,
-      capabilities: cap,
-      lastSyncedAt: DateTime.now(),
-    );
   }
 
   Future<void> disconnectBankConnection({
@@ -2480,7 +2591,7 @@ class NotificationsRemoteDataSource {
         'status': 'pendingRevocation',
         'consentStatus': 'revocation_pending',
         'revocationRequestedAt': nowTs,
-        'lastRevocationError': OtpRedactor.redact(e.toString()),
+        'lastRevocationError': OtpRedactor.redactBankSummary(e.toString()),
         'updatedAt': nowTs,
       };
       try {
@@ -2527,7 +2638,7 @@ class NotificationsRemoteDataSource {
     final data = snap.data() ?? const <String, dynamic>{};
     final legacyToken = data['apiToken'] as String?;
     if (legacyToken != null && legacyToken.trim().isNotEmpty) {
-      await NativeSecureVaultBridge.instance.writeSecret(
+      await _vault.writeSecret(
         key: 'migrated_sepay_token_backup_$userId',
         value: legacyToken.trim(),
       );
@@ -2746,6 +2857,54 @@ class NotificationsRemoteDataSource {
         }
       } catch (_) {}
     }
+  }
+
+  /// Reclassifies transaction category from Activity without modifying immutable bank provenance fields (`M04.08`).
+  Future<void> reclassifyActivityTransactionCategory({
+    required String userId,
+    required String transactionId,
+    required String categoryName,
+    String? categoryId,
+  }) async {
+    final cleanTxId = transactionId.trim();
+    final cleanCategory = categoryName.trim();
+    if (cleanTxId.isEmpty || cleanCategory.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu mã giao dịch hoặc danh mục phân loại.',
+      );
+    }
+
+    String? resolvedCatId = categoryId?.trim();
+    if (resolvedCatId == null || resolvedCatId.isEmpty) {
+      try {
+        final catsSnap = await _firestore
+            .collection('users')
+            .doc(userId)
+            .collection('categories')
+            .get();
+        for (final doc in catsSnap.docs) {
+          final d = doc.data();
+          final name = (d['name'] as String?) ?? '';
+          if (name.trim().toLowerCase() == cleanCategory.toLowerCase()) {
+            resolvedCatId = (d['id'] as String?) ?? doc.id;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final txRef = _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('transactions')
+        .doc(cleanTxId);
+    await txRef.update(<String, dynamic>{
+      'categoryName': cleanCategory,
+      if (resolvedCatId != null && resolvedCatId.isNotEmpty)
+        'categoryId': resolvedCatId,
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    });
   }
 }
 
@@ -3045,6 +3204,26 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
         userId: userId,
         keyword: keyword,
         categoryName: categoryName,
+      );
+      return const Success(null);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<void>> reclassifyActivityTransactionCategory({
+    required String userId,
+    required String transactionId,
+    required String categoryName,
+    String? categoryId,
+  }) async {
+    try {
+      await _remoteDataSource.reclassifyActivityTransactionCategory(
+        userId: userId,
+        transactionId: transactionId,
+        categoryName: categoryName,
+        categoryId: categoryId,
       );
       return const Success(null);
     } catch (e) {

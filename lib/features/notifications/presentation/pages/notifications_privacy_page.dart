@@ -10,7 +10,6 @@ import '../../../../app/theme/theme_bloc.dart';
 import '../../../../core/constants/app_assets.dart';
 import '../../../../core/di/dependency_injection.dart';
 import '../../../../core/security/bank_notification_parser.dart';
-import '../../../../core/services/android_notification_bridge.dart';
 import '../../../../core/services/native_app_updater_bridge.dart';
 import '../../../../core/utils/vietqr_emv_builder.dart';
 import '../../../../core/utils/vnd_amount.dart';
@@ -1987,9 +1986,16 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                               if (!state.isPushPermissionGranted) ...[
                                 const Divider(height: 22),
                                 OutlinedButton.icon(
-                                  onPressed: () =>
-                                      sl<AndroidNotificationBridge>()
-                                          .requestPostNotificationsPermission(),
+                                  key: const Key(
+                                    'request_post_notifications_button',
+                                  ),
+                                  onPressed: () => context
+                                      .read<NotificationIngestionBloc>()
+                                      .add(
+                                        PushNotificationPermissionRequested(
+                                          user.id,
+                                        ),
+                                      ),
                                   icon: const Icon(
                                     Icons.notifications_active_outlined,
                                     size: 18,
@@ -2071,8 +2077,12 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                                       userId: user.id,
                                       enabled: next,
                                       allowedPackages: pkgs,
-                                      autoConfirmSignals: autoConfirm,
-                                      voiceSoundboxEnabled: soundboxEnabled,
+                                      autoConfirmSignals: next
+                                          ? autoConfirm
+                                          : false,
+                                      voiceSoundboxEnabled: next
+                                          ? soundboxEnabled
+                                          : false,
                                     ),
                                   );
                                 },
@@ -2251,6 +2261,68 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                                   },
                                   icon: const Icon(Icons.upload_file_rounded),
                                   label: const Text('Nhập sao kê vào ví'),
+                                ),
+                                const Divider(height: 22),
+                                Builder(
+                                  builder: (diagCtx) {
+                                    final report = state
+                                        .buildRedactedSyncDiagnostics();
+                                    return Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Chẩn đoán đồng bộ ngân hàng (đã che PII)',
+                                          style: Theme.of(
+                                            diagCtx,
+                                          ).textTheme.titleSmall,
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          'Mã đối chiếu: ${report.correlationId} · '
+                                          'Kết nối: ${report.connectedCount}/${report.totalConnections} · '
+                                          'Thông báo: ${report.totalNotificationsCount} '
+                                          '(Tạm: ${report.provisionalCount}, Đối soát: ${report.needsReviewCount}) · '
+                                          'Lỗi: ${report.redactedErrorStatus ?? 'Không có'}',
+                                          style: Theme.of(diagCtx)
+                                              .textTheme
+                                              .bodySmall
+                                              ?.copyWith(
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                        ),
+                                        const SizedBox(height: AppSpacing.xs),
+                                        OutlinedButton.icon(
+                                          key: const Key(
+                                            'copy_bank_sync_diagnostics_btn',
+                                          ),
+                                          onPressed: () async {
+                                            await Clipboard.setData(
+                                              ClipboardData(
+                                                text: report
+                                                    .exportRedactedJsonString(),
+                                              ),
+                                            );
+                                            if (!diagCtx.mounted) return;
+                                            LifeOsTopToast.show(
+                                              diagCtx,
+                                              'Đã sao chép chẩn đoán đồng bộ đã che PII (${report.correlationId}).',
+                                              kind: LifeOsToastKind.success,
+                                            );
+                                          },
+                                          icon: const Icon(
+                                            Icons.bug_report_outlined,
+                                            size: 18,
+                                          ),
+                                          label: const Text(
+                                            'Sao chép chẩn đoán đồng bộ',
+                                          ),
+                                        ),
+                                      ],
+                                    );
+                                  },
                                 ),
                               ],
                             ),
