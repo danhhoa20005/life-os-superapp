@@ -1,0 +1,14 @@
+{
+  "schema_version": "1.0",
+  "policy": "FAIL_CLOSED — Autonomous agents MUST NEVER flip any flag to true without explicit owner authorization.",
+  "allow_git_push": false,
+  "allow_git_tag": false,
+  "allow_release_publish": false,
+  "allow_firebase_staging_deploy": false,
+  "allow_firebase_prod_deploy": false,
+  "allow_key_rotation": false,
+  "allow_paid_billing_change": false,
+  "staging_project_id": "",
+  "approved_asr_engine": "",
+  "updated_at": "2026-11-27T15:35:45+07:00"
+}

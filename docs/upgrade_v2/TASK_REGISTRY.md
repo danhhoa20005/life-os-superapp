@@ -1,0 +1,195 @@
+# LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
+
+- **Generated:** 2026-11-27T15:35:45+07:00
+- **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `44684adb89202f5bd08eafa62fe5328771a75fe1`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `157` · VERIFIED_AUTOMATED: `19`
+
+| ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
+|---|---|---|---:|---|---|---:|---:|---|---|---|
+| **M01.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tổng hợp dữ liệu trang chủ | `-` | — |
+| **M01.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Today & Life Timeline | `-` | — |
+| **M01.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Quick create và command palette | `-` | — |
+| **M01.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Widget Android và privacy | `-` | — |
+| **M01.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Cá nhân hóa dashboard và thông tin | `-` | — |
+| **M02.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Splash/khởi tạo session | `-` | — |
+| **M02.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Đăng ký/đăng nhập/khôi phục | `-` | — |
+| **M02.03** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Session coordinator | `-` | — |
+| **M02.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ, quyền và privacy center | `-` | — |
+| **M02.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Account deletion backend-only | `44684ad` | V3274-BASELINE-GATE |
+| **M02.06** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration & xóa hợp pháp | `-` | — |
+| **M03.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Money Value Object và input | `-` | — |
+| **M03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Tạo và xác nhận thu/chi | `44684ad` | V3274-BASELINE-GATE |
+| **M03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Ví/tài khoản và ledger | `44684ad` | V3274-BASELINE-GATE |
+| **M03.04** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Transfer/refund/reversal | `44684ad` | V3274-BASELINE-GATE |
+| **M03.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Danh mục, merchant rules, chỉnh sửa giao dịch | `-` | — |
+| **M03.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Báo cáo và tài sản ròng | `-` | — |
+| **M03.07** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền và debt settlement | `-` | — |
+| **M03.08** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Nhập/export/import transactions | `-` | — |
+| **M04.01** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Permission và consent ngân hàng | `-` | — |
+| **M04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Parser notification và mapping | `-` | — |
+| **M04.03** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Link/unlink SePay | `-` | — |
+| **M04.04** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Webhook/inbox và idempotent ingest | `44684ad` | V3274-BASELINE-GATE |
+| **M04.05** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | REST reconciliation/backfill | `44684ad` | V3274-BASELINE-GATE |
+| **M04.06** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | FCM lifecycle, token ownership và Soundbox | `44684ad` | V3274-BASELINE-GATE |
+| **M04.07** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | VietQR/payment order | `44684ad` | V3274-BASELINE-GATE |
+| **M04.08** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Activity Center & observability | `-` | — |
+| **M05.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tạo/sửa ngân sách | `-` | — |
+| **M05.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tính spent/remaining | `-` | — |
+| **M05.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Cảnh báo và rollover | `-` | — |
+| **M05.04** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Kế hoạch tiết kiệm | `-` | — |
+| **M05.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UI và insight | `-` | — |
+| **M06.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Tạo nhóm và membership | `-` | — |
+| **M06.02** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Invite | `-` | — |
+| **M06.03** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Privacy lịch và công việc | `-` | — |
+| **M06.04** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Quỹ chung/quỹ cá nhân và audit | `-` | — |
+| **M06.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền, settle và lịch sử chung | `-` | — |
+| **M06.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuyển owner/rời nhóm/xóa nhóm | `44684ad` | V3274-BASELINE-GATE |
+| **M06.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UX collaboration | `-` | — |
+| **M07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model thời gian và sự kiện | `-` | — |
+| **M07.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Connect Google Calendar | `-` | — |
+| **M07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Sync hai chiều | `-` | — |
+| **M07.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Xóa calendar/sự kiện | `-` | — |
+| **M07.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Alarm scheduling | `-` | — |
+| **M07.06** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Quyền riêng tư khi chuyển session | `-` | — |
+| **M07.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Planning UX | `-` | — |
+| **M08.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Create/edit task | `-` | — |
+| **M08.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | State machine | `-` | — |
+| **M08.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Assignment & collaborative permissions | `-` | — |
+| **M08.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reminder và calendar link | `-` | — |
+| **M08.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Board UX & productivity | `-` | — |
+| **M09.01** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Import tài liệu | `-` | — |
+| **M09.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Crypto và key lifecycle | `-` | — |
+| **M09.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Index/metadata consistency | `-` | — |
+| **M09.04** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Preview, export, chia sẻ | `-` | — |
+| **M09.05** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Delete và cleanup | `-` | — |
+| **M09.06** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Migration/backup và restore | `-` | — |
+| **M10.01** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Export nhất quán | `-` | — |
+| **M10.02** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto migration | `44684ad` | V3274-BASELINE-GATE |
+| **M10.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Import preview và conflict plan | `44684ad` | V3274-BASELINE-GATE |
+| **M10.04** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Restore state machine | `44684ad` | V3274-BASELINE-GATE |
+| **M10.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Ledger và verified transaction | `44684ad` | V3274-BASELINE-GATE |
+| **M10.06** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | UX recovery và lịch sử | `-` | — |
+| **M10.07** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Restore drill | `-` | — |
+| **M11.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ phương tiện | `-` | — |
+| **M11.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Maintenance schedule | `-` | — |
+| **M11.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Fuel log và chi phí | `-` | — |
+| **M11.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reminder và delete vehicle | `-` | — |
+| **M11.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UX catalog và lịch sử | `-` | — |
+| **M12.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Grocery list | `-` | — |
+| **M12.02** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Meal plan và kitchen | `-` | — |
+| **M12.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Điện/nước/utility readings | `-` | — |
+| **M12.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hợp đồng nhà ở và hóa đơn | `-` | — |
+| **M12.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Smart notes, search và drafts | `-` | — |
+| **M12.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Salary planning | `-` | — |
+| **M12.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Directory/feature discovery | `-` | — |
+| **M13.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Rule schema và editor | `-` | — |
+| **M13.02** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Execution authorization | `-` | — |
+| **M13.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Scheduling & dedup | `-` | — |
+| **M13.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Simulation/audit/undo | `-` | — |
+| **M13.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Template UX | `-` | — |
+| **M14.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Habit & streak | `-` | — |
+| **M14.02** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Focus timer | `-` | — |
+| **M14.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Subscription/warranty | `-` | — |
+| **M14.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Social gift/debt ledger | `-` | — |
+| **M14.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Travel packing và chi phí | `-` | — |
+| **M14.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Wealth tools/calculators | `-` | — |
+| **M14.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Utility Hub và lifecycle | `-` | — |
+| **M15.01** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Version & capability check | `-` | — |
+| **M15.02** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | OTA trust chain (GitHub flavor) | `-` | — |
+| **M15.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Play flavor policy | `-` | — |
+| **M15.04** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Upgrade & rollback compatibility | `-` | — |
+| **M15.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release governance | `-` | REL-01: Missing GitHub Actions release signing secrets & owner release authorization |
+| **M16.01** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model inventory và reproducibility | `-` | — |
+| **M16.02** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | NLP pipeline tài chính | `-` | — |
+| **M16.03** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Category suggestion & personalization | `-` | — |
+| **M16.04** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Money split AI | `-` | — |
+| **M16.05** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Gemini cloud assistant | `-` | — |
+| **M16.06** | W5 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Explainability và behavior | `-` | — |
+| **M16.07** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model evaluation/release | `-` | — |
+| **M17.01** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Capability detection và mode | `-` | — |
+| **M17.02** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Voice session FSM | `-` | — |
+| **M17.03** | W5 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | Chọn model ASR thật | `-` | AI-02: Native offline Vietnamese ASR engine selection & weight hosting require owner ADR sign-off |
+| **M17.04** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Audio pipeline | `-` | — |
+| **M17.05** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Transcript → NLP → review | `-` | — |
+| **M17.06** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Voice UX và feedback | `-` | — |
+| **M17.07** | W5 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | Audio benchmark và model release | `-` | AI-02 / QA-02: Real 3-region audio WER/CER benchmark requires licensed audio corpus & physical Android device |
+| **M17.08** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model lifecycle và storage | `-` | — |
+| **M18.01** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Design tokens | `-` | — |
+| **M18.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Motion contract | `-` | — |
+| **M18.03** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Shared components | `-` | — |
+| **M18.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Navigation và sheet lifecycle | `-` | — |
+| **M18.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual/behavior QA | `-` | — |
+| **X01.01** | W0 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Inventory kiến trúc và dependency graph | `-` | — |
+| **X01.02** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | BLoC chuẩn | `-` | — |
+| **X01.03** | W1 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Error model và result contract | `-` | — |
+| **X01.04** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Refactor có kiểm soát | `-` | — |
+| **X01.05** | W4 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Documentation/maintenance | `-` | — |
+| **X02.01** | W0 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Data classification và trust boundary | `-` | — |
+| **X02.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rules deny-by-default | `44684ad` | V3274-BASELINE-GATE |
+| **X02.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backend authorization | `44684ad` | V3274-BASELINE-GATE |
+| **X02.04** | W6 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | App Check, quota và abuse | `-` | SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring |
+| **X02.05** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Secret và key management | `-` | — |
+| **X02.06** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Network/input/SDK boundary | `-` | — |
+| **X03.01** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Chuẩn hóa command và ledger event | `-` | — |
+| **X03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invariants & atomicity | `44684ad` | V3274-BASELINE-GATE |
+| **X03.03** | W1 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration & reconcile | `-` | — |
+| **X03.04** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reconciliation định kỳ | `-` | — |
+| **X04.01** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Durable outbox | `44684ad` | V3274-BASELINE-GATE |
+| **X04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Sync protocol | `-` | — |
+| **X04.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Local database và cache | `-` | — |
+| **X04.04** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Session switch protocol | `-` | — |
+| **X04.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Draft store/search index | `-` | — |
+| **X05.01** | W0 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Data inventory/retention | `-` | — |
+| **X05.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration pipeline | `-` | — |
+| **X05.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Durable deletion coordinator | `44684ad` | V3274-BASELINE-GATE |
+| **X05.04** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Retention cleanup và portability | `-` | — |
+| **X06.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto ADR | `44684ad` | V3274-BASELINE-GATE |
+| **X06.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Native key & secret handling | `-` | — |
+| **X06.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Atomic file operations | `-` | — |
+| **X06.04** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Backup compatibility và recovery | `-` | — |
+| **X07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Permission coordinator | `-` | — |
+| **X07.02** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Native bridge contract | `-` | — |
+| **X07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Background/Doze/reboot | `-` | — |
+| **X07.04** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Build variants & binary | `-` | — |
+| **X07.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Platform support matrix | `-` | — |
+| **X08.01** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Model & dataset governance | `-` | — |
+| **X08.02** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Safety and deterministic action boundary | `-` | — |
+| **X08.03** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Local/cloud privacy | `-` | — |
+| **X08.04** | W5 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Continuous evaluation | `-` | — |
+| **X09.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Audit toàn bộ route/state | `-` | — |
+| **X09.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Information architecture | `-` | — |
+| **X09.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Form & trust UX | `-` | — |
+| **X09.04** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Visual design & motion | `-` | — |
+| **X09.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Accessibility | `-` | — |
+| **X09.06** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Localization & Vietnamese | `-` | — |
+| **X09.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Usability & analytics | `-` | — |
+| **X10.01** | W0 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Baseline performance profile | `-` | — |
+| **X10.02** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | UI jank & memory | `-` | — |
+| **X10.03** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Firebase cost & data queries | `-` | — |
+| **X10.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Battery/network/background | `-` | — |
+| **X10.05** | W4 | P2 | 1 | qa | `OPEN` | UNKNOWN | 0 | APK/AAB size | `-` | — |
+| **X11.01** | W0 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Test hierarchy | `-` | — |
+| **X11.02** | W0 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Test data factory | `-` | — |
+| **X11.03** | W1 | P0 | 5 | qa | `OPEN` | UNKNOWN | 0 | Regression & fault injection | `-` | — |
+| **X11.04** | W4 | P1 | 3 | qa | `OPEN` | UNKNOWN | 0 | Coverage quality | `-` | — |
+| **X11.05** | W7 | P1 | 3 | qa | `BLOCKED` | UNKNOWN | 0 | Device testing & UAT | `-` | QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware |
+| **X12.01** | W0 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Reproducible baseline pipeline | `-` | — |
+| **X12.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Supply chain security | `-` | — |
+| **X12.03** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | APK static/dynamic scan | `-` | — |
+| **X12.04** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Signed release pipeline | `-` | REL-01: Signed CI release pipeline requires owner-provisioned keystore secrets |
+| **X12.05** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | CI evidence & regression prevention | `-` | — |
+| **X13.01** | W6 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Environment isolation | `-` | — |
+| **X13.02** | W6 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Compatibility plan | `-` | — |
+| **X13.03** | W6 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Staging execution | `-` | MIG-01: Requires owner-approved Firebase Staging project ID & deploy authorization |
+| **X13.04** | W6 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Production rollout (approval only) | `-` | MIG-01: Production Firebase deployment strictly requires explicit owner approval |
+| **X14.01** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Policy review theo ngày | `-` | — |
+| **X14.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Privacy docs & disclosures | `-` | — |
+| **X14.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Release artifact check | `-` | — |
+| **X14.04** | W7 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Store listing & reviewer path | `-` | PRIV-02: Store listing, Data Safety form, and reviewer test account require Play Console access |
+| **X14.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release decision & rollout | `-` | REL-01 / PRIV-02: Production publish requires all G01..G15 PASS and explicit owner go-ahead |
+| **X15.01** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Structured telemetry | `-` | — |
+| **X15.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Monitoring & alerts | `-` | — |
+| **X15.03** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Incident runbook | `-` | — |
+| **X15.04** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Cost and capacity | `-` | — |
+| **X15.05** | W6 | P2 | 1 | release | `OPEN` | UNKNOWN | 0 | Support & lifecycle | `-` | — |
