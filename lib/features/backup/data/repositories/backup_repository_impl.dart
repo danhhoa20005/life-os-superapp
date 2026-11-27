@@ -3,11 +3,13 @@ import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/error_mapper.dart';
 import '../../../../core/error/failure.dart';
 import '../../domain/entities/backup_entities.dart';
+import '../../domain/repositories/backup_checkpoint_repository.dart';
 import '../../domain/repositories/backup_repository.dart';
 import '../../domain/services/backup_archive_codec.dart';
 import '../datasources/firestore_backup_remote_datasource.dart';
 
-class BackupRepositoryImpl implements BackupRepository {
+class BackupRepositoryImpl
+    implements BackupRepository, BackupCheckpointRepository {
   final FirestoreBackupRemoteDataSource _remoteDataSource;
   final BackupArchiveCodec _codec;
 
@@ -38,24 +40,54 @@ class BackupRepositoryImpl implements BackupRepository {
     bool allowPlaintextExport = false,
   }) async {
     try {
-      final collections = await _remoteDataSource.fetchAllOwnerCollections(
+      final rawCollections = await _remoteDataSource.fetchAllOwnerCollections(
         ownerId: ownerId,
+      );
+      final collections = BackupArchiveCodec.sanitizeCollectionsForExport(
+        ownerId: ownerId,
+        collections: rawCollections,
       );
       final cleanPass = (passphrase ?? '').trim();
       final encrypted = cleanPass.isNotEmpty;
+      final nowLocal = DateTime.now();
+      final nowUtc = nowLocal.toUtc();
+      final tzOffsetMinutes = nowLocal.timeZoneOffset.inMinutes;
+
       final archive = await _codec.createArchiveAsync(
         ownerId: ownerId,
         collections: collections,
         passphrase: cleanPass,
+        exportedAtOverride: nowLocal,
+        timezoneOffsetMinutesOverride: tzOffsetMinutes,
         allowPlaintextExport: allowPlaintextExport,
       );
       final counts = <String, int>{
         for (final entry in collections.entries) entry.key: entry.value.length,
       };
+      final completeness =
+          BackupCollectionCatalog.allKeys.every(collections.containsKey)
+          ? 'full'
+          : 'partial';
+      final collectionsChecksum = BackupArchiveCodec.computeCollectionsChecksum(
+        collections,
+      );
+      final manifest = BackupManifest(
+        schemaVersion: BackupArchiveCodec.currentSchemaVersion,
+        ownerId: ownerId,
+        createdAtUtc: nowUtc,
+        timezoneOffsetMinutes: tzOffsetMinutes,
+        collectionCounts: counts,
+        checksum: collectionsChecksum,
+        currencyCode: 'VND',
+        attachmentsIncluded: false,
+        completeness: completeness,
+        originScope: 'owner_personal',
+        encrypted: encrypted,
+      );
       final summary = BackupOwnerDataSummary(
         ownerId: ownerId,
         countsByCollection: counts,
-        loadedAt: DateTime.now().toUtc(),
+        loadedAt: nowUtc,
       );
       return Success(
         BackupExportBundle(
@@ -74,10 +106,18 @@ class BackupRepositoryImpl implements BackupRepository {
                   BackupArchiveCodec.plaintextExportWarningVi,
                   ...BackupCollectionCatalog.defaultLimitationsVi,
                 ],
+          manifest: manifest,
         ),
       );
     } on FormatException catch (e) {
-      return Err(ValidationFailure(message: e.message));
+      return Err(
+        ValidationFailure(
+          message: ErrorMapper.redactMessage(
+            e.message,
+            fallback: 'Không thể tạo tệp sao lưu hợp lệ.',
+          ),
+        ),
+      );
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }
@@ -88,8 +128,12 @@ class BackupRepositoryImpl implements BackupRepository {
     required String ownerId,
   }) async {
     try {
-      final collections = await _remoteDataSource.fetchAllOwnerCollections(
+      final rawCollections = await _remoteDataSource.fetchAllOwnerCollections(
         ownerId: ownerId,
+      );
+      final collections = BackupArchiveCodec.sanitizeCollectionsForExport(
+        ownerId: ownerId,
+        collections: rawCollections,
       );
       final wallets =
           collections[BackupCollectionCatalog.wallets] ??
@@ -110,10 +154,26 @@ class BackupRepositoryImpl implements BackupRepository {
         BackupCollectionCatalog.wallets: wallets.length,
         BackupCollectionCatalog.transactions: transactions.length,
       };
+      final nowLocal = DateTime.now();
+      final nowUtc = nowLocal.toUtc();
+      final csvSha = BackupArchiveCodec.computeArchiveSha256(csv);
       final summary = BackupOwnerDataSummary(
         ownerId: ownerId,
         countsByCollection: counts,
-        loadedAt: DateTime.now().toUtc(),
+        loadedAt: nowUtc,
+      );
+      final manifest = BackupManifest(
+        schemaVersion: BackupArchiveCodec.currentSchemaVersion,
+        ownerId: ownerId,
+        createdAtUtc: nowUtc,
+        timezoneOffsetMinutes: nowLocal.timeZoneOffset.inMinutes,
+        collectionCounts: counts,
+        checksum: csvSha,
+        currencyCode: 'VND',
+        attachmentsIncluded: false,
+        completeness: 'partial',
+        originScope: 'owner_personal_transactions_csv',
+        encrypted: false,
       );
       return Success(
         BackupExportBundle(
@@ -123,7 +183,8 @@ class BackupRepositoryImpl implements BackupRepository {
           summary: summary,
           encrypted: false,
           schemaVersion: BackupArchiveCodec.currentSchemaVersion,
-          archiveSha256: BackupArchiveCodec.computeArchiveSha256(csv),
+          archiveSha256: csvSha,
+          manifest: manifest,
         ),
       );
     } catch (e) {
@@ -143,14 +204,17 @@ class BackupRepositoryImpl implements BackupRepository {
       );
       return Success(preview);
     } on FormatException catch (e) {
-      return Err(ValidationFailure(message: e.message));
-    } catch (_) {
-      return const Err(
+      return Err(
         ValidationFailure(
-          message:
-              'Không thể đọc tệp sao lưu — vui lòng kiểm tra mật khẩu hoặc toàn vẹn dữ liệu.',
+          message: ErrorMapper.redactMessage(
+            e.message,
+            fallback:
+                'Không thể đọc tệp sao lưu — vui lòng kiểm tra mật khẩu hoặc toàn vẹn dữ liệu.',
+          ),
         ),
       );
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
     }
   }
 
@@ -173,7 +237,68 @@ class BackupRepositoryImpl implements BackupRepository {
       );
       return Success(report);
     } on StateError catch (e) {
-      return Err(ValidationFailure(message: e.message));
+      return Err(
+        ValidationFailure(
+          message: ErrorMapper.redactMessage(
+            e.message,
+            fallback: 'Thao tác khôi phục chưa được xác nhận hợp lệ.',
+          ),
+        ),
+      );
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<BackupPendingRestoreCheckpoint?>> loadPendingCheckpoint({
+    required String ownerId,
+  }) async {
+    try {
+      final cp = await _remoteDataSource.loadPendingRestoreCheckpoint(
+        ownerId: ownerId,
+      );
+      return Success(cp);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<BackupRestoreExecutionReport>> rollbackPendingCheckpoint({
+    required String ownerId,
+  }) async {
+    try {
+      final report = await _remoteDataSource.rollbackPendingCheckpoint(
+        ownerId: ownerId,
+      );
+      return Success(report);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<void>> dismissPendingCheckpoint({
+    required String ownerId,
+  }) async {
+    try {
+      await _remoteDataSource.dismissPendingCheckpoint(ownerId: ownerId);
+      return const Success<void>(null);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<List<BackupRestoreJobRecord>>> loadRestoreJobHistory({
+    required String ownerId,
+  }) async {
+    try {
+      final history = await _remoteDataSource.loadRestoreJobHistory(
+        ownerId: ownerId,
+      );
+      return Success(history);
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }

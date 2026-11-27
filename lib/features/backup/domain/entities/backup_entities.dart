@@ -106,8 +106,226 @@ abstract final class BackupCollectionCatalog {
   static String labelFor(String key) => labelsVi[key] ?? key;
 
   static const List<String> defaultLimitationsVi = <String>[
-    'Ảnh hóa đơn và tệp nhị phân đính kèm trong Kho giấy tờ được mã hóa cục bộ trên thiết bị nên không nằm trong tệp sao lưu JSON.',
+    'Ảnh hóa đơn và tệp nhị phân đính kèm trong Kho giấy tờ được mã hóa cục bộ trên thiết bị nên không nằm trong tệp sao lưu JSON (attachmentsIncluded: false).',
     'Không gian Gia đình dùng chung và lịch sử kiểm toán gốc của hệ thống cần tham gia lại nhóm bằng mã mời sau khi cài đặt lại.',
+  ];
+}
+
+enum BackupRestoreLifecycleStatus {
+  idle,
+  previewed,
+  restoring,
+  rolledBack,
+  completed,
+  partialFailure,
+  failed,
+}
+
+class BackupManifest extends Equatable {
+  final int schemaVersion;
+  final String ownerId;
+  final DateTime createdAtUtc;
+  final int timezoneOffsetMinutes;
+  final Map<String, int> collectionCounts;
+  final String checksum;
+  final String currencyCode;
+  final bool attachmentsIncluded;
+  final String completeness; // 'full' | 'partial'
+  final String originScope;
+  final bool encrypted;
+
+  const BackupManifest({
+    required this.schemaVersion,
+    required this.ownerId,
+    required this.createdAtUtc,
+    required this.timezoneOffsetMinutes,
+    required this.collectionCounts,
+    required this.checksum,
+    this.currencyCode = 'VND',
+    this.attachmentsIncluded = false,
+    required this.completeness,
+    this.originScope = 'owner_personal',
+    this.encrypted = true,
+  });
+
+  bool get isFull => completeness == 'full';
+  bool get isPartial => completeness == 'partial';
+
+  int get totalRecordCount =>
+      collectionCounts.values.fold<int>(0, (sum, count) => sum + count);
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'schemaVersion': schemaVersion,
+    'ownerId': ownerId,
+    'createdAtUtc': createdAtUtc.toUtc().toIso8601String(),
+    'timezoneOffsetMinutes': timezoneOffsetMinutes,
+    'collectionCounts': Map<String, int>.from(collectionCounts),
+    'checksum': checksum,
+    'currencyCode': currencyCode,
+    'attachmentsIncluded': attachmentsIncluded,
+    'completeness': completeness,
+    'originScope': originScope,
+    'encrypted': encrypted,
+  };
+
+  factory BackupManifest.fromJson(
+    Map<String, dynamic> json, {
+    bool? encryptedOverride,
+  }) {
+    final rawCounts = json['collectionCounts'];
+    final counts = <String, int>{};
+    if (rawCounts is Map) {
+      for (final entry in rawCounts.entries) {
+        final value = entry.value;
+        counts[entry.key.toString()] = value is num ? value.toInt() : 0;
+      }
+    }
+    final createdAt =
+        DateTime.tryParse(
+          (json['createdAtUtc'] ?? json['exportedAtUtc'] ?? '').toString(),
+        )?.toUtc() ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final rawCompleteness = (json['completeness'] ?? '').toString().trim();
+    final completeness =
+        rawCompleteness == 'full' || rawCompleteness == 'partial'
+        ? rawCompleteness
+        : (BackupCollectionCatalog.allKeys.every(counts.containsKey)
+              ? 'full'
+              : 'partial');
+    return BackupManifest(
+      schemaVersion: (json['schemaVersion'] as num?)?.toInt() ?? 4,
+      ownerId: (json['ownerId'] ?? '').toString(),
+      createdAtUtc: createdAt,
+      timezoneOffsetMinutes:
+          (json['timezoneOffsetMinutes'] as num?)?.toInt() ?? 0,
+      collectionCounts: Map<String, int>.unmodifiable(counts),
+      checksum: (json['checksum'] ?? '').toString(),
+      currencyCode: (json['currencyCode'] ?? 'VND').toString(),
+      attachmentsIncluded: json['attachmentsIncluded'] == true,
+      completeness: completeness,
+      originScope: (json['originScope'] ?? 'owner_personal').toString(),
+      encrypted: encryptedOverride ?? (json['encrypted'] == true),
+    );
+  }
+
+  @override
+  List<Object?> get props => [
+    schemaVersion,
+    ownerId,
+    createdAtUtc,
+    timezoneOffsetMinutes,
+    collectionCounts,
+    checksum,
+    currencyCode,
+    attachmentsIncluded,
+    completeness,
+    originScope,
+    encrypted,
+  ];
+}
+
+class BackupPendingRestoreCheckpoint extends Equatable {
+  final String importSessionId;
+  final BackupRestoreMode mode;
+  final String status;
+  final String archiveSha256;
+  final int plannedCount;
+  final int committedCount;
+  final DateTime? startedAt;
+  final DateTime? updatedAt;
+  final DateTime? expiresAt;
+  final bool isExpired;
+  final bool canResume;
+  final bool canRollback;
+  final String? safeMessageVi;
+  final String? debugJobId;
+
+  const BackupPendingRestoreCheckpoint({
+    required this.importSessionId,
+    required this.mode,
+    required this.status,
+    required this.archiveSha256,
+    this.plannedCount = 0,
+    this.committedCount = 0,
+    this.startedAt,
+    this.updatedAt,
+    this.expiresAt,
+    this.isExpired = false,
+    this.canResume = false,
+    this.canRollback = false,
+    this.safeMessageVi,
+    this.debugJobId,
+  });
+
+  bool get isPending =>
+      status == 'staging' ||
+      status == 'partial' ||
+      status == 'rolling_back' ||
+      status == 'partial_failure_needs_recovery' ||
+      isExpired;
+
+  @override
+  List<Object?> get props => [
+    importSessionId,
+    mode,
+    status,
+    archiveSha256,
+    plannedCount,
+    committedCount,
+    startedAt,
+    updatedAt,
+    expiresAt,
+    isExpired,
+    canResume,
+    canRollback,
+    safeMessageVi,
+    debugJobId,
+  ];
+}
+
+class BackupRestoreJobRecord extends Equatable {
+  final String jobId;
+  final BackupRestoreMode mode;
+  final BackupRestoreLifecycleStatus lifecycleStatus;
+  final String checkpointStatus;
+  final int plannedCount;
+  final int committedCount;
+  final int skippedCount;
+  final int failedCount;
+  final List<String> warnings;
+  final int unknownFailureCount;
+  final String? safeErrorMessage;
+  final DateTime recordedAtUtc;
+
+  const BackupRestoreJobRecord({
+    required this.jobId,
+    required this.mode,
+    required this.lifecycleStatus,
+    required this.checkpointStatus,
+    required this.plannedCount,
+    required this.committedCount,
+    required this.skippedCount,
+    required this.failedCount,
+    this.warnings = const <String>[],
+    this.unknownFailureCount = 0,
+    this.safeErrorMessage,
+    required this.recordedAtUtc,
+  });
+
+  @override
+  List<Object?> get props => [
+    jobId,
+    mode,
+    lifecycleStatus,
+    checkpointStatus,
+    plannedCount,
+    committedCount,
+    skippedCount,
+    failedCount,
+    warnings,
+    unknownFailureCount,
+    safeErrorMessage,
+    recordedAtUtc,
   ];
 }
 
@@ -175,6 +393,7 @@ class BackupExportBundle extends Equatable {
   final int schemaVersion;
   final String archiveSha256;
   final List<String> limitationsVi;
+  final BackupManifest? manifest;
 
   const BackupExportBundle({
     required this.archiveContent,
@@ -185,7 +404,28 @@ class BackupExportBundle extends Equatable {
     required this.schemaVersion,
     required this.archiveSha256,
     this.limitationsVi = BackupCollectionCatalog.defaultLimitationsVi,
+    this.manifest,
   });
+
+  BackupManifest get resolvedManifest =>
+      manifest ??
+      BackupManifest(
+        schemaVersion: schemaVersion,
+        ownerId: summary.ownerId,
+        createdAtUtc: summary.loadedAt.toUtc(),
+        timezoneOffsetMinutes: summary.loadedAt.timeZoneOffset.inMinutes,
+        collectionCounts: summary.countsByCollection,
+        checksum: archiveSha256,
+        currencyCode: 'VND',
+        attachmentsIncluded: false,
+        completeness:
+            BackupCollectionCatalog.allKeys.every(
+              summary.countsByCollection.containsKey,
+            )
+            ? 'full'
+            : 'partial',
+        encrypted: encrypted,
+      );
 
   @override
   List<Object?> get props => [
@@ -197,6 +437,7 @@ class BackupExportBundle extends Equatable {
     schemaVersion,
     archiveSha256,
     limitationsVi,
+    manifest,
   ];
 }
 
@@ -212,6 +453,7 @@ class BackupArchivePreview extends Equatable {
   final Set<String>? presentCollectionKeys;
   final List<String> warnings;
   final List<String> limitationsVi;
+  final BackupManifest? manifest;
 
   const BackupArchivePreview({
     required this.schemaVersion,
@@ -225,6 +467,7 @@ class BackupArchivePreview extends Equatable {
     this.presentCollectionKeys,
     this.warnings = const <String>[],
     this.limitationsVi = BackupCollectionCatalog.defaultLimitationsVi,
+    this.manifest,
   });
 
   /// Returns only the collection keys explicitly present in the archive.
@@ -274,6 +517,7 @@ class BackupArchivePreview extends Equatable {
     presentCollectionKeys,
     warnings,
     limitationsVi,
+    manifest,
   ];
 }
 
@@ -369,6 +613,7 @@ class BackupRestoreExecutionReport extends Equatable {
   final bool rollbackSucceeded;
   final List<String> pruneErrors;
   final String? checkpointStatus;
+  final String? debugJobId;
 
   const BackupRestoreExecutionReport({
     required this.mode,
@@ -386,6 +631,7 @@ class BackupRestoreExecutionReport extends Equatable {
     this.rollbackSucceeded = true,
     this.pruneErrors = const <String>[],
     this.checkpointStatus,
+    this.debugJobId,
   });
 
   bool get hasBalanceMismatches => walletBalanceChecks.any((w) => !w.matched);
@@ -397,6 +643,12 @@ class BackupRestoreExecutionReport extends Equatable {
       !hasBalanceMismatches &&
       pruneErrors.isEmpty &&
       !rolledBack;
+
+  BackupRestoreLifecycleStatus get lifecycleStatus {
+    if (rolledBack) return BackupRestoreLifecycleStatus.rolledBack;
+    if (isPartialFailure) return BackupRestoreLifecycleStatus.partialFailure;
+    return BackupRestoreLifecycleStatus.completed;
+  }
 
   @override
   List<Object?> get props => [
@@ -415,5 +667,6 @@ class BackupRestoreExecutionReport extends Equatable {
     rollbackSucceeded,
     pruneErrors,
     checkpointStatus,
+    debugJobId,
   ];
 }

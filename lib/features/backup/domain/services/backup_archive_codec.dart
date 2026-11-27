@@ -37,6 +37,185 @@ class BackupArchiveCodec {
   static const String plaintextExportWarningVi =
       'CẢNH BÁO BẢO MẬT: Tệp sao lưu này KHÔNG được mã hóa — dữ liệu nhạy cảm lưu ở dạng văn bản thuần.';
 
+  static const Set<String> _forbiddenExportKeysNormalized = <String>{
+    'apitoken',
+    'refreshtoken',
+    'accesstoken',
+    'sepayapitoken',
+    'webhooksecret',
+    'password',
+    'passwd',
+    'passwordhash',
+    'credential',
+    'credentials',
+    'pin',
+    'otp',
+    'secretkey',
+    'privatekey',
+    'privatekeypem',
+    'serverbankclaims',
+    'sepaytoken',
+    'sepayapikey',
+    'bearertoken',
+    'authtoken',
+    'idtoken',
+    'clientsecret',
+    'apikey',
+    'sessiontoken',
+    'passphrase',
+    'encryptionkey',
+    'masterkey',
+    'webhooksignature',
+    'signingsecret',
+    'bankclaimsignature',
+  };
+
+  static String _normalizeKey(String key) =>
+      key.toLowerCase().replaceAll(RegExp(r'[_\-\s]'), '');
+
+  static dynamic _sanitizeExportValue(dynamic value) {
+    if (value is Map) {
+      final out = <String, dynamic>{};
+      for (final entry in value.entries) {
+        final key = entry.key.toString();
+        if (_forbiddenExportKeysNormalized.contains(_normalizeKey(key))) {
+          continue;
+        }
+        out[key] = _sanitizeExportValue(entry.value);
+      }
+      return out;
+    }
+    if (value is List) {
+      return value.map(_sanitizeExportValue).toList();
+    }
+    return value;
+  }
+
+  /// Strips secret/credential fields recursively and strips local vault file
+  /// paths from `documents` while marking `localAttachmentOmitted: true`.
+  static Map<String, dynamic> sanitizeExportRecord(
+    String colKey,
+    Map<String, dynamic> raw,
+  ) {
+    final sanitized = <String, dynamic>{};
+    for (final entry in raw.entries) {
+      final key = entry.key;
+      if (_forbiddenExportKeysNormalized.contains(_normalizeKey(key))) {
+        continue;
+      }
+      sanitized[key] = _sanitizeExportValue(entry.value);
+    }
+    if (colKey == BackupCollectionCatalog.documents) {
+      final hadLocalFile =
+          (sanitized['localAttachmentPath']?.toString().trim().isNotEmpty ??
+              false) ||
+          (sanitized['localAttachmentStorageKey']
+                  ?.toString()
+                  .trim()
+                  .isNotEmpty ??
+              false);
+      sanitized.remove('localAttachmentPath');
+      if (hadLocalFile) {
+        sanitized['localAttachmentOmitted'] = true;
+      }
+    }
+    return sanitized;
+  }
+
+  /// Returns `true` only when the record belongs to [ownerId] (or has no
+  /// explicit ownership marker) and is NOT private/shared data of a family or
+  /// another member.
+  static bool isRecordOwnedByExportOwner(
+    String ownerId,
+    String colKey,
+    Map<String, dynamic> rec,
+  ) {
+    final cleanOwner = ownerId.trim();
+    if (cleanOwner.isEmpty) return true;
+
+    final familyId = rec['familyId']?.toString().trim() ?? '';
+    if (familyId.isNotEmpty) return false;
+    if (rec['isFamilyShared'] == true) return false;
+    final scope = rec['scope']?.toString().trim().toLowerCase() ?? '';
+    if (scope == 'family' || scope == 'shared_family') return false;
+    final visibility = rec['visibility']?.toString().trim().toLowerCase() ?? '';
+    if (visibility == 'family' || visibility == 'familyshared') return false;
+
+    for (final field in const [
+      'ownerId',
+      'userId',
+      'uploadedBy',
+      'actorId',
+      'memberId',
+      'privateToUserId',
+    ]) {
+      final val = rec[field]?.toString().trim() ?? '';
+      if (val.isNotEmpty && val != cleanOwner) {
+        return false;
+      }
+    }
+
+    if (colKey == BackupCollectionCatalog.tasks) {
+      final createdBy = rec['createdBy']?.toString().trim() ?? '';
+      final assigneeId = rec['assigneeId']?.toString().trim() ?? '';
+      if (createdBy.isNotEmpty &&
+          createdBy != cleanOwner &&
+          assigneeId != cleanOwner) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Filters out foreign-member/family records and strips secret fields across
+  /// all collections while preserving exact collection key presence.
+  static Map<String, List<Map<String, dynamic>>> sanitizeCollectionsForExport({
+    required String ownerId,
+    required Map<String, List<Map<String, dynamic>>> collections,
+  }) {
+    final out = <String, List<Map<String, dynamic>>>{};
+    void addKey(String key, List<Map<String, dynamic>> rows) {
+      out[key] = rows
+          .where((rec) => isRecordOwnedByExportOwner(ownerId, key, rec))
+          .map((rec) => sanitizeExportRecord(key, rec))
+          .toList();
+    }
+
+    for (final key in BackupCollectionCatalog.allKeys) {
+      final list = collections[key];
+      if (list != null) {
+        addKey(key, list);
+      }
+    }
+    for (final entry in collections.entries) {
+      if (!out.containsKey(entry.key)) {
+        addKey(entry.key, entry.value);
+      }
+    }
+    return out;
+  }
+
+  static dynamic _canonicalSortValue(dynamic value) {
+    if (value is Map) {
+      final sortedKeys = value.keys.map((k) => k.toString()).toList()..sort();
+      return <String, dynamic>{
+        for (final k in sortedKeys) k: _canonicalSortValue(value[k]),
+      };
+    }
+    if (value is List) {
+      return value.map(_canonicalSortValue).toList();
+    }
+    return value;
+  }
+
+  /// Cross-platform canonical SHA-256 checksum over the exported collections map.
+  static String computeCollectionsChecksum(Map<String, dynamic> collections) {
+    final canonical = _canonicalSortValue(collections);
+    return crypto_pkg.sha256
+        .convert(utf8.encode(jsonEncode(canonical)))
+        .toString();
+  }
+
   static const List<int> _hkdfEncInfo = <int>[
     108,
     105,
@@ -139,12 +318,18 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     String? passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
     bool allowPlaintextExport = false,
   }) => createArchiveAsync(
     ownerId: ownerId,
     collections: collections,
     passphrase: passphrase,
     exportedAtOverride: exportedAtOverride,
+    timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+    completenessOverride: completenessOverride,
+    originScope: originScope,
     allowPlaintextExport: allowPlaintextExport,
   );
 
@@ -153,12 +338,18 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     String? passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
     bool allowPlaintextExport = false,
   }) => createArchiveSync(
     ownerId: ownerId,
     collections: collections,
     passphrase: passphrase,
     exportedAtOverride: exportedAtOverride,
+    timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+    completenessOverride: completenessOverride,
+    originScope: originScope,
     allowPlaintextExport: allowPlaintextExport,
   );
 
@@ -177,6 +368,9 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     String? passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
     bool allowPlaintextExport = false,
   }) async {
     final cleanPass = (passphrase ?? '').trim();
@@ -186,6 +380,9 @@ class BackupArchiveCodec {
         collections: collections,
         passphrase: cleanPass,
         exportedAtOverride: exportedAtOverride,
+        timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+        completenessOverride: completenessOverride,
+        originScope: originScope,
         allowPlaintextExport: allowPlaintextExport,
       );
     }
@@ -202,6 +399,9 @@ class BackupArchiveCodec {
         collections: clonedCollections,
         passphrase: cleanPass,
         exportedAtOverride: exportedAtOverride,
+        timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+        completenessOverride: completenessOverride,
+        originScope: originScope,
       ),
     );
   }
@@ -241,11 +441,18 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     required String passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
   }) async {
     final canonicalData = _buildCanonicalPayloadData(
       ownerId: ownerId,
       collections: collections,
       exportedAtOverride: exportedAtOverride,
+      timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+      completenessOverride: completenessOverride,
+      originScope: originScope,
+      encrypted: true,
     );
     final payloadJson = jsonEncode(canonicalData);
     final payloadBytes = Uint8List.fromList(utf8.encode(payloadJson));
@@ -310,36 +517,69 @@ class BackupArchiveCodec {
     required String ownerId,
     required Map<String, List<Map<String, dynamic>>> collections,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
+    bool encrypted = true,
   }) {
-    final exportedAt = (exportedAtOverride ?? DateTime.now()).toUtc();
-    final canonicalCollections = <String, dynamic>{};
+    final refTime = exportedAtOverride ?? DateTime.now();
+    final exportedAt = refTime.toUtc();
+    final tzOffsetMinutes =
+        timezoneOffsetMinutesOverride ?? refTime.timeZoneOffset.inMinutes;
 
     // Preserve ONLY collections explicitly present in `collections` so partial
-    // backups never masquerade as full wipes of omitted collections.
-    for (final key in BackupCollectionCatalog.allKeys) {
-      final list = collections[key];
-      if (list != null) {
-        canonicalCollections[key] = list
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-      }
-    }
-    for (final entry in collections.entries) {
-      if (!canonicalCollections.containsKey(entry.key)) {
-        canonicalCollections[entry.key] = entry.value
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-      }
-    }
-
-    final isFullOwnerBackup = BackupCollectionCatalog.allKeys.every(
-      canonicalCollections.containsKey,
+    // backups never masquerade as full wipes of omitted collections, while
+    // stripping secret/credential fields and excluding foreign/family records.
+    final sanitizedCols = sanitizeCollectionsForExport(
+      ownerId: ownerId,
+      collections: collections,
     );
+    final canonicalCollections = <String, dynamic>{
+      for (final entry in sanitizedCols.entries) entry.key: entry.value,
+    };
+    final collectionCounts = <String, int>{
+      for (final entry in sanitizedCols.entries) entry.key: entry.value.length,
+    };
+
+    final isFullOwnerBackup = completenessOverride == 'full'
+        ? true
+        : (completenessOverride == 'partial'
+              ? false
+              : BackupCollectionCatalog.allKeys.every(
+                  canonicalCollections.containsKey,
+                ));
+    final completeness = isFullOwnerBackup ? 'full' : 'partial';
+    final collectionsChecksum = computeCollectionsChecksum(
+      canonicalCollections,
+    );
+    final manifest = BackupManifest(
+      schemaVersion: currentSchemaVersion,
+      ownerId: ownerId,
+      createdAtUtc: exportedAt,
+      timezoneOffsetMinutes: tzOffsetMinutes,
+      collectionCounts: collectionCounts,
+      checksum: collectionsChecksum,
+      currencyCode: 'VND',
+      attachmentsIncluded: false,
+      completeness: completeness,
+      originScope: originScope,
+      encrypted: encrypted,
+    );
+
     return <String, dynamic>{
       'schemaVersion': currentSchemaVersion,
       'ownerId': ownerId,
+      'createdAtUtc': exportedAt.toIso8601String(),
       'exportedAtUtc': exportedAt.toIso8601String(),
+      'timezoneOffsetMinutes': tzOffsetMinutes,
+      'currencyCode': 'VND',
+      'attachmentsIncluded': false,
+      'completeness': completeness,
+      'originScope': originScope,
       'archiveKind': isFullOwnerBackup ? 'full_owner_backup' : 'partial_backup',
+      'collectionCounts': collectionCounts,
+      'checksum': collectionsChecksum,
+      'manifest': manifest.toJson(),
       'limitations': BackupCollectionCatalog.defaultLimitationsVi,
       'collections': canonicalCollections,
     };
@@ -350,6 +590,9 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     String? passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
     bool allowPlaintextExport = false,
   }) {
     final cleanPass = (passphrase ?? '').trim();
@@ -363,6 +606,10 @@ class BackupArchiveCodec {
       ownerId: ownerId,
       collections: collections,
       exportedAtOverride: exportedAtOverride,
+      timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+      completenessOverride: completenessOverride,
+      originScope: originScope,
+      encrypted: cleanPass.isNotEmpty,
     );
     final payloadJson = jsonEncode(canonicalData);
     final payloadBytes = utf8.encode(payloadJson);
@@ -504,6 +751,27 @@ class BackupArchiveCodec {
         .convert(utf8.encode(jsonEncode(normalizedCols)))
         .toString();
 
+    final legacyCounts = <String, int>{
+      for (final key in legacyPresentKeys)
+        key: (normalizedCols[key] ?? const []).length,
+    };
+    final legacyManifest = BackupManifest(
+      schemaVersion: legacy.summary.schemaVersion,
+      ownerId: legacy.summary.ownerId,
+      createdAtUtc: legacy.summary.exportedAt.toUtc(),
+      timezoneOffsetMinutes: 0,
+      collectionCounts: legacyCounts,
+      checksum: legacyPayloadSha,
+      currencyCode: 'VND',
+      attachmentsIncluded: false,
+      completeness:
+          BackupCollectionCatalog.allKeys.every(legacyPresentKeys.contains)
+          ? 'full'
+          : 'partial',
+      originScope: 'owner_personal',
+      encrypted: legacy.summary.wasEncrypted,
+    );
+
     final warnings = <String>[
       'Định dạng sao lưu cũ (v${legacy.summary.schemaVersion}) — chỉ hỗ trợ đọc để khôi phục; hãy xuất lại bản sao lưu v$currentFormatVersion (AES-256-GCM).',
       if (!legacy.summary.wasEncrypted) plaintextExportWarningVi,
@@ -522,6 +790,7 @@ class BackupArchiveCodec {
       collections: normalizedCols,
       presentCollectionKeys: legacyPresentKeys,
       warnings: warnings,
+      manifest: legacyManifest,
     );
   }
 
@@ -530,12 +799,18 @@ class BackupArchiveCodec {
     required Map<String, List<Map<String, dynamic>>> collections,
     String? passphrase,
     DateTime? exportedAtOverride,
+    int? timezoneOffsetMinutesOverride,
+    String? completenessOverride,
+    String originScope = 'owner_personal',
     bool allowPlaintextExport = false,
   }) => const BackupArchiveCodec().createArchiveSync(
     ownerId: ownerId,
     collections: collections,
     passphrase: passphrase,
     exportedAtOverride: exportedAtOverride,
+    timezoneOffsetMinutesOverride: timezoneOffsetMinutesOverride,
+    completenessOverride: completenessOverride,
+    originScope: originScope,
     allowPlaintextExport: allowPlaintextExport,
   );
 
@@ -958,6 +1233,22 @@ class BackupArchiveCodec {
         ? Map<String, dynamic>.from(payloadMap['collections'] as Map)
         : const <String, dynamic>{};
 
+    final computedCollectionsChecksum = computeCollectionsChecksum(rawCols);
+    final rawManifest = payloadMap['manifest'] is Map
+        ? Map<String, dynamic>.from(payloadMap['manifest'] as Map)
+        : null;
+    final expectedColChecksum =
+        (payloadMap['checksum'] ?? rawManifest?['checksum'] ?? '')
+            .toString()
+            .trim();
+    if (schemaVer >= 4 &&
+        expectedColChecksum.isNotEmpty &&
+        expectedColChecksum != computedCollectionsChecksum) {
+      throw const FormatException(
+        'Checksum dữ liệu trong manifest không khớp — từ chối nhập tệp bị sửa đổi.',
+      );
+    }
+
     final presentKeys = <String>{
       for (final key in rawCols.keys) key.toString(),
     };
@@ -979,11 +1270,59 @@ class BackupArchiveCodec {
         : BackupCollectionCatalog.defaultLimitationsVi;
 
     final exportedAt =
-        DateTime.tryParse((payloadMap['exportedAtUtc'] ?? '').toString()) ??
-        DateTime.fromMillisecondsSinceEpoch(0);
+        DateTime.tryParse(
+          (payloadMap['createdAtUtc'] ?? payloadMap['exportedAtUtc'] ?? '')
+              .toString(),
+        ) ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+
+    final tzOffsetMinutes =
+        (payloadMap['timezoneOffsetMinutes'] as num?)?.toInt() ??
+        (rawManifest?['timezoneOffsetMinutes'] as num?)?.toInt() ??
+        0;
+    final rawCompleteness =
+        (payloadMap['completeness'] ?? rawManifest?['completeness'] ?? '')
+            .toString()
+            .trim();
+    final completeness =
+        rawCompleteness == 'full' || rawCompleteness == 'partial'
+        ? rawCompleteness
+        : (BackupCollectionCatalog.allKeys.every(presentKeys.contains)
+              ? 'full'
+              : 'partial');
+    final countsMap = <String, int>{
+      for (final key in presentKeys) key: (collections[key] ?? const []).length,
+    };
+    final claimedAttachmentsIncluded =
+        payloadMap['attachmentsIncluded'] == true ||
+        rawManifest?['attachmentsIncluded'] == true;
+
+    final manifest = BackupManifest(
+      schemaVersion: schemaVer,
+      ownerId: (payloadMap['ownerId'] ?? '').toString(),
+      createdAtUtc: exportedAt.toUtc(),
+      timezoneOffsetMinutes: tzOffsetMinutes,
+      collectionCounts: countsMap,
+      checksum: expectedColChecksum.isNotEmpty
+          ? expectedColChecksum
+          : computedCollectionsChecksum,
+      currencyCode:
+          (payloadMap['currencyCode'] ?? rawManifest?['currencyCode'] ?? 'VND')
+              .toString(),
+      attachmentsIncluded: false,
+      completeness: completeness,
+      originScope:
+          (payloadMap['originScope'] ??
+                  rawManifest?['originScope'] ??
+                  'owner_personal')
+              .toString(),
+      encrypted: isEncrypted,
+    );
 
     final warnings = <String>[
       ...extraWarnings,
+      if (claimedAttachmentsIncluded)
+        'Bản sao lưu đánh dấu kèm tệp đính kèm nhưng tệp JSON chỉ chứa metadata tài liệu (attachmentsIncluded: false).',
       if (schemaVer < currentSchemaVersion)
         'Đã tự động nâng cấp cấu trúc dữ liệu từ v$schemaVer lên v$currentSchemaVersion.',
     ];
@@ -1002,6 +1341,7 @@ class BackupArchiveCodec {
       limitationsVi: limitations.isEmpty
           ? BackupCollectionCatalog.defaultLimitationsVi
           : limitations,
+      manifest: manifest,
     );
   }
 

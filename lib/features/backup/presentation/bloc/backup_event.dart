@@ -17,6 +17,38 @@ final class BackupSummaryRequested extends BackupEvent {
   List<Object?> get props => [userId];
 }
 
+final class BackupPendingCheckpointChecked extends BackupEvent {
+  final String userId;
+  const BackupPendingCheckpointChecked(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
+final class BackupPendingCheckpointRollbackRequested extends BackupEvent {
+  final String userId;
+  const BackupPendingCheckpointRollbackRequested(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
+final class BackupPendingCheckpointDismissed extends BackupEvent {
+  final String userId;
+  const BackupPendingCheckpointDismissed(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
+final class BackupRestoreHistoryRequested extends BackupEvent {
+  final String userId;
+  const BackupRestoreHistoryRequested(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
 final class BackupExportJsonRequested extends BackupEvent {
   final String userId;
   final String passphrase;
