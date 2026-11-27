@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T22:04:26+07:00
+- **Generated:** 2026-11-27T22:41:03+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `e44f52035e67f541fc387128d8861a2c4ea55a47`
-- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `20` · VERIFIED_AUTOMATED: `154`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `804d60d6c8920a41b0edb90279fef76facc50a39`
+- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `6` · VERIFIED_AUTOMATED: `168`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -129,8 +129,8 @@
 | **X02.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rules deny-by-default | `44684ad` | V3274-BASELINE-GATE |
 | **X02.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backend authorization | `44684ad` | V3274-BASELINE-GATE |
 | **X02.04** | W6 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | App Check, quota và abuse | `-` | SEC-07: Play Integrity App Check enforcement requires live Firebase Console attestation monitoring |
-| **X02.05** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Secret và key management | `-` | — |
-| **X02.06** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Network/input/SDK boundary | `-` | — |
+| **X02.05** | W6 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Secret và key management | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X02.06** | W6 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Network/input/SDK boundary | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuẩn hóa command và ledger event | `55e4a64` | GATE-20261127-174145-FULL |
 | **X03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invariants & atomicity | `44684ad` | V3274-BASELINE-GATE |
 | **X03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration & reconcile | `55e4a64` | GATE-20261127-174145-FULL |
@@ -143,7 +143,7 @@
 | **X05.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data inventory/retention | `6322d34` | GATE-20261127-154111-FAST |
 | **X05.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration pipeline | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X05.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Durable deletion coordinator | `44684ad` | V3274-BASELINE-GATE |
-| **X05.04** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Retention cleanup và portability | `-` | — |
+| **X05.04** | W6 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Retention cleanup và portability | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X06.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto ADR | `44684ad` | V3274-BASELINE-GATE |
 | **X06.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Native key & secret handling | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X06.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Atomic file operations | `2f50b46` | GATE-20261127-183528-FLUTTER |
@@ -175,21 +175,21 @@
 | **X11.04** | W4 | P1 | 3 | qa | `VERIFIED_AUTOMATED` | 7 | 0 | Coverage quality | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X11.05** | W7 | P1 | 3 | qa | `BLOCKED` | UNKNOWN | 0 | Device testing & UAT | `-` | QA-02: Physical multi-OEM / 16KB page-size device testing requires attached hardware |
 | **X12.01** | W0 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Reproducible baseline pipeline | `6322d34` | GATE-20261127-154111-FAST |
-| **X12.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Supply chain security | `-` | — |
-| **X12.03** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | APK static/dynamic scan | `-` | — |
+| **X12.02** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Supply chain security | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X12.03** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 7 | 0 | APK static/dynamic scan | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X12.04** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Signed release pipeline | `-` | REL-01: Signed CI release pipeline requires owner-provisioned keystore secrets |
 | **X12.05** | W7 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | CI evidence & regression prevention | `-` | — |
-| **X13.01** | W6 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Environment isolation | `-` | — |
-| **X13.02** | W6 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Compatibility plan | `-` | — |
+| **X13.01** | W6 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Environment isolation | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X13.02** | W6 | P0 | 5 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Compatibility plan | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X13.03** | W6 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Staging execution | `-` | MIG-01: Requires owner-approved Firebase Staging project ID & deploy authorization |
 | **X13.04** | W6 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Production rollout (approval only) | `-` | MIG-01: Production Firebase deployment strictly requires explicit owner approval |
-| **X14.01** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Policy review theo ngày | `-` | — |
-| **X14.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Privacy docs & disclosures | `-` | — |
+| **X14.01** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Policy review theo ngày | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X14.02** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Privacy docs & disclosures | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
 | **X14.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Release artifact check | `-` | — |
 | **X14.04** | W7 | P1 | 3 | release | `BLOCKED` | UNKNOWN | 0 | Store listing & reviewer path | `-` | PRIV-02: Store listing, Data Safety form, and reviewer test account require Play Console access |
 | **X14.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release decision & rollout | `-` | REL-01 / PRIV-02: Production publish requires all G01..G15 PASS and explicit owner go-ahead |
-| **X15.01** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Structured telemetry | `-` | — |
-| **X15.02** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Monitoring & alerts | `-` | — |
-| **X15.03** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Incident runbook | `-` | — |
-| **X15.04** | W6 | P1 | 3 | release | `OPEN` | UNKNOWN | 0 | Cost and capacity | `-` | — |
-| **X15.05** | W6 | P2 | 1 | release | `OPEN` | UNKNOWN | 0 | Support & lifecycle | `-` | — |
+| **X15.01** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 9 | 0 | Structured telemetry | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X15.02** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Monitoring & alerts | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X15.03** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Incident runbook | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X15.04** | W6 | P1 | 3 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Cost and capacity | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |
+| **X15.05** | W6 | P2 | 1 | release | `VERIFIED_AUTOMATED` | 8 | 0 | Support & lifecycle | `804d60d` | GATE-20261127-222609-BACKEND, GATE-20261127-223641-FLUTTER |

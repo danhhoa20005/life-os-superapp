@@ -1,11 +1,11 @@
 # LIFE OS — EVIDENCE-BASED SCORECARD (Rubric E4)
 
-- **Generated:** 2026-11-27T22:04:26+07:00
-- **HEAD:** `agy/v3.27.4-security-stabilization` @ `e44f52035e67f541fc387128d8861a2c4ea55a47`
+- **Generated:** 2026-11-27T22:41:03+07:00
+- **HEAD:** `agy/v3.27.4-security-stabilization` @ `804d60d6c8920a41b0edb90279fef76facc50a39`
 - **Release Decision:** **`BETA_ONLY / HOLD_PRODUCTION_RELEASE`**
-- **Scored Subset Average (E4 Weighted):** `7.89/10`
-- **Verified Coverage:** `82.35%` (`504/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
-- **Open P0:** `6` | **Blocked P0:** `4`
+- **Scored Subset Average (E4 Weighted):** `7.95/10`
+- **Verified Coverage:** `89.54%` (`548/612` severity-weighted points; unscored tasks remain `UNKNOWN`, never inflated)
+- **Open P0:** `4` | **Blocked P0:** `4`
 
 ## Wave Progress (W0–W7)
 
@@ -17,7 +17,7 @@
 | **W3** | 10 / 10 | 0 | 0 |
 | **W4** | 77 / 79 | 0 | 2 |
 | **W5** | 17 / 19 | 0 | 2 |
-| **W6** | 0 / 17 | 14 | 3 |
+| **W6** | 14 / 17 | 0 | 3 |
 | **W7** | 0 / 11 | 6 | 5 |
 
 ## Module & Cross-Cutting Group Scores
@@ -43,17 +43,17 @@
 | **M17** | 6 / 8 | 0 | 2 | 75.0% | 8.33 |
 | **M18** | 5 / 5 | 0 | 0 | 100.0% | 7.89 |
 | **X01** | 5 / 5 | 0 | 0 | 100.0% | 8.0 |
-| **X02** | 3 / 6 | 0 | 1 | 62.5% | 8.0 |
+| **X02** | 5 / 6 | 0 | 1 | 87.5% | 8.29 |
 | **X03** | 4 / 4 | 0 | 0 | 100.0% | 8.0 |
 | **X04** | 5 / 5 | 0 | 0 | 100.0% | 7.67 |
-| **X05** | 3 / 4 | 0 | 0 | 83.3% | 8.0 |
+| **X05** | 4 / 4 | 0 | 0 | 100.0% | 8.17 |
 | **X06** | 4 / 4 | 0 | 0 | 100.0% | 8.0 |
 | **X07** | 5 / 5 | 0 | 0 | 100.0% | 8.26 |
 | **X08** | 4 / 4 | 0 | 0 | 100.0% | 8.6 |
 | **X09** | 7 / 7 | 0 | 1 | 100.0% | 7.67 |
 | **X10** | 5 / 5 | 0 | 1 | 100.0% | 5.23 |
 | **X11** | 4 / 5 | 0 | 1 | 85.7% | 7.28 |
-| **X12** | 1 / 5 | 0 | 1 | 26.3% | 8.0 |
-| **X13** | 0 / 4 | 2 | 2 | 0.0% | UNKNOWN |
-| **X14** | 0 / 5 | 1 | 2 | 0.0% | UNKNOWN |
-| **X15** | 0 / 5 | 0 | 0 | 0.0% | UNKNOWN |
+| **X12** | 3 / 5 | 0 | 1 | 57.9% | 8.0 |
+| **X13** | 2 / 4 | 0 | 2 | 55.6% | 9.0 |
+| **X14** | 2 / 5 | 1 | 2 | 31.6% | 9.0 |
+| **X15** | 5 / 5 | 0 | 0 | 100.0% | 8.23 |

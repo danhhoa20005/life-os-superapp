@@ -88,7 +88,7 @@ kLifeOsPermissionCoordinatorMatrix = <PermissionCoordinatorSpec>[
     permissionKey: 'notifications',
     androidPermissions: 'android.permission.POST_NOTIFICATIONS',
     purposeVi:
-        'Hiển thị nhắc nhở lịch hẹn, uống nước, uống thuốc và thông báo biến động ngân hàng.',
+        'Hiển thị nhắc nhở lịch hẹn, công việc, hạn hóa đơn/bảo dưỡng xe và thông báo biến động ngân hàng.',
     requirementTier: PermissionRequirementTier.optionalEnhanced,
     fallbackBehaviorVi:
         'Ghi nhận nhắc nhở và đồng bộ dữ liệu trong app; hiển thị thẻ nhắc trên màn hình Hôm nay.',

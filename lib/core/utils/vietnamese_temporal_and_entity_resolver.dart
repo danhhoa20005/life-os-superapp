@@ -68,6 +68,45 @@ abstract final class ClauseSafetyScreener {
     caseSensitive: false,
     unicode: true,
   );
+  static final RegExp _multiSpaceRegex = RegExp(r'\s+');
+  static final RegExp _cancelTxPrefixRegex = RegExp(
+    r'^(?:huy|xoa|bo|hoan\s+tac)\s+(?:giao\s+dich|khoan\s+chi|khoan\s+thu|but\s+toan)\b',
+  );
+  static final RegExp _negRecordLowerRegex = RegExp(
+    r'(?:^|\b)(?:đừng|khong|chua|ko)\s+(?:ghi|lưu|luu|tính|tinh|tạo|tao|thêm|them|nhập|nhap|lên|len)\b',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _negRecordAsciiRegex = RegExp(
+    r'(?:^|\b)(?:dung|khong|ko)\s+(?:ghi|luu|tinh|tao|them|nhap)\s+(?:khoan|giao\s+dich|cai\s+nay|muc\s+nay)\b',
+  );
+  static final RegExp _skipTxAsciiRegex = RegExp(
+    r'\bbo\s+qua\s+(?:khoan|giao\s+dich)\b',
+  );
+  static final RegExp _negVerbAsciiRegex = RegExp(
+    r'\b(?:khong|chua)\s+(?:mua|tieu|chi|an|uong|do\s+xang|di|phat\s+sinh|chuyen|tra)\b',
+  );
+  static final RegExp _hypotheticalPlanRegex = RegExp(
+    r'(?:^|\b)(?:toi|minh|em|anh|bo|me|nha\s+minh)?\s*(?:du\s+dinh|dinh\s+(?:mua|chi|tra|di|sam|doi|thue|tieu|dat|chuyen|gui|vay)|sap\s+(?:mua|chi|di|doi|thue)|tinh\s+(?:mua|chi|di|doi|sam|thue)|can\s+nhac\s+(?:mua|chi|doi)|muon\s+(?:mua|doi|sam)|neu\s+(?:mua|chi|di)|gia\s+su|uoc\s+gi|len\s+ke\s+hoach\s+(?:mua|chi|di))\b',
+  );
+  static final RegExp _shouldBuyQuestionRegex = RegExp(
+    r'\bco\s+nen\s+(?:mua|chi|tra|vay|doi|di|tieu|dat)\b',
+  );
+  static final RegExp _advisoryQuestionRegex = RegExp(
+    r'\b(?:co\s+nen|co\s+(?:dat|re|hop\s+ly|tot|on)\s+khong|bao\s+nhieu\s+(?:tien|phan\s+tram)|nen\s+mua|duoc\s+khong)\b',
+  );
+  static final RegExp _actionVerbRegex = RegExp(
+    r'\b(?:mua|an|uong|chi|tra|thanh\s+toan|do\s+xang|di|nhan|cong|thuong|luong|chuyen|rut|hoan\s+tien|nap)\b',
+  );
+  static final RegExp _balanceInquiryRegex = RegExp(
+    r'(?:^|\b)(?:con|so\s+du|hien\s+con|hien\s+co|dang\s+co)\s+.+\b(?:trong\s+(?:tai\s+khoan|vi|the)|kha\s+dung)\b',
+  );
+  static final RegExp _overviewQueryWordRegex = RegExp(
+    r'\b(?:bao\s+nhieu|tong\s+(?:chi|thu|so\s+du|tai\s+san)|han\s+muc|tinh\s+hinh\s+tai\s+chinh|xem\s+(?:so\s+du|bao\s+cao|tong\s+chi))\b',
+  );
+  static final RegExp _concreteAmountRegex = RegExp(
+    r'\d+\s*(?:k|tr|trieu|cu|nghin|ngan|d|vnd)\b',
+  );
 
   static ClauseSafetyResult screenClause(String rawClause) {
     final trimmed = rawClause.trim();
@@ -81,12 +120,10 @@ abstract final class ClauseSafetyScreener {
     final lower = trimmed.toLowerCase();
     final ascii = FinancialTextNormalizer.stripVnAccents(
       trimmed,
-    ).replaceAll(RegExp(r'\s+'), ' ').trim();
+    ).replaceAll(_multiSpaceRegex, ' ').trim();
 
     // 1. Cancellation / explicit do-not-record negation
-    if (RegExp(
-      r'^(?:huy|xoa|bo|hoan\s+tac)\s+(?:giao\s+dich|khoan\s+chi|khoan\s+thu|but\s+toan)\b',
-    ).hasMatch(ascii)) {
+    if (_cancelTxPrefixRegex.hasMatch(ascii)) {
       return const ClauseSafetyResult.blocked(
         status: ClauseSafetyStatus.blockedNegated,
         reasonVi:
@@ -96,18 +133,10 @@ abstract final class ClauseSafetyScreener {
 
     // Accented "đừng" OR unambiguous negation ("không/chưa/đừng" + recording or spending verb).
     // Preserves "cà phê không đường 30k" and "dùng bữa 50k"!
-    if (RegExp(
-          r'(?:^|\b)(?:đừng|khong|chua|ko)\s+(?:ghi|lưu|luu|tính|tinh|tạo|tao|thêm|them|nhập|nhap|lên|len)\b',
-          caseSensitive: false,
-          unicode: true,
-        ).hasMatch(lower) ||
-        RegExp(
-          r'(?:^|\b)(?:dung|khong|ko)\s+(?:ghi|luu|tinh|tao|them|nhap)\s+(?:khoan|giao\s+dich|cai\s+nay|muc\s+nay)\b',
-        ).hasMatch(ascii) ||
-        RegExp(r'\bbo\s+qua\s+(?:khoan|giao\s+dich)\b').hasMatch(ascii) ||
-        RegExp(
-          r'\b(?:khong|chua)\s+(?:mua|tieu|chi|an|uong|do\s+xang|di|phat\s+sinh|chuyen|tra)\b',
-        ).hasMatch(ascii)) {
+    if (_negRecordLowerRegex.hasMatch(lower) ||
+        _negRecordAsciiRegex.hasMatch(ascii) ||
+        _skipTxAsciiRegex.hasMatch(ascii) ||
+        _negVerbAsciiRegex.hasMatch(ascii)) {
       return const ClauseSafetyResult.blocked(
         status: ClauseSafetyStatus.blockedNegated,
         reasonVi:
@@ -134,12 +163,8 @@ abstract final class ClauseSafetyScreener {
         ascii.contains('tao ngan sach') ||
         ascii.contains('dat ngan sach');
     if (!hasExplicitAllocationOrPlanCommand &&
-        (RegExp(
-              r'(?:^|\b)(?:toi|minh|em|anh|bo|me|nha\s+minh)?\s*(?:du\s+dinh|dinh\s+(?:mua|chi|tra|di|sam|doi|thue|tieu|dat|chuyen|gui|vay)|sap\s+(?:mua|chi|di|doi|thue)|tinh\s+(?:mua|chi|di|doi|sam|thue)|can\s+nhac\s+(?:mua|chi|doi)|muon\s+(?:mua|doi|sam)|neu\s+(?:mua|chi|di)|gia\s+su|uoc\s+gi|len\s+ke\s+hoach\s+(?:mua|chi|di))\b',
-            ).hasMatch(ascii) ||
-            RegExp(
-              r'\bco\s+nen\s+(?:mua|chi|tra|vay|doi|di|tieu|dat)\b',
-            ).hasMatch(ascii))) {
+        (_hypotheticalPlanRegex.hasMatch(ascii) ||
+            _shouldBuyQuestionRegex.hasMatch(ascii))) {
       return const ClauseSafetyResult.blocked(
         status: ClauseSafetyStatus.blockedHypothetical,
         reasonVi:
@@ -150,9 +175,7 @@ abstract final class ClauseSafetyScreener {
     // 4. Question without execution command ("Có nên mua điện thoại 15tr không?", "Mua cái này có đắt không?")
     final hasQuestionMark = trimmed.endsWith('?');
     final hasAdvisoryQuestionPattern =
-        RegExp(
-          r'\b(?:co\s+nen|co\s+(?:dat|re|hop\s+ly|tot|on)\s+khong|bao\s+nhieu\s+(?:tien|phan\s+tram)|nen\s+mua|duoc\s+khong)\b',
-        ).hasMatch(ascii) ||
+        _advisoryQuestionRegex.hasMatch(ascii) ||
         (hasQuestionMark && !_explicitActionCommandPrefix.hasMatch(lower));
     if (hasAdvisoryQuestionPattern &&
         !lower.contains('chia ') &&
@@ -165,13 +188,8 @@ abstract final class ClauseSafetyScreener {
     }
 
     // 5. Pure balance inquiry/statement ("còn 2 triệu trong tài khoản", "số dư hiện còn 5tr")
-    final hasActionVerb = RegExp(
-      r'\b(?:mua|an|uong|chi|tra|thanh\s+toan|do\s+xang|di|nhan|cong|thuong|luong|chuyen|rut|hoan\s+tien|nap)\b',
-    ).hasMatch(ascii);
-    if (!hasActionVerb &&
-        RegExp(
-          r'(?:^|\b)(?:con|so\s+du|hien\s+con|hien\s+co|dang\s+co)\s+.+\b(?:trong\s+(?:tai\s+khoan|vi|the)|kha\s+dung)\b',
-        ).hasMatch(ascii)) {
+    final hasActionVerb = _actionVerbRegex.hasMatch(ascii);
+    if (!hasActionVerb && _balanceInquiryRegex.hasMatch(ascii)) {
       return const ClauseSafetyResult.blocked(
         status: ClauseSafetyStatus.blockedBalanceInquiry,
         reasonVi:
@@ -183,17 +201,13 @@ abstract final class ClauseSafetyScreener {
   }
 
   static bool _looksLikeFinancialOverviewQuery(String ascii) {
-    final hasQueryWord = RegExp(
-      r'\b(?:bao\s+nhieu|tong\s+(?:chi|thu|so\s+du|tai\s+san)|han\s+muc|tinh\s+hinh\s+tai\s+chinh|xem\s+(?:so\s+du|bao\s+cao|tong\s+chi))\b',
-    ).hasMatch(ascii);
+    final hasQueryWord = _overviewQueryWordRegex.hasMatch(ascii);
     if (!hasQueryWord) return false;
     // Exclude commands that explicitly create a transaction with a known amount
     if (ascii.contains(' gom ') || ascii.contains(' chia ')) {
       return false;
     }
-    final hasConcreteAmount = RegExp(
-      r'\d+\s*(?:k|tr|trieu|cu|nghin|ngan|d|vnd)\b',
-    ).hasMatch(ascii);
+    final hasConcreteAmount = _concreteAmountRegex.hasMatch(ascii);
     return !hasConcreteAmount ||
         ascii.contains('bao nhieu') ||
         ascii.startsWith('xem ') ||
@@ -314,6 +328,42 @@ abstract final class VietnameseTemporalAndEntityResolver {
     return _nonCurrencyUnitAfterNumber.hasMatch(after);
   }
 
+  static final RegExp _sepDotCommaRegex = RegExp(r'[.,]');
+  static final RegExp _digitsOnlyRegex = RegExp(r'^\d+$');
+  static final RegExp _transferWalletRegex = RegExp(
+    r'\btu\s+([a-z0-9\s]{2,24}?)\s+(?:sang|qua|vao|den)\s+([a-z0-9\s]{2,24})\b',
+  );
+  static final RegExp _locationRegex = RegExp(
+    r'(?:tại|ở)\s+([A-Za-zÀ-ỹ0-9\s.,-]{2,40}?)(?=$|,|;|\bvà\b|\blúc\b|\bvào\b)',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final List<(String, RegExp)> _precompiledVehiclePatterns =
+      _vehicleKeywords
+          .map((kw) {
+            final formatted = kw
+                .split(' ')
+                .map(
+                  (w) =>
+                      w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}',
+                )
+                .join(' ');
+            final pattern = RegExp(
+              '(?<![\\p{L}\\p{N}])${RegExp.escape(kw)}(?![\\p{L}\\p{N}])',
+              caseSensitive: false,
+              unicode: true,
+            );
+            return (formatted, pattern);
+          })
+          .toList(growable: false);
+  static final List<(RegExp, String)> _precompiledWalletAliasPatterns = (() {
+    final sortedKeys = _walletAliases.keys.toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    return sortedKeys
+        .map((k) => (RegExp('\\b${RegExp.escape(k)}\\b'), _walletAliases[k]!))
+        .toList(growable: false);
+  })();
+
   /// Extracts odometer reading, vehicle hint, wallet hints, and location from Vietnamese text.
   static VietnameseEntitySnapshot extractEntities(String rawText) {
     final trimmed = rawText.trim();
@@ -326,7 +376,7 @@ abstract final class VietnameseTemporalAndEntityResolver {
     final odoMatch = _odoRegex.firstMatch(trimmed);
     if (odoMatch != null) {
       final rawDigits = (odoMatch.group(1) ?? odoMatch.group(2) ?? '')
-          .replaceAll(RegExp(r'[.,]'), '');
+          .replaceAll(_sepDotCommaRegex, '');
       final parsed = int.tryParse(rawDigits);
       if (parsed != null && parsed > 0 && parsed < 2000000) {
         odoKm = parsed;
@@ -335,18 +385,9 @@ abstract final class VietnameseTemporalAndEntityResolver {
 
     // 2. Vehicle hint (model name or license plate)
     String? vehicleHint;
-    for (final kw in _vehicleKeywords) {
-      if (RegExp(
-        '(?<![\\p{L}\\p{N}])${RegExp.escape(kw)}(?![\\p{L}\\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ).hasMatch(lower)) {
-        vehicleHint = kw
-            .split(' ')
-            .map(
-              (w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}',
-            )
-            .join(' ');
+    for (final (formatted, pattern) in _precompiledVehiclePatterns) {
+      if (pattern.hasMatch(lower)) {
+        vehicleHint = formatted;
         break;
       }
     }
@@ -360,9 +401,7 @@ abstract final class VietnameseTemporalAndEntityResolver {
     // 3. Source & Destination wallet hints ("từ VCB sang MoMo", "bằng ví MoMo", "qua thẻ TCB")
     String? walletHint;
     String? destWalletHint;
-    final transferMatch = RegExp(
-      r'\btu\s+([a-z0-9\s]{2,24}?)\s+(?:sang|qua|vao|den)\s+([a-z0-9\s]{2,24})\b',
-    ).firstMatch(ascii);
+    final transferMatch = _transferWalletRegex.firstMatch(ascii);
     if (transferMatch != null) {
       walletHint = _matchWalletAlias(transferMatch.group(1)!);
       destWalletHint = _matchWalletAlias(transferMatch.group(2)!);
@@ -371,15 +410,11 @@ abstract final class VietnameseTemporalAndEntityResolver {
 
     // 4. Location hint ("tại ...", "ở ...")
     String? location;
-    final locMatch = RegExp(
-      r'(?:tại|ở)\s+([A-Za-zÀ-ỹ0-9\s.,-]{2,40}?)(?=$|,|;|\bvà\b|\blúc\b|\bvào\b)',
-      caseSensitive: false,
-      unicode: true,
-    ).firstMatch(trimmed);
+    final locMatch = _locationRegex.firstMatch(trimmed);
     if (locMatch != null) {
       final cand = locMatch.group(1)!.trim();
       if (cand.length >= 2 &&
-          !RegExp(r'^\d+$').hasMatch(cand) &&
+          !_digitsOnlyRegex.hasMatch(cand) &&
           !cand.toLowerCase().startsWith('nhà ')) {
         location = cand;
       }
@@ -395,12 +430,9 @@ abstract final class VietnameseTemporalAndEntityResolver {
   }
 
   static String? _matchWalletAlias(String ascii) {
-    // Prefer multi-word aliases first ("vi tien mat", "mb bank")
-    final sortedKeys = _walletAliases.keys.toList()
-      ..sort((a, b) => b.length.compareTo(a.length));
-    for (final k in sortedKeys) {
-      if (RegExp('\\b${RegExp.escape(k)}\\b').hasMatch(ascii)) {
-        return _walletAliases[k];
+    for (final (pattern, alias) in _precompiledWalletAliasPatterns) {
+      if (pattern.hasMatch(ascii)) {
+        return alias;
       }
     }
     return null;

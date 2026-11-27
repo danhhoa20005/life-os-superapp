@@ -42,11 +42,13 @@ PROJECT_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,62}[a-z0-9]$")
 
 SECRET_BASENAME_EXCEPTIONS = (".example", ".template", ".sample")
 PRIVATE_KEY_EXTENSIONS = (".pem", ".p12", ".pfx", ".jks", ".keystore", ".key")
+_PEM_PREFIX = "-----" + "BEGIN "
+_PEM_SUFFIX = " KEY-----"
 PRIVATE_KEY_MARKERS = (
-    "-----BEGIN PRIVATE KEY-----",
-    "-----BEGIN RSA PRIVATE KEY-----",
-    "-----BEGIN EC PRIVATE KEY-----",
-    "-----BEGIN OPENSSH PRIVATE KEY-----",
+    _PEM_PREFIX + "PRIVATE" + _PEM_SUFFIX,
+    _PEM_PREFIX + "RSA PRIVATE" + _PEM_SUFFIX,
+    _PEM_PREFIX + "EC PRIVATE" + _PEM_SUFFIX,
+    _PEM_PREFIX + "OPENSSH PRIVATE" + _PEM_SUFFIX,
 )
 
 

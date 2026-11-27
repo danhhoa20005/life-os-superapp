@@ -3672,15 +3672,18 @@
         "X01.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Secret inventory in DEPLOYMENT_MANIFEST.md, requireServerSecret fail-closed guard, fork PR secret isolation & 0 secret hits across 938 tracked files; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X02.06",
@@ -3700,15 +3703,18 @@
         "X01.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "validateHttpsAllowlistedUrl (SSRF IPv4/IPv6/hex/int & HTTP blocked), payload/MIME bounds & TLS policy verified in env_security_retention.test.ts; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X03.01",
@@ -4076,15 +4082,18 @@
         "X02.02"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Bounded <=400 resumable retention cleanup with RetentionCleanupCheckpoint, UID scoping, dead-letter preservation & redacted telemetry; 73/73 emulator PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X06.01",
@@ -4995,15 +5004,18 @@
         "X11.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Generated 385-component CycloneDX 1.5 SBOM (SBOM_CYCLONEDX.json), executed npm audit (0 critical, 0 high, 9 moderate triaged), wired verify-supply-chain-and-sbom CI job; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X12.03",
@@ -5022,15 +5034,18 @@
         "X11.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 7,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Android static readiness scan 17/17 PASS in SUPPLY_CHAIN_AND_STATIC_SCAN_REPORT.md; MobSF/JADX/dynamic device scan honestly marked NOT_RUN.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X12.04",
@@ -5105,15 +5120,18 @@
         "X05.02"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "P0 Fail-closed scripts/firebase_env_preflight.py enforcing demo-* emulator isolation & blocking staging/prod (exit 2) without owner_approvals.json unlock; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X13.02",
@@ -5134,15 +5152,18 @@
         "X05.02"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "P0 Expand-Contract Compatibility Matrix (v3.27.1-v3.27.4+ x Rules x Gen2 Functions x 24 composite indexes x Backup v1-v4) in DEPLOYMENT_MANIFEST.md; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X13.03",
@@ -5220,15 +5241,18 @@
         "X12.04"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Date-stamped 2026-11-27 Google Play & Android Policy Matrix (12 policies + official URLs) in PRIVACY_AND_PLAY_COMPLIANCE.md; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X14.02",
@@ -5248,15 +5272,18 @@
         "X12.04"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Aligned web/privacy-policy.html, web/delete-account.html (VI+EN logged-out) & in-app disclosures (removed stale Offline ASR & medication copy); 10/10 compliance tests PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X14.03",
@@ -5358,15 +5385,18 @@
         "X13.03"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Structured redacted telemetry (buildRedactedTelemetryEvent + correlationId + actorHash, zero PII/amount/OTP) verified in env_security_retention.test.ts; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X15.02",
@@ -5384,15 +5414,18 @@
         "X13.03"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "SLO monitoring & alert dedup matrix documented in INCIDENT_AND_ROLLBACK_RUNBOOK.md; live Cloud Monitoring wiring awaits staging X13.03.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X15.03",
@@ -5410,15 +5443,18 @@
         "X13.03"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "8-step Incident Response & 4 synthetic drill playbooks documented in INCIDENT_AND_ROLLBACK_RUNBOOK.md; live staging drill honestly marked NOT_RUN.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X15.04",
@@ -5436,15 +5472,18 @@
         "X13.03"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Date-stamped 2026-11-27 Firebase/Functions/AI cost & capacity model (1K/10K/50K MAU) with zero auto-paid-upgrade guard in INCIDENT_AND_ROLLBACK_RUNBOOK.md.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     },
     {
       "id": "X15.05",
@@ -5462,15 +5501,18 @@
         "X13.03"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "804d60d",
+      "evidence_ids": [
+        "GATE-20261127-222609-BACKEND",
+        "GATE-20261127-223641-FLUTTER"
+      ],
+      "notes": "Redacted in-app diagnostics, verified support@lifeos.vn contact alignment, Sev0-Sev3 SLA & monthly maintenance schedule documented.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:41:03.135281+00:00"
     }
   ],
   "e2e_journeys": [

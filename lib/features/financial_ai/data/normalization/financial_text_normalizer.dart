@@ -509,67 +509,93 @@ class FinancialTextNormalizer {
     unicode: true,
   );
 
+  static final RegExp _spokenHalfMilRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:triệu|trieu|củ|cu)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenHalfXiRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+xị(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenHalfLitRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:lít|lit)(?![\p{L}\p{N}])(?!(?:\s+(?:xăng|xang|dầu|dau|nước|nuoc|sữa|sua|bia|rượu|ruou|cồn|ml|gas)(?![\p{L}\p{N}])))',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenHundredHalfUnitRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(1|2|3|4|5|6|7|8|9|một|mot|hai|ba|bốn|bon|tư|tu|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s+(?:trăm|tram)\s+(?:rưỡi|ruoi)(?:\s*(?:nghìn|nghin|ngàn|ngan|cành|canh|nhành|nhanh))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenBareHundredHalfUnitRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:trăm|tram)\s+(?:rưỡi|ruoi)(?:\s*(?:nghìn|nghin|ngàn|ngan|cành|canh|nhành|nhanh))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenUnitWordPattern = RegExp(
+    r'(?<![\p{L}\p{N}])((?:(?:không|khong|một|mot|mốt|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|nhăm|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi|mươi|trăm|tram|linh|lẻ|le)\s+){1,6})(triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|xị|xi|cành|canh|nhành|nhanh|chục|chuc|lít|lit)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenBankFollowRegex = RegExp(
+    r'^(?:hàng|hang)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenMilHalfRegex = RegExp(
+    r'(?<!\d)(\d+)\s*(?:triệu|trieu|tr|củ|cu)\s*(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenBareMilHalfRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:triệu|trieu|củ|cu)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenXiRegex = RegExp(
+    r'(?<!\d)(\d+)(?:[.,](\d))?\s*(?:xị|xi)(?:\s*(rưỡi|ruoi))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenCanhRegex = RegExp(
+    r'(?<!\d)(\d+)\s*(?:cành|canh|nhành|nhanh)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenChucRegex = RegExp(
+    r'(?<!\d)(\d+)\s*(?:chục|chuc)(?:\s*(rưỡi|ruoi))?(?:\s*(?:nghìn|nghin|ngàn|ngan))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _spokenLitRegex = RegExp(
+    r'(?<!\d)(\d+)(?:[.,](\d))?\s*(?:lít|lit)(?:\s*(rưỡi|ruoi))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+
   String _normalizeSpokenNumbers(String input) {
     var s = input;
 
     // 1. "nửa triệu" / "nửa củ" -> 500 nghìn; "nửa xị" / "nửa lít" -> 50k
     s = s
-        .replaceAll(
-          RegExp(
-            r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:triệu|trieu|củ|cu)(?![\p{L}\p{N}])',
-            caseSensitive: false,
-            unicode: true,
-          ),
-          '500 nghìn',
-        )
-        .replaceAll(
-          RegExp(
-            r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+xị(?![\p{L}\p{N}])',
-            caseSensitive: false,
-            unicode: true,
-          ),
-          '50k',
-        )
-        .replaceAll(
-          RegExp(
-            r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:lít|lit)(?![\p{L}\p{N}])(?!(?:\s+(?:xăng|xang|dầu|dau|nước|nuoc|sữa|sua|bia|rượu|ruou|cồn|ml|gas)(?![\p{L}\p{N}])))',
-            caseSensitive: false,
-            unicode: true,
-          ),
-          '50k',
-        );
+        .replaceAll(_spokenHalfMilRegex, '500 nghìn')
+        .replaceAll(_spokenHalfXiRegex, '50k')
+        .replaceAll(_spokenHalfLitRegex, '50k');
 
     // 2. "<1..9 | một..chín> trăm rưỡi" -> 150k..950k & bare "trăm rưỡi" -> 150k
-    s = s.replaceAllMapped(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(1|2|3|4|5|6|7|8|9|một|mot|hai|ba|bốn|bon|tư|tu|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s+(?:trăm|tram)\s+(?:rưỡi|ruoi)(?:\s*(?:nghìn|nghin|ngàn|ngan|cành|canh|nhành|nhanh))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final d = int.tryParse(tok) ?? _vnDigitWords[tok];
-        if (d == null || d <= 0 || d > 9) return m.group(0)!;
-        return '${d * 100 + 50}k';
-      },
-    );
-    s = s.replaceAll(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(?:trăm|tram)\s+(?:rưỡi|ruoi)(?:\s*(?:nghìn|nghin|ngàn|ngan|cành|canh|nhành|nhanh))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      '150k',
-    );
+    s = s.replaceAllMapped(_spokenHundredHalfUnitRegex, (m) {
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final d = int.tryParse(tok) ?? _vnDigitWords[tok];
+      if (d == null || d <= 0 || d > 9) return m.group(0)!;
+      return '${d * 100 + 50}k';
+    });
+    s = s.replaceAll(_spokenBareHundredHalfUnitRegex, '150k');
 
     // 3. Spoken Vietnamese numbers before standard or colloquial currency units
-    final unitWordPattern = RegExp(
-      r'(?<![\p{L}\p{N}])((?:(?:không|khong|một|mot|mốt|hai|ba|bốn|bon|tư|tu|năm|nam|lăm|lam|nhăm|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi|mươi|trăm|tram|linh|lẻ|le)\s+){1,6})(triệu|trieu|tr|củ|cu|nghìn|nghin|ngàn|ngan|xị|xi|cành|canh|nhành|nhanh|chục|chuc|lít|lit)(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
     final snapshotSpoken = s;
-    s = snapshotSpoken.replaceAllMapped(unitWordPattern, (m) {
+    s = snapshotSpoken.replaceAllMapped(_spokenUnitWordPattern, (m) {
       var rawSpoken = m.group(1) ?? '';
       final unit = m.group(2) ?? '';
       final unitLower = unit.toLowerCase();
@@ -579,12 +605,7 @@ class FinancialTextNormalizer {
           .trimRight()
           .toLowerCase();
 
-      if (unitLower == 'ngan' &&
-          RegExp(
-            r'^(?:hàng|hang)(?![\p{L}\p{N}])',
-            caseSensitive: false,
-            unicode: true,
-          ).hasMatch(after)) {
+      if (unitLower == 'ngan' && _spokenBankFollowRegex.hasMatch(after)) {
         return m.group(0)!;
       }
       if (rawSpoken.trim().toLowerCase() == 'bay' &&
@@ -617,121 +638,75 @@ class FinancialTextNormalizer {
     });
 
     // 4. "<N> triệu/củ rưỡi" -> "<N>tr5" & bare "củ rưỡi" / "triệu rưỡi" -> "1tr5"
-    s = s.replaceAllMapped(
-      RegExp(
-        r'(?<!\d)(\d+)\s*(?:triệu|trieu|tr|củ|cu)\s*(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) => '${m.group(1)}tr5',
-    );
-    s = s.replaceAll(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(?:triệu|trieu|củ|cu)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      '1tr5',
-    );
+    s = s.replaceAllMapped(_spokenMilHalfRegex, (m) => '${m.group(1)}tr5');
+    s = s.replaceAll(_spokenBareMilHalfRegex, '1tr5');
 
     // 5. Slang "xị" (1 xị = 100.000 ₫, 1 xị rưỡi = 150.000 ₫)
     final snapshotXi = s;
-    s = snapshotXi.replaceAllMapped(
-      RegExp(
-        r'(?<!\d)(\d+)(?:[.,](\d))?\s*(?:xị|xi)(?:\s*(rưỡi|ruoi))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = snapshotXi.substring(m.end).trimLeft();
-        if (RegExp(
-          r'^(?:măng|mang|giày|giay)(?![\p{L}\p{N}])',
-          caseSensitive: false,
-          unicode: true,
-        ).hasMatch(after)) {
-          return m.group(0)!;
-        }
-        final n = int.tryParse(m.group(1) ?? '');
-        if (n == null || n <= 0) return m.group(0)!;
-        final dec = m.group(2);
-        final hasHalf =
-            (m.group(3) != null && m.group(3)!.isNotEmpty) || dec == '5';
-        final extraTens = (!hasHalf && dec != null && dec.isNotEmpty)
-            ? (int.tryParse(dec) ?? 0) * 10
-            : 0;
-        final kVal = n * 100 + (hasHalf ? 50 : extraTens);
-        return '${kVal}k';
-      },
-    );
+    s = snapshotXi.replaceAllMapped(_spokenXiRegex, (m) {
+      final after = snapshotXi.substring(m.end).trimLeft();
+      if (_nonMoneyAfterXiRegex.hasMatch(after)) {
+        return m.group(0)!;
+      }
+      final n = int.tryParse(m.group(1) ?? '');
+      if (n == null || n <= 0) return m.group(0)!;
+      final dec = m.group(2);
+      final hasHalf =
+          (m.group(3) != null && m.group(3)!.isNotEmpty) || dec == '5';
+      final extraTens = (!hasHalf && dec != null && dec.isNotEmpty)
+          ? (int.tryParse(dec) ?? 0) * 10
+          : 0;
+      final kVal = n * 100 + (hasHalf ? 50 : extraTens);
+      return '${kVal}k';
+    });
 
     // 6. Slang "cành" / "nhành" (1 cành = 1.000 ₫)
     final snapshotCanh = s;
-    s = snapshotCanh.replaceAllMapped(
-      RegExp(
-        r'(?<!\d)(\d+)\s*(?:cành|canh|nhành|nhanh)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = snapshotCanh.substring(m.end).trimLeft();
-        if (_flowerBranchFollowRegex.hasMatch(after)) {
-          return m.group(0)!;
-        }
-        final n = int.tryParse(m.group(1) ?? '');
-        if (n == null || n <= 0) return m.group(0)!;
-        return '${n}k';
-      },
-    );
+    s = snapshotCanh.replaceAllMapped(_spokenCanhRegex, (m) {
+      final after = snapshotCanh.substring(m.end).trimLeft();
+      if (_flowerBranchFollowRegex.hasMatch(after)) {
+        return m.group(0)!;
+      }
+      final n = int.tryParse(m.group(1) ?? '');
+      if (n == null || n <= 0) return m.group(0)!;
+      return '${n}k';
+    });
 
     // 7. Colloquial "chục" (1 chục = 10.000 ₫; "mấy chục" has no number -> untouched!)
     final snapshotChuc = s;
-    s = snapshotChuc.replaceAllMapped(
-      RegExp(
-        r'(?<!\d)(\d+)\s*(?:chục|chuc)(?:\s*(rưỡi|ruoi))?(?:\s*(?:nghìn|nghin|ngàn|ngan))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final n = int.tryParse(m.group(1) ?? '');
-        if (n == null || n <= 0) return m.group(0)!;
-        final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
-        final after = snapshotChuc.substring(m.end).trimLeft();
-        if (!hasHalf && _millionUnitFollowRegex.hasMatch(after)) {
-          return '${n * 10}';
-        }
-        if (_itemCountFollowRegex.hasMatch(after)) {
-          return m.group(0)!;
-        }
-        final kVal = n * 10 + (hasHalf ? 5 : 0);
-        return '${kVal}k';
-      },
-    );
+    s = snapshotChuc.replaceAllMapped(_spokenChucRegex, (m) {
+      final n = int.tryParse(m.group(1) ?? '');
+      if (n == null || n <= 0) return m.group(0)!;
+      final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
+      final after = snapshotChuc.substring(m.end).trimLeft();
+      if (!hasHalf && _millionUnitFollowRegex.hasMatch(after)) {
+        return '${n * 10}';
+      }
+      if (_itemCountFollowRegex.hasMatch(after)) {
+        return m.group(0)!;
+      }
+      final kVal = n * 10 + (hasHalf ? 5 : 0);
+      return '${kVal}k';
+    });
 
     // 8. Colloquial "lít" (1 lít = 100.000 ₫, 1 lít rưỡi = 150.000 ₫) ONLY when NOT before liquid/fuel nouns
     final snapshotLit = s;
-    s = snapshotLit.replaceAllMapped(
-      RegExp(
-        r'(?<!\d)(\d+)(?:[.,](\d))?\s*(?:lít|lit)(?:\s*(rưỡi|ruoi))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = snapshotLit.substring(m.end).trimLeft();
-        if (_liquidNounFollowRegex.hasMatch(after)) {
-          return m.group(0)!;
-        }
-        final n = int.tryParse(m.group(1) ?? '');
-        if (n == null || n <= 0) return m.group(0)!;
-        final dec = m.group(2);
-        final hasHalf =
-            (m.group(3) != null && m.group(3)!.isNotEmpty) || dec == '5';
-        final extraTens = (!hasHalf && dec != null && dec.isNotEmpty)
-            ? (int.tryParse(dec) ?? 0) * 10
-            : 0;
-        final kVal = n * 100 + (hasHalf ? 50 : extraTens);
-        return '${kVal}k';
-      },
-    );
+    s = snapshotLit.replaceAllMapped(_spokenLitRegex, (m) {
+      final after = snapshotLit.substring(m.end).trimLeft();
+      if (_liquidNounFollowRegex.hasMatch(after)) {
+        return m.group(0)!;
+      }
+      final n = int.tryParse(m.group(1) ?? '');
+      if (n == null || n <= 0) return m.group(0)!;
+      final dec = m.group(2);
+      final hasHalf =
+          (m.group(3) != null && m.group(3)!.isNotEmpty) || dec == '5';
+      final extraTens = (!hasHalf && dec != null && dec.isNotEmpty)
+          ? (int.tryParse(dec) ?? 0) * 10
+          : 0;
+      final kVal = n * 100 + (hasHalf ? 50 : extraTens);
+      return '${kVal}k';
+    });
 
     return s;
   }

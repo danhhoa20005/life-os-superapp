@@ -39,7 +39,7 @@ Future<void> showLifeOsPrivacyPolicyDialog(BuildContext context) async {
                 '• Tài khoản (Họ tên, Email, UID, Số điện thoại tùy chọn): Xác thực người dùng và đồng bộ dữ liệu đa thiết bị qua Firebase Authentication.\n'
                 '• Sổ thu chi, ví, lịch hẹn & tài liệu gia đình: Lưu trữ mã hóa cục bộ và đồng bộ lên Google Cloud Firestore theo đúng phân quyền tài khoản hoặc nhóm gia đình.\n'
                 '• Thông báo Ngân hàng & Ví điện tử (Tùy chọn, cần đồng ý riêng): Khi bạn chủ động bật, LifeOS chỉ đọc tiêu đề và nội dung biến động số dư từ ứng dụng Ngân hàng/Ví điện tử bạn chọn (tuyệt đối KHÔNG đọc ứng dụng Tin nhắn SMS). Mọi thông báo chứa mã OTP đều bị hủy ngay trên thiết bị và số thẻ được tự động che.\n'
-                '• Giọng nói & Trợ lý AI (Tùy chọn): Nhận diện giọng nói tiếng Việt trực tiếp trên máy (Offline ASR) khi bạn bấm nút Micro. Chỉ gửi văn bản/số liệu tóm tắt tới Google Gemini khi bạn chủ động bật và nhập khóa kết nối theo tài khoản của mình.',
+                '• Giọng nói & Trợ lý AI (Tùy chọn): Sử dụng dịch vụ nhận diện giọng nói của hệ điều hành Android (OS Speech / On-Device khi thiết bị hỗ trợ) hoặc nhập tay khi bạn bấm nút Micro; phân loại tài chính chạy cục bộ và chưa tích hợp sẵn mô hình ASR offline đóng gói trong bản v3.27.x. Chỉ gửi văn bản/số liệu tóm tắt đã che PII tới Google Gemini khi bạn chủ động bật (tắt Chế độ Offline Nghiêm ngặt) và nhập khóa kết nối theo tài khoản của mình.',
                 style: TextStyle(fontSize: 12.5, height: 1.38),
               ),
               const SizedBox(height: 10),
