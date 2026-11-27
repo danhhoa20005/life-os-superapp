@@ -525,10 +525,11 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
           messageVi: 'Tệp mã hóa bị hỏng hoặc sai chữ ký toàn vẹn (${e.code}).',
         ),
       );
-    } catch (e) {
-      return Err(
+    } catch (_) {
+      return const Err(
         UnexpectedFailure(
-          message: 'Không thể kiểm tra tệp đính kèm cục bộ: $e',
+          message:
+              'Không thể kiểm tra tệp đính kèm cục bộ lúc này. Vui lòng thử lại sau.',
         ),
       );
     }

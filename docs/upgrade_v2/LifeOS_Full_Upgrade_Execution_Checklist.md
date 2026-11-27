@@ -1,11 +1,11 @@
 # LIFE OS — EXECUTION CHECKLIST & TASK REGISTRY (LIVE SYNCED)
 
 **Baseline:** `v3.27.3+48` / `41ed426f8a4a02ed80fb1350ac7692098beb06dc`
-**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `55e4a64df6387afc39dbac69efe85d04f1b1f2fc`
-**Cập nhật:** 2026-11-27T17:52:48+07:00
+**Candidate HEAD:** `agy/v3.27.4-security-stabilization` @ `2f50b464d791421dad179c012f88d57e80872e87`
+**Cập nhật:** 2026-11-27T18:42:03+07:00
 **Đặc tả chính:** `docs/upgrade_v2/LifeOS_Full_Upgrade_Master_Spec_v2.md`
 
-Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (scored subset): **7.49/10** (Coverage: `26.8%`).
+Tổng: **186 task**; BLOCKED=10, OPEN=122, VERIFIED_AUTOMATED=54. Rubric E4 (scored subset): **7.64/10** (Coverage: `38.24%`).
 
 **Quy tắc:** Chỉ đánh dấu `[x]` khi task đạt `CLOSED` (đủ bằng chứng ở đúng tier nghiệm thu). Các task đạt `VERIFIED_AUTOMATED` giữ `[ ]` kèm trạng thái và mã `GATE-...` thật cho đến khi hoàn tất tier staging/device nếu bắt buộc.
 
@@ -13,9 +13,9 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 
 ### P0 — 52 task
 
-- [ ] **M02.03** — Session coordinator | Status: `OPEN` | Evidence: —
+- [ ] **M02.03** — Session coordinator | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M02.05** — Account deletion backend-only | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **M02.06** — Migration & xóa hợp pháp | Status: `OPEN` | Evidence: —
+- [ ] **M02.06** — Migration & xóa hợp pháp | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M03.01** — Money Value Object và input | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **M03.02** — Tạo và xác nhận thu/chi | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M03.03** — Ví/tài khoản và ledger | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
@@ -29,9 +29,9 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 - [ ] **M06.03** — Privacy lịch và công việc | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **M06.04** — Quỹ chung/quỹ cá nhân và audit | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **M06.06** — Chuyển owner/rời nhóm/xóa nhóm | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **M07.06** — Quyền riêng tư khi chuyển session | Status: `OPEN` | Evidence: —
-- [ ] **M09.02** — Crypto và key lifecycle | Status: `OPEN` | Evidence: —
-- [ ] **M09.05** — Delete và cleanup | Status: `OPEN` | Evidence: —
+- [ ] **M07.06** — Quyền riêng tư khi chuyển session | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M09.02** — Crypto và key lifecycle | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M09.05** — Delete và cleanup | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M10.03** — Import preview và conflict plan | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M10.04** — Restore state machine | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **M10.05** — Ledger và verified transaction | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
@@ -48,11 +48,11 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 - [ ] **X03.03** — Migration & reconcile | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-174145-FULL | SHA:55e4a64 | Score:8/10
 - [ ] **X04.01** — Durable outbox | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:6/10
 - [ ] **X04.02** — Sync protocol | Status: `OPEN` | Evidence: —
-- [ ] **X04.04** — Session switch protocol | Status: `OPEN` | Evidence: —
+- [ ] **X04.04** — Session switch protocol | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X05.01** — Data inventory/retention | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:8/10
-- [ ] **X05.02** — Migration pipeline | Status: `OPEN` | Evidence: —
+- [ ] **X05.02** — Migration pipeline | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X05.03** — Durable deletion coordinator | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **X06.02** — Native key & secret handling | Status: `OPEN` | Evidence: —
+- [ ] **X06.02** — Native key & secret handling | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X07.02** — Native bridge contract | Status: `OPEN` | Evidence: —
 - [ ] **X07.04** — Build variants & binary | Status: `OPEN` | Evidence: —
 - [ ] **X11.01** — Test hierarchy | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-154111-FAST | SHA:6322d34 | Score:6/10
@@ -96,14 +96,14 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 - [ ] **M08.02** — State machine | Status: `OPEN` | Evidence: —
 - [ ] **M08.03** — Assignment & collaborative permissions | Status: `OPEN` | Evidence: —
 - [ ] **M08.04** — Reminder và calendar link | Status: `OPEN` | Evidence: —
-- [ ] **M09.01** — Import tài liệu | Status: `OPEN` | Evidence: —
-- [ ] **M09.03** — Index/metadata consistency | Status: `OPEN` | Evidence: —
-- [ ] **M09.04** — Preview, export, chia sẻ | Status: `OPEN` | Evidence: —
-- [ ] **M09.06** — Migration/backup và restore | Status: `OPEN` | Evidence: —
-- [ ] **M10.01** — Export nhất quán | Status: `OPEN` | Evidence: —
+- [ ] **M09.01** — Import tài liệu | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M09.03** — Index/metadata consistency | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M09.04** — Preview, export, chia sẻ | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M09.06** — Migration/backup và restore | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M10.01** — Export nhất quán | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M10.02** — Crypto migration | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **M10.06** — UX recovery và lịch sử | Status: `OPEN` | Evidence: —
-- [ ] **M10.07** — Restore drill | Status: `OPEN` | Evidence: —
+- [ ] **M10.06** — UX recovery và lịch sử | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **M10.07** — Restore drill | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **M11.01** — Hồ sơ phương tiện | Status: `OPEN` | Evidence: —
 - [ ] **M11.02** — Maintenance schedule | Status: `OPEN` | Evidence: —
 - [ ] **M11.03** — Fuel log và chi phí | Status: `OPEN` | Evidence: —
@@ -144,12 +144,12 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 - [ ] **X02.05** — Secret và key management | Status: `OPEN` | Evidence: —
 - [ ] **X02.06** — Network/input/SDK boundary | Status: `OPEN` | Evidence: —
 - [ ] **X03.04** — Reconciliation định kỳ | Status: `OPEN` | Evidence: —
-- [ ] **X04.03** — Local database và cache | Status: `OPEN` | Evidence: —
+- [ ] **X04.03** — Local database và cache | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X04.05** — Draft store/search index | Status: `OPEN` | Evidence: —
 - [ ] **X05.04** — Retention cleanup và portability | Status: `OPEN` | Evidence: —
 - [ ] **X06.01** — Crypto ADR | Status: `VERIFIED_AUTOMATED` | Evidence: V3274-BASELINE-GATE | SHA:44684ad | Score:8/10
-- [ ] **X06.03** — Atomic file operations | Status: `OPEN` | Evidence: —
-- [ ] **X06.04** — Backup compatibility và recovery | Status: `OPEN` | Evidence: —
+- [ ] **X06.03** — Atomic file operations | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
+- [ ] **X06.04** — Backup compatibility và recovery | Status: `VERIFIED_AUTOMATED` | Evidence: GATE-20261127-183528-FLUTTER | SHA:2f50b46 | Score:8/10
 - [ ] **X07.01** — Permission coordinator | Status: `OPEN` | Evidence: —
 - [ ] **X07.03** — Background/Doze/reboot | Status: `OPEN` | Evidence: —
 - [ ] **X07.05** — Platform support matrix | Status: `OPEN` | Evidence: —
@@ -214,15 +214,15 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 | Nhóm | Tổng task | Verified Automated+ | Closed | Blocked | Coverage % | Score (0–10) |
 |---|---:|---:|---:|---:|---:|---:|
 | M01 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| M02 | 6 | 1 | 0 | 0 | 20.8% | 8.0 |
+| M02 | 6 | 3 | 0 | 0 | 62.5% | 8.0 |
 | M03 | 8 | 4 | 0 | 0 | 62.5% | 7.5 |
 | M04 | 8 | 4 | 0 | 0 | 50.0% | 7.25 |
 | M05 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M06 | 7 | 5 | 0 | 0 | 86.2% | 8.0 |
-| M07 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
+| M07 | 7 | 1 | 0 | 0 | 23.8% | 8.0 |
 | M08 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| M09 | 6 | 0 | 0 | 0 | 0.0% | UNKNOWN |
-| M10 | 7 | 4 | 0 | 0 | 66.7% | 6.33 |
+| M09 | 6 | 6 | 0 | 0 | 100.0% | 8.0 |
+| M10 | 7 | 7 | 0 | 0 | 100.0% | 6.89 |
 | M11 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M12 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | M13 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
@@ -234,9 +234,9 @@ Tổng: **186 task**; BLOCKED=10, OPEN=140, VERIFIED_AUTOMATED=36. Rubric E4 (sc
 | X01 | 5 | 3 | 0 | 0 | 81.8% | 8.0 |
 | X02 | 6 | 3 | 0 | 1 | 62.5% | 8.0 |
 | X03 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
-| X04 | 5 | 1 | 0 | 0 | 23.8% | 6.0 |
-| X05 | 4 | 2 | 0 | 0 | 55.6% | 8.0 |
-| X06 | 4 | 1 | 0 | 0 | 21.4% | 8.0 |
+| X04 | 5 | 3 | 0 | 0 | 61.9% | 7.23 |
+| X05 | 4 | 3 | 0 | 0 | 83.3% | 8.0 |
+| X06 | 4 | 4 | 0 | 0 | 100.0% | 8.0 |
 | X07 | 5 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | X08 | 4 | 0 | 0 | 0 | 0.0% | UNKNOWN |
 | X09 | 7 | 0 | 0 | 0 | 0.0% | UNKNOWN |

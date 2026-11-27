@@ -1,7 +1,7 @@
 # LIFE OS — RELEASE READINESS GATES (G01–G15)
 
-- **Generated:** 2026-11-27T17:52:48+07:00
-- **HEAD:** `agy/v3.27.4-security-stabilization` @ `55e4a64df6387afc39dbac69efe85d04f1b1f2fc`
+- **Generated:** 2026-11-27T18:42:03+07:00
+- **HEAD:** `agy/v3.27.4-security-stabilization` @ `2f50b464d791421dad179c012f88d57e80872e87`
 - **Official Decision:** **`BETA_ONLY / HOLD_PRODUCTION_RELEASE`**
 
 | Gate | Name | Status | SHA | Evidence / Hold Reason |

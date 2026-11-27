@@ -4,7 +4,7 @@
   "baseline_tag": "v3.27.3+48",
   "baseline_sha": "41ed426f8a4a02ed80fb1350ac7692098beb06dc",
   "initialized_at": "2026-11-27T15:35:45+07:00",
-  "updated_at": "2026-11-27T17:52:48+07:00",
+  "updated_at": "2026-11-27T18:42:03+07:00",
   "initialized_head": {
     "sha": "44684adb89202f5bd08eafa62fe5328771a75fe1",
     "short_sha": "44684ad",
@@ -223,15 +223,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "LifeOsSessionCoordinator FIFO serialized bind/switch/signOut + monotonic generation + fail-closed cleanup failures PASS (541/541)",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:40:46+07:00"
     },
     {
       "id": "M02.04",
@@ -306,15 +308,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "MIGRATION_DRY_RUN_REPORT.md + verified in-app/web legal deletion workflow & schema compatibility",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:40:50+07:00"
     },
     {
       "id": "M03.01",
@@ -1266,15 +1270,17 @@
         "M02.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "PersonalAlarmStore maskOnLockscreen default true + A->B->A session coordinator guard + legacy quarantine PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:40:55+07:00"
     },
     {
       "id": "M07.07",
@@ -1460,15 +1466,17 @@
         "X06.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Safe vault import: canonical path containment, 0-byte/oversize/MIME/BiDi rejection & independent attachmentIds PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:13+07:00"
     },
     {
       "id": "M09.02",
@@ -1487,15 +1495,17 @@
         "X06.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Fail-closed NativeSecureVaultBridge: separates notFound vs keyInvalidated/vaultUnavailable, zero silent RAM fallback PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:18+07:00"
     },
     {
       "id": "M09.03",
@@ -1514,15 +1524,17 @@
         "X06.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Atomic .tmp/.bak/renameSync index + 30 concurrent import/delete race test + reconcileOrphanVaultFiles quarantine PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:22+07:00"
     },
     {
       "id": "M09.04",
@@ -1541,15 +1553,17 @@
         "X06.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Truthful localFileAvailable & loadAttachmentPreview distinguishing missing-on-device vs cross-UID vs corrupted PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:27+07:00"
     },
     {
       "id": "M09.05",
@@ -1568,15 +1582,17 @@
         "X06.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Fixed index-before-unlink orphan bug, durable pending_cleanups.json retry & UID-isolated deletion PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:32+07:00"
     },
     {
       "id": "M09.06",
@@ -1595,15 +1611,17 @@
         "X06.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Legacy vault path compatibility, metadata-only disclosure & safe migration verified PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:36+07:00"
     },
     {
       "id": "M10.01",
@@ -1623,15 +1641,17 @@
         "M03.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Consistent bounded export snapshot, BackupManifest completeness/checksum, recursive secret scrubbing & attachmentsIncluded:false PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:50+07:00"
     },
     {
       "id": "M10.02",
@@ -1771,15 +1791,17 @@
         "M03.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "BackupBloc pending checkpoint recovery, rollback chunks & redacted restore history PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:54+07:00"
     },
     {
       "id": "M10.07",
@@ -1799,15 +1821,17 @@
         "M03.03"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Automated 1,026-record v4 Restore Drill (0 VND drift, 100% hash match, fault injection rollback) + BACKUP_RESTORE_DRILL_REPORT.md PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:59+07:00"
     },
     {
       "id": "M11.01",
@@ -3656,15 +3680,17 @@
         "X01.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "FirebaseConfig 100 MB bounded cache + LocalCacheBoundarySpec preserving drafts/outbox/keys/quarantine PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:00+07:00"
     },
     {
       "id": "X04.04",
@@ -3683,15 +3709,17 @@
         "X01.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "LifeOsSessionCoordinator transitioning/recoveryRequired barrier + stale callback rejection verified via DeterministicRaceBarrier",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:04+07:00"
     },
     {
       "id": "X04.05",
@@ -3766,15 +3794,17 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "9-stage idempotent migration pipeline & legacy health read/delete-only plan verified in MIGRATION_DRY_RUN_REPORT.md",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:09+07:00"
     },
     {
       "id": "X05.03",
@@ -3878,15 +3908,17 @@
         "X02.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "VaultSecurityException / KEY_PERMANENTLY_INVALIDATED fail-closed handling + explicit platform capability boundary PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:41+07:00"
     },
     {
       "id": "X06.03",
@@ -3905,15 +3937,17 @@
         "X02.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "Atomic temp-verify-flush-rename file ops + canonical symlink escape denial + rollback on partial write PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:41:45+07:00"
     },
     {
       "id": "X06.04",
@@ -3932,15 +3966,17 @@
         "X02.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "2f50b46",
+      "evidence_ids": [
+        "GATE-20261127-183528-FLUTTER"
+      ],
+      "notes": "v1..v4 cross-version decoder & async/sync portability matrix verified in BACKUP_RESTORE_DRILL_REPORT.md PASS",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T18:42:03+07:00"
     },
     {
       "id": "X07.01",

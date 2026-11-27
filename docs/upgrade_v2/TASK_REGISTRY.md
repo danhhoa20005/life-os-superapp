@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T17:52:48+07:00
+- **Generated:** 2026-11-27T18:42:03+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `55e4a64df6387afc39dbac69efe85d04f1b1f2fc`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `140` · VERIFIED_AUTOMATED: `36`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `2f50b464d791421dad179c012f88d57e80872e87`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `122` · VERIFIED_AUTOMATED: `54`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -14,10 +14,10 @@
 | **M01.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Cá nhân hóa dashboard và thông tin | `-` | — |
 | **M02.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Splash/khởi tạo session | `-` | — |
 | **M02.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Đăng ký/đăng nhập/khôi phục | `-` | — |
-| **M02.03** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Session coordinator | `-` | — |
+| **M02.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Session coordinator | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M02.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ, quyền và privacy center | `-` | — |
 | **M02.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Account deletion backend-only | `44684ad` | V3274-BASELINE-GATE |
-| **M02.06** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration & xóa hợp pháp | `-` | — |
+| **M02.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration & xóa hợp pháp | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Money Value Object và input | `55e4a64` | GATE-20261127-174145-FULL |
 | **M03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Tạo và xác nhận thu/chi | `44684ad` | V3274-BASELINE-GATE |
 | **M03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Ví/tài khoản và ledger | `44684ad` | V3274-BASELINE-GATE |
@@ -51,26 +51,26 @@
 | **M07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Sync hai chiều | `-` | — |
 | **M07.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Xóa calendar/sự kiện | `-` | — |
 | **M07.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Alarm scheduling | `-` | — |
-| **M07.06** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Quyền riêng tư khi chuyển session | `-` | — |
+| **M07.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Quyền riêng tư khi chuyển session | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M07.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Planning UX | `-` | — |
 | **M08.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Create/edit task | `-` | — |
 | **M08.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | State machine | `-` | — |
 | **M08.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Assignment & collaborative permissions | `-` | — |
 | **M08.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reminder và calendar link | `-` | — |
 | **M08.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Board UX & productivity | `-` | — |
-| **M09.01** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Import tài liệu | `-` | — |
-| **M09.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Crypto và key lifecycle | `-` | — |
-| **M09.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Index/metadata consistency | `-` | — |
-| **M09.04** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Preview, export, chia sẻ | `-` | — |
-| **M09.05** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Delete và cleanup | `-` | — |
-| **M09.06** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Migration/backup và restore | `-` | — |
-| **M10.01** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Export nhất quán | `-` | — |
+| **M09.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Import tài liệu | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M09.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto và key lifecycle | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M09.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Index/metadata consistency | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M09.04** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Preview, export, chia sẻ | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M09.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Delete và cleanup | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M09.06** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration/backup và restore | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M10.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Export nhất quán | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M10.02** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto migration | `44684ad` | V3274-BASELINE-GATE |
 | **M10.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Import preview và conflict plan | `44684ad` | V3274-BASELINE-GATE |
 | **M10.04** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Restore state machine | `44684ad` | V3274-BASELINE-GATE |
 | **M10.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Ledger và verified transaction | `44684ad` | V3274-BASELINE-GATE |
-| **M10.06** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | UX recovery và lịch sử | `-` | — |
-| **M10.07** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Restore drill | `-` | — |
+| **M10.06** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UX recovery và lịch sử | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **M10.07** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Restore drill | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M11.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ phương tiện | `-` | — |
 | **M11.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Maintenance schedule | `-` | — |
 | **M11.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Fuel log và chi phí | `-` | — |
@@ -137,17 +137,17 @@
 | **X03.04** | W3 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Reconciliation định kỳ | `-` | — |
 | **X04.01** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Durable outbox | `44684ad` | V3274-BASELINE-GATE |
 | **X04.02** | W3 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Sync protocol | `-` | — |
-| **X04.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Local database và cache | `-` | — |
-| **X04.04** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Session switch protocol | `-` | — |
+| **X04.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Local database và cache | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **X04.04** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Session switch protocol | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X04.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Draft store/search index | `-` | — |
 | **X05.01** | W0 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Data inventory/retention | `6322d34` | GATE-20261127-154111-FAST |
-| **X05.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Migration pipeline | `-` | — |
+| **X05.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration pipeline | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X05.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Durable deletion coordinator | `44684ad` | V3274-BASELINE-GATE |
 | **X05.04** | W6 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Retention cleanup và portability | `-` | — |
 | **X06.01** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Crypto ADR | `44684ad` | V3274-BASELINE-GATE |
-| **X06.02** | W2 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Native key & secret handling | `-` | — |
-| **X06.03** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Atomic file operations | `-` | — |
-| **X06.04** | W2 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Backup compatibility và recovery | `-` | — |
+| **X06.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Native key & secret handling | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **X06.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Atomic file operations | `2f50b46` | GATE-20261127-183528-FLUTTER |
+| **X06.04** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backup compatibility và recovery | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Permission coordinator | `-` | — |
 | **X07.02** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Native bridge contract | `-` | — |
 | **X07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Background/Doze/reboot | `-` | — |
