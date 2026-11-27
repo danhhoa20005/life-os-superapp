@@ -28,15 +28,18 @@ class QueuedHomeWidgetCommand {
   });
 
   factory QueuedHomeWidgetCommand.fromMap(Map<dynamic, dynamic> map) {
+    final rawAmount = (map['amountMinor'] as num?)?.toInt() ?? 0;
+    final rawMembers = (map['memberCount'] as num?)?.toInt() ?? 3;
+    final rawCreatedAt = (map['createdAtEpochMs'] as num?)?.toInt() ?? 0;
     return QueuedHomeWidgetCommand(
-      id: (map['id'] as String?) ?? '',
-      kind: (map['kind'] as String?) ?? 'expense',
-      commandText: (map['commandText'] as String?) ?? '',
-      label: (map['label'] as String?) ?? '',
-      amountMinor: (map['amountMinor'] as num?)?.toInt() ?? 0,
-      memberCount: (map['memberCount'] as num?)?.toInt() ?? 3,
-      targetCommandId: (map['targetCommandId'] as String?) ?? '',
-      createdAtEpochMs: (map['createdAtEpochMs'] as num?)?.toInt() ?? 0,
+      id: (map['id'] ?? '').toString(),
+      kind: (map['kind'] ?? 'expense').toString(),
+      commandText: (map['commandText'] ?? '').toString(),
+      label: (map['label'] ?? '').toString(),
+      amountMinor: rawAmount < 0 ? 0 : rawAmount,
+      memberCount: rawMembers.clamp(2, 20),
+      targetCommandId: (map['targetCommandId'] ?? '').toString(),
+      createdAtEpochMs: rawCreatedAt < 0 ? 0 : rawCreatedAt,
     );
   }
 }
@@ -45,6 +48,13 @@ class NativeHomeWidgetBridge {
   static const MethodChannel _channel = MethodChannel(
     'vn.lifeos.app/home_widgets',
   );
+
+  static const Set<String> allowedWidgetKinds = <String>{
+    'voice',
+    'wealth',
+    'group',
+    'safe_spend',
+  };
 
   static const String actionVoiceCapture =
       'vn.lifeos.app.WIDGET_ACTION_VOICE_CAPTURE';
@@ -62,6 +72,11 @@ class NativeHomeWidgetBridge {
   final StreamController<void> _bgCommandController =
       StreamController<void>.broadcast();
   bool _handlerBound = false;
+  bool _disposed = false;
+  int _sessionGeneration = 1;
+  bool _isSignedOutSession = false;
+  @visibleForTesting
+  bool? debugForceAndroidPlatformForTest;
 
   final List<QueuedHomeWidgetCommand> _simulatedQueue =
       <QueuedHomeWidgetCommand>[];
@@ -69,7 +84,14 @@ class NativeHomeWidgetBridge {
 
   NativeHomeWidgetBridge();
 
-  bool get isSupportedPlatform => !kIsWeb && Platform.isAndroid;
+  bool get isSupportedPlatform =>
+      !kIsWeb && (debugForceAndroidPlatformForTest ?? Platform.isAndroid);
+
+  @visibleForTesting
+  void setDebugForceAndroidPlatformForTest(bool? value) {
+    debugForceAndroidPlatformForTest = value;
+    _ensureMethodCallHandlerBound();
+  }
 
   bool get _hasServicesBinding {
     try {
@@ -80,14 +102,49 @@ class NativeHomeWidgetBridge {
     }
   }
 
+  void beginSession(String? userId) {
+    _sessionGeneration += 1;
+    _isSignedOutSession = false;
+  }
+
+  void invalidateSession() {
+    _sessionGeneration += 1;
+    _isSignedOutSession = true;
+    _simulatedQueue.clear();
+  }
+
+  void dispose() {
+    _disposed = true;
+    _sessionGeneration += 1;
+    if (_handlerBound && isSupportedPlatform && _hasServicesBinding) {
+      try {
+        _channel.setMethodCallHandler(null);
+      } catch (_) {}
+      _handlerBound = false;
+    }
+    if (!_actionController.isClosed) {
+      _actionController.close();
+    }
+    if (!_bgCommandController.isClosed) {
+      _bgCommandController.close();
+    }
+  }
+
   void _ensureMethodCallHandlerBound() {
+    if (_disposed) return;
     if (isSupportedPlatform && _hasServicesBinding && !_handlerBound) {
       _handlerBound = true;
       _channel.setMethodCallHandler((call) async {
+        if (_disposed || _isSignedOutSession) return;
         if (call.method == 'onWidgetAction' && call.arguments is String) {
-          _actionController.add(call.arguments as String);
+          final action = (call.arguments as String).trim();
+          if (action.isNotEmpty && !_actionController.isClosed) {
+            _actionController.add(action);
+          }
         } else if (call.method == 'onBackgroundWidgetCommand') {
-          _bgCommandController.add(null);
+          if (!_bgCommandController.isClosed) {
+            _bgCommandController.add(null);
+          }
         }
       });
     }
@@ -122,18 +179,26 @@ class NativeHomeWidgetBridge {
   /// Reads pending widget commands without deleting them until [acknowledgeWidgetCommands]
   /// is called after ledger persistence succeeds.
   Future<List<QueuedHomeWidgetCommand>> drainQueuedWidgetCommands() async {
+    final capturedGen = _sessionGeneration;
     final results = <QueuedHomeWidgetCommand>[];
     if (_simulatedQueue.isNotEmpty) {
       results.addAll(_simulatedQueue);
     }
-    if (!isSupportedPlatform || !_hasServicesBinding) {
-      return results;
+    if (!isSupportedPlatform || !_hasServicesBinding || _isSignedOutSession) {
+      return _sessionGeneration == capturedGen
+          ? results
+          : const <QueuedHomeWidgetCommand>[];
     }
     try {
       final raw = await _channel.invokeMethod<List<dynamic>>(
         'drainQueuedWidgetCommands',
         <String, dynamic>{'clearImmediately': false},
       );
+      if (_disposed ||
+          _isSignedOutSession ||
+          _sessionGeneration != capturedGen) {
+        return const <QueuedHomeWidgetCommand>[];
+      }
       if (raw != null) {
         for (final item in raw) {
           if (item is Map) {
@@ -181,20 +246,36 @@ class NativeHomeWidgetBridge {
   }
 
   Future<String?> consumePendingWidgetAction() async {
-    if (!isSupportedPlatform || !_hasServicesBinding) return null;
+    if (!isSupportedPlatform ||
+        !_hasServicesBinding ||
+        _disposed ||
+        _isSignedOutSession) {
+      return null;
+    }
+    final capturedGen = _sessionGeneration;
     try {
-      return await _channel.invokeMethod<String>('consumePendingWidgetAction');
+      final action = await _channel.invokeMethod<String>(
+        'consumePendingWidgetAction',
+      );
+      if (_disposed ||
+          _isSignedOutSession ||
+          _sessionGeneration != capturedGen) {
+        return null;
+      }
+      return action;
     } catch (_) {
       return null;
     }
   }
 
   Future<bool> requestPinWidget(String widgetKind) async {
+    final normalized = widgetKind.trim();
+    if (!allowedWidgetKinds.contains(normalized)) return false;
     if (!isSupportedPlatform || !_hasServicesBinding) return false;
     try {
       final ok = await _channel.invokeMethod<bool>(
         'requestPinWidget',
-        <String, dynamic>{'widgetKind': widgetKind},
+        <String, dynamic>{'widgetKind': normalized},
       );
       return ok ?? false;
     } catch (_) {
@@ -221,6 +302,7 @@ class NativeHomeWidgetBridge {
     int? groupMemberCount,
     bool? hideBalances,
   }) async {
+    _isSignedOutSession = false;
     final payload = <String, dynamic>{
       'netWorth': netWorth,
       'monthlyIncome': monthlyIncome,
@@ -231,14 +313,15 @@ class NativeHomeWidgetBridge {
       'groupTitle': groupTitle,
       'groupStatus': groupStatus,
       'runwayLabel': runwayLabel,
-      'dailyUsedPct': dailyUsedPct,
+      'dailyUsedPct': dailyUsedPct.clamp(0, 100),
       if (netWorthMinor != null) 'netWorthMinor': netWorthMinor,
       if (monthlyIncomeMinor != null) 'monthlyIncomeMinor': monthlyIncomeMinor,
       if (monthlyExpenseMinor != null)
         'monthlyExpenseMinor': monthlyExpenseMinor,
       if (todayExpenseMinor != null) 'todayExpenseMinor': todayExpenseMinor,
       if (safeDailyMinor != null) 'safeDailyMinor': safeDailyMinor,
-      if (groupMemberCount != null) 'groupMemberCount': groupMemberCount,
+      if (groupMemberCount != null)
+        'groupMemberCount': groupMemberCount.clamp(2, 20),
       if (hideBalances != null) 'hideBalances': hideBalances,
     };
     _lastSyncedPayload = payload;
@@ -251,7 +334,7 @@ class NativeHomeWidgetBridge {
   /// Wipes all cached financial figures and pending background commands from
   /// Android Home Screen Widgets immediately upon user sign-out.
   Future<void> clearWidgetsOnSignOut() async {
-    _simulatedQueue.clear();
+    invalidateSession();
     _lastSyncedPayload = <String, dynamic>{
       'signedOut': true,
       'netWorth': 'Đã đăng xuất',

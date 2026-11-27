@@ -43,6 +43,12 @@ class BackgroundReminderReadiness {
     batteryOptimizationIgnored: true,
   );
 
+  static const allMissing = BackgroundReminderReadiness(
+    notificationsGranted: false,
+    exactAlarmGranted: false,
+    batteryOptimizationIgnored: false,
+  );
+
   bool get canShowOutsideScreen => notificationsGranted;
   bool get isFullyOptimized =>
       notificationsGranted && exactAlarmGranted && batteryOptimizationIgnored;
@@ -87,6 +93,10 @@ class NativeAlarmSchedulerBridge {
 
   int _stopRingingCount = 0;
   String? _lastStoppedEventId;
+  bool? _debugForceNativeAndroidForTest;
+  bool _handlerBound = false;
+  int _sessionGeneration = 1;
+  bool _isSessionActive = true;
 
   @visibleForTesting
   int get debugStopRingingCount => _stopRingingCount;
@@ -108,11 +118,31 @@ class NativeAlarmSchedulerBridge {
   }
 
   @visibleForTesting
+  void setDebugForceAndroidPlatformForTest(bool? value) {
+    _debugForceNativeAndroidForTest = value;
+    _ensureChannelHandlerBound();
+  }
+
+  void beginSession(String? userId) {
+    _sessionGeneration += 1;
+    _isSessionActive = true;
+  }
+
+  void invalidateSession() {
+    _sessionGeneration += 1;
+    _isSessionActive = false;
+    _ringingListener = null;
+    _bgHealthActionListener = null;
+  }
+
+  @visibleForTesting
   void simulateBackgroundNotificationActionTap(
     QueuedBackgroundHealthAction action,
   ) {
     _debugQueuedHealthActions.add(action);
-    _bgHealthActionListener?.call();
+    if (_isSessionActive) {
+      _bgHealthActionListener?.call();
+    }
   }
 
   @visibleForTesting
@@ -123,15 +153,35 @@ class NativeAlarmSchedulerBridge {
     _debugQueuedHealthActions.clear();
     _debugHydrationDaemonConfig = null;
     _debugReadinessOverride = null;
+    _debugForceNativeAndroidForTest = null;
+    _sessionGeneration += 1;
+    _isSessionActive = true;
   }
 
   NativeAlarmSchedulerBridge._() {
-    if (_useNativeAndroid) {
+    _ensureChannelHandlerBound();
+  }
+
+  bool get _hasServicesBinding {
+    try {
+      ServicesBinding.instance;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void _ensureChannelHandlerBound() {
+    if (_useNativeAndroid && !_handlerBound && _hasServicesBinding) {
+      _handlerBound = true;
       _channel.setMethodCallHandler((call) async {
+        if (!_isSessionActive) return;
         if (call.method == 'onAlarmRinging' && call.arguments is Map) {
           final raw = Map<Object?, Object?>.from(call.arguments as Map);
+          final eventId = (raw['eventId'] ?? '').toString().trim();
+          if (eventId.isEmpty) return;
           final payload = <String, String>{
-            'eventId': (raw['eventId'] ?? '').toString(),
+            'eventId': eventId,
             'title': (raw['title'] ?? 'Báo thức LifeOS').toString(),
             'subtitle': (raw['subtitle'] ?? '').toString(),
           };
@@ -143,62 +193,85 @@ class NativeAlarmSchedulerBridge {
     }
   }
 
-  bool get _useNativeAndroid => !kIsWeb && Platform.isAndroid;
+  bool get _useNativeAndroid =>
+      !kIsWeb && (_debugForceNativeAndroidForTest ?? Platform.isAndroid);
 
   void setOnAlarmRingingListener(
     void Function(Map<String, String> payload)? listener,
   ) {
+    _ensureChannelHandlerBound();
     _ringingListener = listener;
   }
 
   void setOnBackgroundHealthActionListener(VoidCallback? listener) {
+    _ensureChannelHandlerBound();
     _bgHealthActionListener = listener;
   }
 
   Future<Map<String, String>?> consumeInitialAlarmPayload() async {
-    if (!_useNativeAndroid) return null;
+    if (!_useNativeAndroid || !_hasServicesBinding || !_isSessionActive) {
+      return null;
+    }
+    final capturedGen = _sessionGeneration;
     try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+      final raw = await _channel.invokeMethod<dynamic>(
         'consumeInitialAlarmPayload',
       );
-      if (raw == null) return null;
+      if (!_isSessionActive || _sessionGeneration != capturedGen) return null;
+      if (raw is! Map) return null;
+      final eventId = (raw['eventId'] ?? '').toString().trim();
+      if (eventId.isEmpty) return null;
       return <String, String>{
-        'eventId': (raw['eventId'] ?? '').toString(),
+        'eventId': eventId,
         'title': (raw['title'] ?? 'Báo thức LifeOS').toString(),
         'subtitle': (raw['subtitle'] ?? '').toString(),
       };
     } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    } catch (_) {
       return null;
     }
   }
 
   Future<BackgroundReminderReadiness> getBackgroundReadiness() async {
     if (_debugReadinessOverride != null) return _debugReadinessOverride!;
-    if (!_useNativeAndroid) return BackgroundReminderReadiness.allReady;
+    if (!_useNativeAndroid || !_hasServicesBinding) {
+      return BackgroundReminderReadiness.allMissing;
+    }
     try {
-      final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+      final raw = await _channel.invokeMethod<dynamic>(
         'getBackgroundReadiness',
       );
-      if (raw == null) return BackgroundReminderReadiness.allReady;
+      if (raw is! Map) return BackgroundReminderReadiness.allMissing;
       return BackgroundReminderReadiness(
-        notificationsGranted: raw['notificationsGranted'] != false,
-        exactAlarmGranted: raw['exactAlarmGranted'] != false,
-        batteryOptimizationIgnored: raw['batteryOptimizationIgnored'] != false,
+        notificationsGranted: raw['notificationsGranted'] == true,
+        exactAlarmGranted: raw['exactAlarmGranted'] == true,
+        batteryOptimizationIgnored: raw['batteryOptimizationIgnored'] == true,
       );
     } on MissingPluginException {
-      return BackgroundReminderReadiness.allReady;
+      return BackgroundReminderReadiness.allMissing;
+    } on PlatformException {
+      return BackgroundReminderReadiness.allMissing;
+    } catch (_) {
+      return BackgroundReminderReadiness.allMissing;
     }
   }
 
   Future<bool> requestNotificationPermission() async {
-    if (!_useNativeAndroid) return true;
+    if (!_useNativeAndroid || !_hasServicesBinding) return false;
     try {
       return await _channel.invokeMethod<bool>(
             'requestNotificationPermission',
           ) ??
-          true;
+          false;
     } on MissingPluginException {
-      return true;
+      return false;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -317,12 +390,16 @@ class NativeAlarmSchedulerBridge {
   }
 
   Future<bool> canScheduleExactAlarms() async {
-    if (!_useNativeAndroid) return true;
+    if (!_useNativeAndroid || !_hasServicesBinding) return false;
     try {
       return await _channel.invokeMethod<bool>('canScheduleExactAlarms') ??
           false;
     } on MissingPluginException {
-      return true;
+      return false;
+    } on PlatformException {
+      return false;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -359,6 +436,21 @@ class NativeAlarmSchedulerBridge {
     }
   }
 
+  static String _validateAlarmEventId(String eventId) {
+    final trimmed = eventId.trim();
+    if (trimmed.isEmpty ||
+        trimmed.length > 128 ||
+        trimmed.contains('\u0000') ||
+        trimmed.split(RegExp(r'[/\\]')).any((s) => s == '..')) {
+      throw ArgumentError.value(
+        eventId,
+        'eventId',
+        'Invalid alarm eventId contract.',
+      );
+    }
+    return trimmed;
+  }
+
   Future<ScheduledEventAlarmInfo> scheduleEventAlarm({
     required String eventId,
     required String title,
@@ -368,10 +460,14 @@ class NativeAlarmSchedulerBridge {
     required bool fullScreen,
     int cupMl = 250,
   }) async {
+    final safeEventId = _validateAlarmEventId(eventId);
+    final safeMinutesBefore = minutesBefore.clamp(0, 43200);
+    final safeCupMl = cupMl.clamp(50, 2000);
+    _isSessionActive = true;
     final now = DateTime.now();
     final minFuture = now.add(const Duration(seconds: 5));
     final desiredTrigger = eventStartsAt.subtract(
-      Duration(minutes: minutesBefore),
+      Duration(minutes: safeMinutesBefore),
     );
 
     final DateTime safeTrigger;
@@ -385,22 +481,21 @@ class NativeAlarmSchedulerBridge {
 
     var exactScheduled = true;
     var resolvedTrigger = safeTrigger;
+    final capturedGen = _sessionGeneration;
 
-    if (_useNativeAndroid) {
+    if (_useNativeAndroid && _hasServicesBinding) {
       try {
-        final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
-          'scheduleAlarm',
-          <String, dynamic>{
-            'eventId': eventId,
-            'title': title,
-            'subtitle': subtitle,
-            'triggerAtEpochMs': safeTrigger.millisecondsSinceEpoch,
-            'minutesBefore': minutesBefore,
-            'fullScreen': fullScreen,
-            'cupMl': cupMl,
-          },
-        );
-        if (raw != null) {
+        final raw = await _channel
+            .invokeMethod<dynamic>('scheduleAlarm', <String, dynamic>{
+              'eventId': safeEventId,
+              'title': title,
+              'subtitle': subtitle,
+              'triggerAtEpochMs': safeTrigger.millisecondsSinceEpoch,
+              'minutesBefore': safeMinutesBefore,
+              'fullScreen': fullScreen,
+              'cupMl': safeCupMl,
+            });
+        if (_sessionGeneration == capturedGen && raw is Map) {
           final ms = (raw['triggerAtEpochMs'] as num?)?.toInt();
           if (ms != null && ms > 0) {
             resolvedTrigger = DateTime.fromMillisecondsSinceEpoch(ms);
@@ -409,35 +504,49 @@ class NativeAlarmSchedulerBridge {
         }
       } on MissingPluginException {
         // Unit/Widget test harness fallback
+      } on PlatformException {
+        // Invalid native argument / permission denial handled safely
       }
     }
 
     final info = ScheduledEventAlarmInfo(
-      eventId: eventId,
+      eventId: safeEventId,
       title: title,
       subtitle: subtitle,
       triggerAt: resolvedTrigger,
-      minutesBefore: minutesBefore,
+      minutesBefore: safeMinutesBefore,
       fullScreen: fullScreen,
       exactScheduled: exactScheduled,
-      cupMl: cupMl,
+      cupMl: safeCupMl,
     );
-    _inMemorySchedule[eventId] = info;
+    if (_sessionGeneration == capturedGen && _isSessionActive) {
+      _inMemorySchedule[safeEventId] = info;
+    }
     return info;
   }
 
   Future<ScheduledEventAlarmInfo?> getScheduledAlarm(String eventId) async {
-    if (_useNativeAndroid) {
+    final trimmed = eventId.trim();
+    if (trimmed.isEmpty ||
+        trimmed.contains('\u0000') ||
+        trimmed.contains('..')) {
+      return null;
+    }
+    final capturedGen = _sessionGeneration;
+    if (_useNativeAndroid && _hasServicesBinding) {
       try {
-        final raw = await _channel.invokeMethod<Map<Object?, Object?>>(
+        final raw = await _channel.invokeMethod<dynamic>(
           'getScheduledAlarm',
-          <String, dynamic>{'eventId': eventId},
+          <String, dynamic>{'eventId': trimmed},
         );
-        if (raw != null) {
+        if (_sessionGeneration != capturedGen || !_isSessionActive) {
+          return null;
+        }
+        if (raw is Map) {
           final ms = (raw['triggerAtEpochMs'] as num?)?.toInt() ?? 0;
           if (ms > DateTime.now().millisecondsSinceEpoch) {
             final info = ScheduledEventAlarmInfo(
-              eventId: eventId,
+              eventId: trimmed,
               title: (raw['title'] ?? '').toString(),
               subtitle: (raw['subtitle'] ?? '').toString(),
               triggerAt: DateTime.fromMillisecondsSinceEpoch(ms),
@@ -445,21 +554,23 @@ class NativeAlarmSchedulerBridge {
               fullScreen: raw['fullScreen'] == true,
               exactScheduled: raw['exactScheduled'] == true,
             );
-            _inMemorySchedule[eventId] = info;
+            _inMemorySchedule[trimmed] = info;
             return info;
           }
         }
-        _inMemorySchedule.remove(eventId);
+        _inMemorySchedule.remove(trimmed);
         return null;
       } on MissingPluginException {
         // Fallback to in-memory test map
+      } on PlatformException {
+        return null;
       }
     }
-    final cached = _inMemorySchedule[eventId];
+    final cached = _inMemorySchedule[trimmed];
     if (cached != null && cached.triggerAt.isAfter(DateTime.now())) {
       return cached;
     }
-    _inMemorySchedule.remove(eventId);
+    _inMemorySchedule.remove(trimmed);
     return null;
   }
 

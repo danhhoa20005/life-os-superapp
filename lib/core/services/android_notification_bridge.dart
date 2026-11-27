@@ -20,8 +20,24 @@ class AndroidNotificationBridge {
   int _debugClearQueueCallCount = 0;
   bool? _debugLastSyncedConsentEnabled;
   List<String>? _debugLastSyncedAllowedPackages;
+  int _sessionGeneration = 1;
+  bool _isSessionActive = true;
+  @visibleForTesting
+  bool? debugForceAndroidPlatformForTest;
 
-  bool get isSupportedPlatform => !kIsWeb && Platform.isAndroid;
+  bool get isSupportedPlatform =>
+      !kIsWeb && (debugForceAndroidPlatformForTest ?? Platform.isAndroid);
+
+  void beginSession(String? userId) {
+    _sessionGeneration += 1;
+    _isSessionActive = true;
+  }
+
+  void invalidateSession() {
+    _sessionGeneration += 1;
+    _isSessionActive = false;
+    _simulatedDurableQueue.clear();
+  }
 
   bool get _hasServicesBinding {
     try {
@@ -101,14 +117,14 @@ class AndroidNotificationBridge {
   }
 
   Future<bool> isBatteryOptimizationIgnored() async {
-    if (!isSupportedPlatform || !_hasServicesBinding) return true;
+    if (!isSupportedPlatform || !_hasServicesBinding) return false;
     try {
       final ignored = await _methodChannel.invokeMethod<bool>(
         'isBatteryOptimizationIgnored',
       );
-      return ignored ?? true;
+      return ignored ?? false;
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
@@ -124,13 +140,22 @@ class AndroidNotificationBridge {
     required List<String> allowedPackages,
     bool? voiceSoundboxEnabled,
   }) async {
+    if (enabled) {
+      _isSessionActive = true;
+    }
+    final cleanPackages = allowedPackages
+        .map((e) => e.trim())
+        .where(
+          (e) => e.isNotEmpty && !e.contains('\u0000') && !e.contains('..'),
+        )
+        .toList(growable: false);
     _debugLastSyncedConsentEnabled = enabled;
-    _debugLastSyncedAllowedPackages = List<String>.from(allowedPackages);
+    _debugLastSyncedAllowedPackages = List<String>.from(cleanPackages);
     if (!isSupportedPlatform || !_hasServicesBinding) return;
     try {
       await _methodChannel.invokeMethod<void>('updateConfig', {
         'enabled': enabled,
-        'allowedPackages': allowedPackages,
+        'allowedPackages': cleanPackages,
         if (voiceSoundboxEnabled != null)
           'voiceSoundboxEnabled': voiceSoundboxEnabled,
       });
@@ -138,10 +163,12 @@ class AndroidNotificationBridge {
   }
 
   Future<void> speakSoundboxAnnouncement(String message) async {
+    final trimmed = message.trim();
+    if (trimmed.isEmpty) return;
     if (!isSupportedPlatform || !_hasServicesBinding) return;
     try {
       await _methodChannel.invokeMethod<bool>('speakSoundbox', {
-        'message': message,
+        'message': trimmed,
       });
     } catch (_) {}
   }
@@ -161,11 +188,18 @@ class AndroidNotificationBridge {
         'drainQueuedNotifications',
       );
       if (rawList != null) {
-        results.addAll(
-          rawList.whereType<Map<dynamic, dynamic>>().map(
-            (m) => Map<String, dynamic>.from(m),
-          ),
-        );
+        for (final item in rawList) {
+          if (item is! Map) continue;
+          final normalized = <String, dynamic>{};
+          item.forEach((key, value) {
+            if (key != null) {
+              normalized[key.toString()] = value;
+            }
+          });
+          if (normalized.isNotEmpty) {
+            results.add(normalized);
+          }
+        }
       }
     } catch (_) {}
     return results;
@@ -173,14 +207,19 @@ class AndroidNotificationBridge {
 
   /// Explicitly acknowledges and removes committed notifications from the durable SQLite queue (`F10` / `BG-01`).
   Future<void> acknowledgeQueuedNotification(String notificationKey) async {
-    if (notificationKey.isEmpty) return;
-    _simulatedDurableQueue.remove(notificationKey);
+    final cleanKey = notificationKey.trim();
+    if (cleanKey.isEmpty ||
+        cleanKey.contains('\u0000') ||
+        cleanKey.length > 256) {
+      return;
+    }
+    _simulatedDurableQueue.remove(cleanKey);
     if (!isSupportedPlatform || !_hasServicesBinding) return;
     try {
       await _methodChannel.invokeMethod<int>(
         'acknowledgeQueuedNotifications',
         <String, dynamic>{
-          'keys': <String>[notificationKey],
+          'keys': <String>[cleanKey],
         },
       );
     } catch (_) {}
@@ -189,7 +228,7 @@ class AndroidNotificationBridge {
   /// Clears ALL queued bank notifications and resets listener consent preferences on sign-out or account deletion.
   Future<void> clearAllQueuedNotifications() async {
     _debugClearQueueCallCount += 1;
-    _simulatedDurableQueue.clear();
+    invalidateSession();
     if (!isSupportedPlatform || !_hasServicesBinding) return;
     try {
       await _methodChannel.invokeMethod<dynamic>('clearBankSignalQueue');
@@ -200,12 +239,24 @@ class AndroidNotificationBridge {
     if (!isSupportedPlatform || !_hasServicesBinding) {
       return const Stream<Map<String, dynamic>>.empty();
     }
+    final capturedGen = _sessionGeneration;
     return Stream<Map<String, dynamic>>.multi((controller) {
       StreamSubscription<dynamic>? sub;
       try {
         sub = _eventChannel.receiveBroadcastStream().listen((raw) {
+          if (!_isSessionActive || _sessionGeneration != capturedGen) {
+            return;
+          }
           if (raw is Map) {
-            controller.add(Map<String, dynamic>.from(raw));
+            final normalized = <String, dynamic>{};
+            raw.forEach((key, value) {
+              if (key != null) {
+                normalized[key.toString()] = value;
+              }
+            });
+            if (normalized.isNotEmpty && !controller.isClosed) {
+              controller.add(normalized);
+            }
           }
         }, onError: (_) {});
       } catch (_) {

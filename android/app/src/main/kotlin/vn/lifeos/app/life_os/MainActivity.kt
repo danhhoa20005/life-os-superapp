@@ -45,6 +45,7 @@ class MainActivity : FlutterActivity() {
     private var pendingWidgetAction: String? = null
     private var pendingAlarmPayload: Map<String, String>? = null
     private var isAlarmLockScreenActive: Boolean = false
+    private var isBridgeDestroyed: Boolean = false
     private var homeWidgetsMethodChannel: MethodChannel? = null
     private var alarmMethodChannel: MethodChannel? = null
     private var voiceMethodChannel: MethodChannel? = null
@@ -117,11 +118,15 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (isBridgeDestroyed) return
         if (captureWidgetIntent(intent)) {
             val act = pendingWidgetAction
             if (act != null && homeWidgetsMethodChannel != null) {
                 pendingWidgetAction = null
-                homeWidgetsMethodChannel?.invokeMethod("onWidgetAction", act)
+                try {
+                    homeWidgetsMethodChannel?.invokeMethod("onWidgetAction", act)
+                } catch (_: Exception) {
+                }
             }
         }
         if (captureAlarmIntent(intent)) {
@@ -129,7 +134,10 @@ class MainActivity : FlutterActivity() {
             if (payload != null && alarmMethodChannel != null) {
                 pendingAlarmPayload = null
                 intent.action = null
-                alarmMethodChannel?.invokeMethod("onAlarmRinging", payload)
+                try {
+                    alarmMethodChannel?.invokeMethod("onAlarmRinging", payload)
+                } catch (_: Exception) {
+                }
             }
         } else {
             clearAlarmLockScreenFlags()
@@ -148,6 +156,15 @@ class MainActivity : FlutterActivity() {
     private fun captureAlarmIntent(intent: Intent?): Boolean {
         val action = intent?.action ?: return false
         if (action == LifeOsAlarmScheduler.ACTION_OPEN_RINGING_UI) {
+            val sanitizedPayload = LifeOsBridgeSecurity.sanitizeAlarmIntentExtras(
+                eventId = intent.getStringExtra("eventId"),
+                title = intent.getStringExtra("title"),
+                subtitle = intent.getStringExtra("subtitle")
+            )
+            val eventId = sanitizedPayload["eventId"].orEmpty()
+            if (eventId.isEmpty()) {
+                return false
+            }
             isAlarmLockScreenActive = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
                 setShowWhenLocked(true)
@@ -160,11 +177,7 @@ class MainActivity : FlutterActivity() {
                         android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
                 )
             }
-            pendingAlarmPayload = mapOf(
-                "eventId" to (intent.getStringExtra("eventId") ?: ""),
-                "title" to (intent.getStringExtra("title") ?: "Báo thức LifeOS"),
-                "subtitle" to (intent.getStringExtra("subtitle") ?: "")
-            )
+            pendingAlarmPayload = sanitizedPayload
             return true
         }
         return false
@@ -203,6 +216,9 @@ class MainActivity : FlutterActivity() {
                     }
                     "updateConfig" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
+                        if (enabled) {
+                            LifeOsBridgeSecurity.beginSession(null)
+                        }
                         val soundbox = call.argument<Boolean>("voiceSoundboxEnabled")
                         val packages = call.argument<List<String>>("allowedPackages") ?: emptyList()
                         val sanitizedPackages = BankNotificationListenerService.sanitizeAllowedPackages(packages)
@@ -220,7 +236,9 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                     }
                     "speakSoundbox" -> {
-                        val msg = call.argument<String>("message") ?: "Đã nhận 250.000 đồng vào tài khoản"
+                        val rawMsg = call.argument<String>("message") ?: "Đã nhận 250.000 đồng vào tài khoản"
+                        val msg = LifeOsBridgeSecurity.sanitizeText(rawMsg, maxLength = 400)
+                            .ifBlank { "Đã nhận 250.000 đồng vào tài khoản" }
                         LifeOsSoundboxSpeaker.speak(applicationContext, msg)
                         result.success(true)
                     }
@@ -231,13 +249,16 @@ class MainActivity : FlutterActivity() {
                         result.success(list)
                     }
                     "acknowledgeQueuedNotifications" -> {
-                        val keys = call.argument<List<String>>("keys") ?: emptyList()
+                        val keys = (call.argument<List<String>>("keys") ?: emptyList())
+                            .mapNotNull { it.trim().takeIf { k -> k.isNotEmpty() && k.length <= 256 } }
+                            .take(500)
                         val acked = LifeOsBankSignalQueueDb
                             .getInstance(applicationContext)
                             .acknowledgeKeys(keys)
                         result.success(acked)
                     }
                     "clearBankSignalQueue" -> {
+                        LifeOsBridgeSecurity.invalidateSession()
                         val cleared = LifeOsBankSignalQueueDb
                             .getInstance(applicationContext)
                             .clearAll()
@@ -293,7 +314,15 @@ class MainActivity : FlutterActivity() {
         val widgetsCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, homeWidgetsChannelName)
         homeWidgetsMethodChannel = widgetsCh
         LifeOsWidgetStore.onBackgroundWidgetCommandPing = {
+            val capturedGen = LifeOsBridgeSecurity.currentGeneration()
             runOnUiThread {
+                if (isBridgeDestroyed ||
+                    isFinishing ||
+                    isDestroyed ||
+                    !LifeOsBridgeSecurity.isSessionDeliveryAllowed(capturedGen)
+                ) {
+                    return@runOnUiThread
+                }
                 try {
                     homeWidgetsMethodChannel?.invokeMethod("onBackgroundWidgetCommand", null)
                 } catch (_: Exception) {
@@ -303,22 +332,23 @@ class MainActivity : FlutterActivity() {
         widgetsCh.setMethodCallHandler { call, result ->
             when (call.method) {
                 "updateWidgets" -> {
+                    LifeOsBridgeSecurity.beginSession(null)
                     val prefs = applicationContext.getSharedPreferences(
                         LifeOsWidgetStore.PREFS_NAME,
                         Context.MODE_PRIVATE
                     )
                     val editor = prefs.edit()
                         .putBoolean(LifeOsWidgetStore.KEY_IS_SIGNED_OUT, false)
-                        .putString("net_worth_formatted", call.argument<String>("netWorth") ?: "0 ₫")
-                        .putString("monthly_income_formatted", call.argument<String>("monthlyIncome") ?: "+0 ₫")
-                        .putString("monthly_expense_formatted", call.argument<String>("monthlyExpense") ?: "-0 ₫")
-                        .putString("today_expense_formatted", call.argument<String>("todayExpense") ?: "0 ₫")
-                        .putString("safe_daily_formatted", call.argument<String>("safeDaily") ?: "0 ₫")
-                        .putString("wealth_badge", call.argument<String>("wealthBadge") ?: "Auto-Sync")
-                        .putString("group_title", call.argument<String>("groupTitle") ?: "Tổ ấm & Hội nhóm")
-                        .putString("group_status", call.argument<String>("groupStatus") ?: "Chọn số người rồi chạm mức chia nhanh bên dưới")
-                        .putString("runway_label", call.argument<String>("runwayLabel") ?: "Quỹ dự phòng ổn định · Tự động cập nhật")
-                        .putInt("daily_used_pct", call.argument<Int>("dailyUsedPct") ?: 15)
+                        .putString("net_worth_formatted", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("netWorth"), 64).ifBlank { "0 ₫" })
+                        .putString("monthly_income_formatted", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("monthlyIncome"), 64).ifBlank { "+0 ₫" })
+                        .putString("monthly_expense_formatted", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("monthlyExpense"), 64).ifBlank { "-0 ₫" })
+                        .putString("today_expense_formatted", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("todayExpense"), 64).ifBlank { "0 ₫" })
+                        .putString("safe_daily_formatted", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("safeDaily"), 64).ifBlank { "0 ₫" })
+                        .putString("wealth_badge", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("wealthBadge"), 40).ifBlank { "Auto-Sync" })
+                        .putString("group_title", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("groupTitle"), 80).ifBlank { "Tổ ấm & Hội nhóm" })
+                        .putString("group_status", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("groupStatus"), 140).ifBlank { "Chọn số người rồi chạm mức chia nhanh bên dưới" })
+                        .putString("runway_label", LifeOsBridgeSecurity.sanitizeText(call.argument<String>("runwayLabel"), 120).ifBlank { "Quỹ dự phòng ổn định · Tự động cập nhật" })
+                        .putInt("daily_used_pct", (call.argument<Int>("dailyUsedPct") ?: 15).coerceIn(0, 100))
                         .putInt("pending_auto_signals", 0)
 
                     call.argument<Number>("netWorthMinor")?.toLong()?.let { editor.putLong("net_worth_minor", it) }
@@ -347,9 +377,12 @@ class MainActivity : FlutterActivity() {
                     )
                 }
                 "acknowledgeWidgetCommands" -> {
-                    val ids = call.argument<List<String>>("commandIds")
-                        ?: listOfNotNull(call.argument<String>("commandId"))
-                    val feedback = call.argument<String>("feedback")
+                    val ids = (call.argument<List<String>>("commandIds")
+                        ?: listOfNotNull(call.argument<String>("commandId")))
+                        .mapNotNull { it.trim().takeIf { id -> id.isNotEmpty() && id.length <= 128 } }
+                        .take(200)
+                    val feedback = LifeOsBridgeSecurity.sanitizeText(call.argument<String>("feedback"), 160)
+                        .takeIf { it.isNotEmpty() }
                     val count = LifeOsWidgetStore.acknowledgeQueuedCommands(
                         applicationContext,
                         ids,
@@ -358,7 +391,11 @@ class MainActivity : FlutterActivity() {
                     result.success(count)
                 }
                 "requestPinWidget" -> {
-                    val kind = call.argument<String>("widgetKind") ?: "voice"
+                    val kind = call.argument<String>("widgetKind")?.trim() ?: ""
+                    if (!LifeOsBridgeSecurity.isValidWidgetKind(kind)) {
+                        result.error("INVALID_WIDGET_KIND", "Loại widget không hợp lệ.", null)
+                        return@setMethodCallHandler
+                    }
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
                         result.success(false)
                         return@setMethodCallHandler
@@ -383,6 +420,8 @@ class MainActivity : FlutterActivity() {
                     result.success(act)
                 }
                 "clearWidgets" -> {
+                    LifeOsBridgeSecurity.invalidateSession()
+                    pendingWidgetAction = null
                     LifeOsWidgetStore.clearSensitiveDataOnSignOut(applicationContext)
                     result.success(true)
                 }
@@ -704,19 +743,19 @@ class MainActivity : FlutterActivity() {
                     }
                     "verifyApkSignature" -> {
                         val filePath = call.argument<String>("filePath")
-                        if (filePath.isNullOrBlank()) {
+                        val apkFile = LifeOsBridgeSecurity.resolveSafeOtaApkFile(cacheDir, filePath)
+                        if (apkFile == null) {
                             result.success(
                                 mapOf(
                                     "signatureStatus" to ApkSignatureStatus.UNREADABLE.name,
                                     "status" to ApkSignatureStatus.UNREADABLE.name,
                                     "valid" to false,
                                     "errorCode" to "INVALID_PATH",
-                                    "reason" to "Đường dẫn tệp APK trống."
+                                    "reason" to "Đường dẫn tệp APK không hợp lệ."
                                 )
                             )
                             return@setMethodCallHandler
                         }
-                        val apkFile = File(filePath)
                         if (!apkFile.exists()) {
                             result.success(
                                 mapOf(
@@ -754,11 +793,11 @@ class MainActivity : FlutterActivity() {
                             return@setMethodCallHandler
                         }
                         val filePath = call.argument<String>("filePath")
-                        if (filePath.isNullOrBlank()) {
-                            result.error("INVALID_PATH", "Đường dẫn tệp APK trống.", null)
+                        val apkFile = LifeOsBridgeSecurity.resolveSafeOtaApkFile(cacheDir, filePath)
+                        if (apkFile == null) {
+                            result.error("INVALID_PATH", "Đường dẫn tệp APK không hợp lệ.", null)
                             return@setMethodCallHandler
                         }
-                        val apkFile = File(filePath)
                         if (!apkFile.exists()) {
                             result.error("FILE_NOT_FOUND", "Không tìm thấy tệp APK đã tải.", null)
                             return@setMethodCallHandler
@@ -826,12 +865,12 @@ class MainActivity : FlutterActivity() {
                     }
                     "openExternalUrl" -> {
                         val url = call.argument<String>("url")
-                        if (url.isNullOrBlank()) {
-                            result.error("INVALID_URL", "URL trống.", null)
+                        if (!LifeOsBridgeSecurity.isAllowedExternalUrl(url, BuildConfig.DEBUG)) {
+                            result.error("INVALID_URL", "URL không hợp lệ hoặc không dùng HTTPS.", null)
                             return@setMethodCallHandler
                         }
                         try {
-                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                            val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url!!.trim())).apply {
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }
                             startActivity(browserIntent)
@@ -844,9 +883,12 @@ class MainActivity : FlutterActivity() {
                         val fileName = call.argument<String>("fileName") ?: "SaoKe_LifeOS.csv"
                         val content = call.argument<String>("content") ?: ""
                         val mimeType = call.argument<String>("mimeType") ?: "text/csv"
-                        val shareTitle = call.argument<String>("title") ?: "Xuất Sao kê Life OS"
+                        val shareTitle = LifeOsBridgeSecurity.sanitizeText(
+                            call.argument<String>("title") ?: "Xuất Sao kê Life OS",
+                            maxLength = 120
+                        ).ifBlank { "Xuất Sao kê Life OS" }
                         try {
-                            val exportFile = File(cacheDir, fileName)
+                            val exportFile = LifeOsBridgeSecurity.resolveSafeCacheExportFile(cacheDir, fileName)
                             val bytes = if (mimeType.contains("csv")) {
                                 byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) +
                                     content.toByteArray(Charsets.UTF_8)
@@ -885,48 +927,72 @@ class MainActivity : FlutterActivity() {
                     "writeSecret" -> {
                         val key = call.argument<String>("key") ?: ""
                         val value = call.argument<String>("value") ?: ""
-                        if (key.isBlank()) {
-                            result.error("INVALID_KEY", "Key trống", null)
+                        if (!LifeOsBridgeSecurity.isSafeVaultKey(key)) {
+                            result.error("INVALID_KEY", "Key không hợp lệ hoặc trống", null)
                         } else {
-                            LifeOsSecureVault.writeSecret(applicationContext, key, value)
+                            try {
+                                LifeOsSecureVault.writeSecret(applicationContext, key, value)
+                                if (LifeOsWidgetVoicePolicy.isVoiceEngineModeVaultKey(key)) {
+                                    LifeOsWidgetStore.syncPreferredVoiceEngineMode(
+                                        context = applicationContext,
+                                        modeWire = value,
+                                        userId = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
+                                    )
+                                }
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.error("VAULT_WRITE_FAILED", e.message, null)
+                            }
+                        }
+                    }
+                    "readSecret" -> {
+                        val key = call.argument<String>("key") ?: ""
+                        if (key.isBlank()) {
+                            result.success(null)
+                            return@setMethodCallHandler
+                        }
+                        if (!LifeOsBridgeSecurity.isSafeVaultKey(key)) {
+                            result.error("INVALID_KEY", "Key không hợp lệ", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val value = LifeOsSecureVault.readSecret(applicationContext, key)
                             if (LifeOsWidgetVoicePolicy.isVoiceEngineModeVaultKey(key)) {
                                 LifeOsWidgetStore.syncPreferredVoiceEngineMode(
                                     context = applicationContext,
                                     modeWire = value,
                                     userId = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
                                 )
+                            } else {
+                                val uid = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
+                                if (uid != null && LifeOsWidgetStore.getActiveUserId(applicationContext) != uid) {
+                                    val userVoiceMode = LifeOsSecureVault.readSecret(
+                                        applicationContext,
+                                        LifeOsWidgetVoicePolicy.scopedVaultKey(uid)
+                                    )
+                                    LifeOsWidgetStore.syncPreferredVoiceEngineMode(
+                                        context = applicationContext,
+                                        modeWire = userVoiceMode,
+                                        userId = uid
+                                    )
+                                }
                             }
-                            result.success(true)
+                            result.success(value)
+                        } catch (e: Exception) {
+                            result.error("VAULT_READ_FAILED", e.message, null)
                         }
-                    }
-                    "readSecret" -> {
-                        val key = call.argument<String>("key") ?: ""
-                        val value = if (key.isBlank()) null else LifeOsSecureVault.readSecret(applicationContext, key)
-                        if (key.isNotBlank() && LifeOsWidgetVoicePolicy.isVoiceEngineModeVaultKey(key)) {
-                            LifeOsWidgetStore.syncPreferredVoiceEngineMode(
-                                context = applicationContext,
-                                modeWire = value,
-                                userId = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
-                            )
-                        } else if (key.isNotBlank()) {
-                            val uid = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
-                            if (uid != null && LifeOsWidgetStore.getActiveUserId(applicationContext) != uid) {
-                                val userVoiceMode = LifeOsSecureVault.readSecret(
-                                    applicationContext,
-                                    LifeOsWidgetVoicePolicy.scopedVaultKey(uid)
-                                )
-                                LifeOsWidgetStore.syncPreferredVoiceEngineMode(
-                                    context = applicationContext,
-                                    modeWire = userVoiceMode,
-                                    userId = uid
-                                )
-                            }
-                        }
-                        result.success(value)
                     }
                     "deleteSecret" -> {
                         val key = call.argument<String>("key") ?: ""
-                        if (key.isNotBlank()) {
+                        if (key.isBlank()) {
+                            result.success(true)
+                            return@setMethodCallHandler
+                        }
+                        if (!LifeOsBridgeSecurity.isSafeVaultKey(key)) {
+                            result.error("INVALID_KEY", "Key không hợp lệ", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
                             LifeOsSecureVault.deleteSecret(applicationContext, key)
                             if (LifeOsWidgetVoicePolicy.isVoiceEngineModeVaultKey(key)) {
                                 LifeOsWidgetStore.syncPreferredVoiceEngineMode(
@@ -935,8 +1001,10 @@ class MainActivity : FlutterActivity() {
                                     userId = LifeOsWidgetVoicePolicy.extractUserIdFromScopedKey(key)
                                 )
                             }
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("VAULT_DELETE_FAILED", e.message, null)
                         }
-                        result.success(true)
                     }
                     "clearAllSecrets" -> {
                         LifeOsSecureVault.clearAll(applicationContext)
@@ -995,33 +1063,49 @@ class MainActivity : FlutterActivity() {
         val alarmCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, alarmSchedulerChannelName)
         alarmMethodChannel = alarmCh
         LifeOsAlarmScheduler.onBackgroundHealthActionPing = {
-            try {
-                alarmMethodChannel?.invokeMethod("onBackgroundHealthAction", null)
-            } catch (_: Exception) {
+            val capturedGen = LifeOsBridgeSecurity.currentGeneration()
+            runOnUiThread {
+                if (isBridgeDestroyed ||
+                    isFinishing ||
+                    isDestroyed ||
+                    !LifeOsBridgeSecurity.isSessionDeliveryAllowed(capturedGen)
+                ) {
+                    return@runOnUiThread
+                }
+                try {
+                    alarmMethodChannel?.invokeMethod("onBackgroundHealthAction", null)
+                } catch (_: Exception) {
+                }
             }
         }
         alarmCh.setMethodCallHandler { call, result ->
             when (call.method) {
                 "scheduleAlarm" -> {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        ActivityCompat.requestPermissions(
-                            this,
-                            arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                            REQ_POST_NOTIFICATIONS
-                        )
-                    }
-                    val eventId = call.argument<String>("eventId") ?: ""
-                    val title = call.argument<String>("title") ?: "Sự kiện LifeOS"
-                    val subtitle = call.argument<String>("subtitle") ?: ""
+                    val eventId = call.argument<String>("eventId")?.trim() ?: ""
+                    val title = LifeOsBridgeSecurity.sanitizeText(
+                        call.argument<String>("title") ?: "Sự kiện LifeOS",
+                        maxLength = 160
+                    ).ifBlank { "Sự kiện LifeOS" }
+                    val subtitle = LifeOsBridgeSecurity.sanitizeText(
+                        call.argument<String>("subtitle") ?: "",
+                        maxLength = 400
+                    )
                     val triggerAtEpochMs = call.argument<Number>("triggerAtEpochMs")?.toLong() ?: 0L
-                    val minutesBefore = call.argument<Int>("minutesBefore") ?: 15
+                    val minutesBefore = (call.argument<Int>("minutesBefore") ?: 15).coerceIn(0, 43_200)
                     val fullScreen = call.argument<Boolean>("fullScreen") ?: false
-                    val cupMl = call.argument<Int>("cupMl") ?: 250
-                    if (eventId.isBlank() || triggerAtEpochMs <= 0L) {
-                        result.error("INVALID_ALARM", "Thiếu mã sự kiện hoặc thời gian nhắc.", null)
+                    val cupMl = (call.argument<Int>("cupMl") ?: 250).coerceIn(50, 2_000)
+                    if (!LifeOsBridgeSecurity.isSafeAlarmEventId(eventId) || triggerAtEpochMs <= 0L) {
+                        result.error("INVALID_ALARM", "Thiếu mã sự kiện hợp lệ hoặc thời gian nhắc.", null)
                     } else {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            ActivityCompat.requestPermissions(
+                                this,
+                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_POST_NOTIFICATIONS
+                            )
+                        }
                         val scheduled = LifeOsAlarmScheduler.scheduleAlarm(
                             context = applicationContext,
                             eventId = eventId,
@@ -1220,17 +1304,31 @@ class MainActivity : FlutterActivity() {
                     "upsertEvent" -> {
                         val existingId = call.argument<Number>("deviceEventId")?.toLong()
                         val preferredCalId = call.argument<Number>("deviceCalendarId")?.toLong()
-                        val title = call.argument<String>("title") ?: "Sự kiện"
-                        val description = call.argument<String>("description")
-                        val location = call.argument<String>("location")
+                        val rawTitle = call.argument<String>("title")
+                        val title = LifeOsBridgeSecurity.sanitizeText(rawTitle, maxLength = 200)
+                        if (title.isEmpty()) {
+                            result.error("INVALID_CALENDAR_EVENT", "Tiêu đề sự kiện trống.", null)
+                            return@setMethodCallHandler
+                        }
+                        val description = call.argument<String>("description")?.let {
+                            LifeOsBridgeSecurity.sanitizeText(it, maxLength = 2000)
+                        }
+                        val location = call.argument<String>("location")?.let {
+                            LifeOsBridgeSecurity.sanitizeText(it, maxLength = 300)
+                        }
                         val startsAtMs = call.argument<Number>("startsAtMs")?.toLong()
                             ?: System.currentTimeMillis()
                         val endsAtMs = call.argument<Number>("endsAtMs")?.toLong()
                             ?: (startsAtMs + 3_600_000L)
+                        if (endsAtMs < startsAtMs) {
+                            result.error("INVALID_CALENDAR_EVENT", "Thời điểm kết thúc nhỏ hơn bắt đầu.", null)
+                            return@setMethodCallHandler
+                        }
                         val isAllDay = call.argument<Boolean>("isAllDay") ?: false
                         val timeZone = call.argument<String>("timeZone")
                         val rrule = call.argument<String>("rrule")
-                        val reminderMinutesBefore = call.argument<Int>("reminderMinutesBefore") ?: 15
+                        val reminderMinutesBefore = (call.argument<Int>("reminderMinutesBefore") ?: 15)
+                            .coerceIn(0, 43_200)
 
                         Thread {
                             try {
@@ -1258,6 +1356,10 @@ class MainActivity : FlutterActivity() {
                     }
                     "deleteEvent" -> {
                         val devEvId = call.argument<Number>("deviceEventId")?.toLong() ?: 0L
+                        if (devEvId <= 0L) {
+                            result.error("INVALID_CALENDAR_EVENT_ID", "Mã sự kiện lịch không hợp lệ.", null)
+                            return@setMethodCallHandler
+                        }
                         Thread {
                             try {
                                 val ok = LifeOsDeviceCalendar.deleteEvent(applicationContext, devEvId)
@@ -1393,7 +1495,13 @@ class MainActivity : FlutterActivity() {
                                 openAppDetailsSettings()
                                 result.success(collectPermissionsSnapshot())
                             }
-                            else -> result.success(collectPermissionsSnapshot())
+                            else -> {
+                                result.error(
+                                    "INVALID_PERMISSION_KIND",
+                                    "Loại quyền không được hỗ trợ: $kind",
+                                    null
+                                )
+                            }
                         }
                     }
                     else -> result.notImplemented()
@@ -1815,6 +1923,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        isBridgeDestroyed = true
         voiceStartGeneration += 1
         pendingResumeAfterFocus = null
         isAwaitingVoicePermissionOrDialog = false
@@ -1822,10 +1931,34 @@ class MainActivity : FlutterActivity() {
         pendingPermissionSessionId = null
         pendingDialogGeneration = -1L
         pendingDialogSessionId = null
+        pendingWidgetAction = null
+        pendingAlarmPayload = null
+        try {
+            pendingCalendarPermissionResult?.success(false)
+        } catch (_: Exception) {
+        }
+        pendingCalendarPermissionResult = null
+        try {
+            pendingBatchPermissionsResult?.success(collectPermissionsSnapshot())
+        } catch (_: Exception) {
+        }
+        pendingBatchPermissionsResult = null
+        pendingSinglePermissionKind = null
+        try {
+            pendingReceiptPickerResult?.success(null)
+        } catch (_: Exception) {
+        }
+        pendingReceiptPickerResult = null
+        pendingCameraReceiptFile = null
+
         val currentId = activeVoiceSessionId
         activeVoiceSessionId = null
         LifeOsAlarmScheduler.onBackgroundHealthActionPing = null
         LifeOsWidgetStore.onBackgroundWidgetCommandPing = null
+        BankNotificationListenerService.eventSink = null
+        voiceEventSink = null
+        homeWidgetsMethodChannel = null
+        alarmMethodChannel = null
         voiceMethodChannel = null
         speechHelper?.destroy()
         speechHelper = null
