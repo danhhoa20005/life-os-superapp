@@ -92,24 +92,42 @@ class FastTextBinaryModel {
     final maxSub = bd.getUint16(24, Endian.little);
     final temp = bd.getFloat32(28, Endian.little);
 
-    if (k == 0 || k > 512 || dim == 0 || dim > 512 || buckets == 0) {
+    const maxAllowedBuckets = 2000000;
+    if (k == 0 ||
+        k > 512 ||
+        dim == 0 ||
+        dim > 512 ||
+        buckets == 0 ||
+        buckets > maxAllowedBuckets ||
+        wordNgrams == 0) {
       throw const FormatException('Invalid LFTQ tensor dimensions.');
+    }
+    if (minSub > 0 && maxSub < minSub) {
+      throw const FormatException('Invalid LFTQ subword bounds.');
+    }
+    if (!temp.isFinite || temp <= 0.0) {
+      throw const FormatException('Invalid LFTQ calibration temperature.');
     }
 
     var offset = 32;
     final labels = <String>[];
+    final seenLabels = <String>{};
     for (var i = 0; i < k; i++) {
       if (offset + 2 > bytes.length) {
         throw const FormatException('Corrupt LFTQ label table.');
       }
       final strLen = bd.getUint16(offset, Endian.little);
       offset += 2;
-      if (offset + strLen > bytes.length) {
+      if (strLen == 0 || strLen > 256 || offset + strLen > bytes.length) {
         throw const FormatException('Truncated LFTQ label string.');
       }
-      labels.add(
-        utf8.decode(Uint8List.sublistView(bytes, offset, offset + strLen)),
-      );
+      final label = utf8
+          .decode(Uint8List.sublistView(bytes, offset, offset + strLen))
+          .trim();
+      if (label.isEmpty || !seenLabels.add(label)) {
+        throw const FormatException('Invalid or duplicate LFTQ label.');
+      }
+      labels.add(label);
       offset += strLen;
     }
 
@@ -117,13 +135,19 @@ class FastTextBinaryModel {
     final qaBytes = buckets * dim;
     final wBytes = k * dim * 4;
     final bBytes = k * 4;
-    if (offset + scalesBytes + qaBytes + wBytes + bBytes > bytes.length) {
-      throw const FormatException('Truncated LFTQ tensor payload.');
+    if (offset + scalesBytes + qaBytes + wBytes + bBytes != bytes.length) {
+      throw const FormatException(
+        'Invalid LFTQ tensor payload size (truncated or trailing bytes).',
+      );
     }
 
     final scalesA = Float32List(buckets);
     for (var i = 0; i < buckets; i++) {
-      scalesA[i] = bd.getFloat32(offset + i * 4, Endian.little);
+      final v = bd.getFloat32(offset + i * 4, Endian.little);
+      if (!v.isFinite) {
+        throw const FormatException('Non-finite LFTQ scale value.');
+      }
+      scalesA[i] = v;
     }
     offset += scalesBytes;
 
@@ -135,13 +159,21 @@ class FastTextBinaryModel {
     final wCount = k * dim;
     final weightsW = Float32List(wCount);
     for (var i = 0; i < wCount; i++) {
-      weightsW[i] = bd.getFloat32(offset + i * 4, Endian.little);
+      final v = bd.getFloat32(offset + i * 4, Endian.little);
+      if (!v.isFinite) {
+        throw const FormatException('Non-finite LFTQ weight value.');
+      }
+      weightsW[i] = v;
     }
     offset += wBytes;
 
     final biasB = Float32List(k);
     for (var i = 0; i < k; i++) {
-      biasB[i] = bd.getFloat32(offset + i * 4, Endian.little);
+      final v = bd.getFloat32(offset + i * 4, Endian.little);
+      if (!v.isFinite) {
+        throw const FormatException('Non-finite LFTQ bias value.');
+      }
+      biasB[i] = v;
     }
 
     final oodIndex = labels.indexOf(oodLabel);
@@ -319,9 +351,12 @@ class FastTextBinaryModel {
       probs[c] = e;
       expSum += e;
     }
-    final invSum = expSum > 0.0 ? (1.0 / expSum) : (1.0 / k);
+    final invSum = (expSum > 0.0 && expSum.isFinite)
+        ? (1.0 / expSum)
+        : (1.0 / k);
     for (var c = 0; c < k; c++) {
-      probs[c] *= invSum;
+      final p = probs[c] * invSum;
+      probs[c] = p.isFinite ? p : (1.0 / k);
     }
     return probs;
   }
@@ -329,7 +364,8 @@ class FastTextBinaryModel {
   /// Unified OOD probability lookup (`0.0` when model has no `__ood__` class).
   double oodProbabilityFrom(Float32List probs) {
     if (oodClassIndex < 0 || oodClassIndex >= probs.length) return 0.0;
-    return probs[oodClassIndex];
+    final val = probs[oodClassIndex];
+    return val.isFinite ? val : 1.0;
   }
 
   /// Best in-domain `(label, probability)` excluding `__ood__`.
@@ -338,8 +374,10 @@ class FastTextBinaryModel {
     var bestProb = -1.0;
     for (var i = 0; i < labels.length && i < probs.length; i++) {
       if (i == oodClassIndex) continue;
-      if (probs[i] > bestProb) {
-        bestProb = probs[i];
+      final p = probs[i];
+      if (!p.isFinite) continue;
+      if (p > bestProb) {
+        bestProb = p;
         bestIdx = i;
       }
     }
@@ -355,14 +393,19 @@ class FastTextBinaryModel {
     double oodRejectThreshold = 0.40,
     double lowConfidenceThreshold = 0.34,
   }) {
+    if (probs.isEmpty || probs.length != labels.length) {
+      return true;
+    }
     var topIdx = 0;
-    for (var i = 1; i < probs.length; i++) {
+    for (var i = 0; i < probs.length; i++) {
+      if (!probs[i].isFinite) return true;
       if (probs[i] > probs[topIdx]) topIdx = i;
     }
     final topLabel = labels[topIdx];
     final oodProb = oodProbabilityFrom(probs);
     final bestInDomain = bestInDomainFrom(probs).probability;
     return topLabel == oodLabel ||
+        !bestInDomain.isFinite ||
         oodProb >= oodRejectThreshold ||
         bestInDomain < lowConfidenceThreshold;
   }

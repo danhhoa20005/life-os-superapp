@@ -93,17 +93,20 @@ class FinancialEntityExtractor {
   }
 
   NonTransactionScreeningResult _screenSingleClause(String clause) {
-    final safety = ClauseSafetyScreener.screenClause(clause);
+    final normalizedClause = FinancialTextNormalizer.normalizeUnicodeNfc(
+      clause,
+    );
+    final safety = ClauseSafetyScreener.screenClause(normalizedClause);
     if (safety.isBlocked) {
       final flag = switch (safety.status) {
         ClauseSafetyStatus.blockedBalanceInquiry ||
         ClauseSafetyStatus.financialQuery =>
           AmbiguityFlag.balanceStatementNotIncome,
         ClauseSafetyStatus.blockedNegated =>
-          clause.toLowerCase().startsWith('hủy') ||
-                  clause.toLowerCase().startsWith('huy') ||
-                  clause.toLowerCase().startsWith('xóa') ||
-                  clause.toLowerCase().startsWith('xoa')
+          normalizedClause.toLowerCase().startsWith('hủy') ||
+                  normalizedClause.toLowerCase().startsWith('huy') ||
+                  normalizedClause.toLowerCase().startsWith('xóa') ||
+                  normalizedClause.toLowerCase().startsWith('xoa')
               ? AmbiguityFlag.cancellationCommandNotExpense
               : AmbiguityFlag.negatedStatement,
         ClauseSafetyStatus.blockedHypothetical ||
@@ -116,6 +119,48 @@ class FinancialEntityExtractor {
             safety.reasonVi ?? 'Nội dung không tạo giao dịch tài chính mới.',
       );
     }
+
+    final ascii = FinancialTextNormalizer.stripVnAccents(
+      normalizedClause,
+    ).replaceAll(RegExp(r'\s+'), ' ').trim();
+
+    // Hủy đơn / hủy vé / hủy đặt phòng / hủy thanh toán (không phải hoàn tiền thực tế)
+    final hasRefundSignal = RegExp(
+      r'\b(hoan\s+tien|duoc\s+hoan|refund|boi\s+hoan)\b',
+    ).hasMatch(ascii);
+    if (!hasRefundSignal &&
+        RegExp(
+          r'\b(?:huy|xoa|hoan\s+tac)\s+(?:don(?:\s+hang)?|dat(?:\s+hang|\s+phong|\s+ve|\s+cho)?|ve|thanh\s+toan|chuyen\s+khoan|lenh)\b',
+        ).hasMatch(ascii)) {
+      return const NonTransactionScreeningResult.blocked(
+        flag: AmbiguityFlag.cancellationCommandNotExpense,
+        explanationVi:
+            'Đây là lệnh hủy đơn hoặc hủy thanh toán, hệ thống không tạo giao dịch chi tiêu mới.',
+      );
+    }
+
+    // Phủ định hành vi tài chính: không mua, chưa trả, chưa đóng, không đặt, khỏi ghi...
+    if (RegExp(
+      r'\b(?:khong|chua|khoi|ngung|dung)\s+(?:mua|dat|thanh\s+toan|tra|dong|nop|nhan|thu|chuyen|gui|vay|cho\s+vay|ghi)\b',
+    ).hasMatch(ascii)) {
+      return const NonTransactionScreeningResult.blocked(
+        flag: AmbiguityFlag.negatedStatement,
+        explanationVi:
+            'Câu mang nghĩa phủ định hoặc chưa phát sinh thực tế — đã chặn để không tạo giao dịch giả.',
+      );
+    }
+
+    // Truy vấn số liệu / báo cáo tài chính (kể cả khi không có dấu ?)
+    if (RegExp(
+      r'^(?:tra\s+cuu|kiem\s+tra|xem(?:\s+lai)?|thong\s+ke|tong\s+ket|tinh\s+tong|hien\s+thi)\s+(?:chi\s+tieu|thu\s+nhap|thu\s+chi|giao\s+dich|so\s+du|han\s+muc|ngan\s+sach|vi)\b',
+    ).hasMatch(ascii)) {
+      return const NonTransactionScreeningResult.blocked(
+        flag: AmbiguityFlag.balanceStatementNotIncome,
+        explanationVi:
+            'Đây là yêu cầu tra cứu số liệu tài chính (read-only), không tạo giao dịch mới.',
+      );
+    }
+
     return const NonTransactionScreeningResult.pass();
   }
 
@@ -196,10 +241,15 @@ class FinancialEntityExtractor {
 
     // Second pass: within any part that STILL has >= 2 amounts (e.g. "chiều nay ăn 45k đổ xăng 70k"),
     // slice right after each amount token when trailing text starts a new action!
+    // Never slice group money-split instructions ("600k chia Hòa 400k Minh 200k").
     final finalSegments = <String>[];
     for (final part in explicitParts) {
+      final asciiPart = FinancialTextNormalizer.stripVnAccents(part);
+      final looksLikeGroupSplit = RegExp(
+        r'\b(?:chia\s+(?:deu|doi|theo|tien|bill)|moi\s+nguoi|gop\s+tien|split|share)\b',
+      ).hasMatch(asciiPart);
       final subAmounts = _normalizer.extractAmounts(part);
-      if (subAmounts.length <= 1) {
+      if (subAmounts.length <= 1 || looksLikeGroupSplit) {
         finalSegments.add(part);
         continue;
       }
@@ -273,6 +323,13 @@ class FinancialEntityExtractor {
 
     if (amounts.isEmpty) {
       flags.add(AmbiguityFlag.missingAmount);
+      final lowerClause = clause.toLowerCase();
+      if (RegExp(r'(?:^|\s)(?:-\s*\d|âm\s+\d)').hasMatch(lowerClause) &&
+          !RegExp(
+            r'\b(gd|vcb|tcb|mb|mbbank|acb|bidv|tpb|vpb|sd\s*tk)\b',
+          ).hasMatch(FinancialTextNormalizer.stripVnAccents(clause))) {
+        flags.add(AmbiguityFlag.zeroOrNegativeAmount);
+      }
     } else {
       final primary = amounts.first;
       amountMinor = primary.amountMinor;
@@ -405,7 +462,9 @@ class FinancialEntityExtractor {
       );
     }
 
-    // 2. Explicit Bank-to-Bank Self Transfer: "chuyển 2tr từ MB sang VCB (của tôi)" / "nạp ví từ VCB"
+    // 2. Explicit Bank/Wallet Internal Self Transfer:
+    // - "chuyển 2tr từ MB sang VCB (của tôi)"
+    // - "nạp ví MoMo 300k từ VCB" / "nạp 500k vào MoMo"
     final fromToMatch = RegExp(
       r'\btu\s+([a-z0-9\s]{2,20}?)\s+(?:sang|qua|vao|den)\s+([a-z0-9\s]{2,24})\b',
     ).firstMatch(ascii);
@@ -437,8 +496,36 @@ class FinancialEntityExtractor {
       }
     }
 
+    final topupWalletMatch = RegExp(
+      r'\bnap(?:\s+tien)?(?:\s+\S+)?\s*(?:vao|vi)?\s*(?:vi\s+)?(momo|zalopay|vnpay|shopeepay|viettelpay|vcb|tcb|mb|mbbank|acb|bidv|tpbank|vpbank)\b',
+    ).firstMatch(ascii);
+    if (topupWalletMatch != null) {
+      final dstCode = _resolveBankOrWalletHint(topupWalletMatch.group(1)!);
+      String? srcCode;
+      final fromSrcMatch = RegExp(
+        r'\btu\s+([a-z0-9\s]{2,20})\b',
+      ).firstMatch(ascii);
+      if (fromSrcMatch != null) {
+        srcCode = _resolveBankOrWalletHint(fromSrcMatch.group(1)!);
+      }
+      if (dstCode != null && dstCode != srcCode) {
+        return (
+          type: FinancialTransactionType.internalTransfer,
+          confidence: srcCode != null ? 0.93 : 0.86,
+          sourceAccountHint: srcCode,
+          destinationAccountHint: dstCode,
+          recipient: null,
+          paymentMethod: 'wallet_topup',
+          explicitMerchant: 'Nạp ví $dstCode',
+          deterministicSemanticHint: null,
+        );
+      }
+    }
+
     // 3. Refund ("shop hoàn tiền 200k", "hoàn tiền đơn hàng") -> Refund, NOT regular income!
-    if (RegExp(r'\b(hoan\s+tien|refund|boi\s+hoan\s+don)\b').hasMatch(ascii)) {
+    if (RegExp(
+      r'\b(hoan\s+tien|refund|boi\s+hoan\s+don|duoc\s+hoan)\b',
+    ).hasMatch(ascii)) {
       return (
         type: FinancialTransactionType.refund,
         confidence: 0.95,
@@ -467,7 +554,42 @@ class FinancialEntityExtractor {
       );
     }
 
-    // 5. Loan Disbursement vs Loan Repayment
+    // 5. Debt Collection (credit), Lending (debit), Loan Disbursement (credit), Loan Repayment (debit)
+    if (RegExp(
+          r'\b(thu\s+no|doi\s+no\s+duoc|lay\s+lai\s+tien\s+cho\s+vay)\b',
+        ).hasMatch(ascii) ||
+        RegExp(
+          r'\btra\s+(?:no|tien\s+(?:vay|muon))\s+(?:cho\s+)?(?:toi|minh|em|anh)\b',
+        ).hasMatch(ascii)) {
+      return (
+        type: FinancialTransactionType.income,
+        confidence: 0.92,
+        sourceAccountHint: _findFirstBankCode(ascii),
+        destinationAccountHint: null,
+        recipient: null,
+        paymentMethod: null,
+        explicitMerchant: 'Thu nợ',
+        deterministicSemanticHint: 'income.other',
+      );
+    }
+
+    final lendOutMatch = RegExp(
+      r'\bcho\s+([a-z0-9\s]{1,20}?)\s+(?:vay|muon)\b',
+    ).firstMatch(ascii);
+    if (lendOutMatch != null) {
+      final debtor = lendOutMatch.group(1)!.trim();
+      return (
+        type: FinancialTransactionType.externalTransfer,
+        confidence: 0.92,
+        sourceAccountHint: _findFirstBankCode(ascii),
+        destinationAccountHint: null,
+        recipient: debtor.isEmpty ? null : debtor,
+        paymentMethod: 'loan_out',
+        explicitMerchant: 'Cho $debtor vay',
+        deterministicSemanticHint: 'debt.interest',
+      );
+    }
+
     if (RegExp(
       r'\b(giai\s+ngan|vay\s+ngan\s+hang|muon\s+tien\s+tu)\b',
     ).hasMatch(ascii)) {
@@ -513,25 +635,30 @@ class FinancialEntityExtractor {
       );
     }
 
-    // 7. External Transfer to another person ("Chuyển 500k cho mẹ", "ck 300k cho bạn")
+    // 7. External Transfer to another person ("Chuyển 500k cho mẹ qua VCB", "ck 300k cho bạn")
     final recipientMatch = RegExp(
-      r'\b(?:chuyen(?:\s+khoan)?|gui\s+tien|bieu)\b.*?\bcho\s+([a-z\s]{2,20})$',
-    ).firstMatch(ascii);
+      r'\b(?:chuy[eể]n(?:\s+kho[aả]n)?|ck|g[uử]i\s+ti[eề]n|bi[eế]u)\b.*?\bcho\s+([\p{L}0-9\s]{1,20}?)(?:\s+(?:qua|t[uừ]|b[aằ]ng|h[oô]m|ng[aà]y|l[uú]c|t[aạ]i|[oở])\b|$)',
+      caseSensitive: false,
+      unicode: true,
+    ).firstMatch(clause.trim());
     if (recipientMatch != null) {
       final rawRecip = recipientMatch.group(1)!.trim();
-      final isFamilySupport = RegExp(
-        r'\b(me|bo|ba|ong|gia\s+dinh|con)\b',
-      ).hasMatch(rawRecip);
-      return (
-        type: FinancialTransactionType.externalTransfer,
-        confidence: 0.93,
-        sourceAccountHint: _findFirstBankCode(ascii),
-        destinationAccountHint: null,
-        recipient: rawRecip,
-        paymentMethod: 'bank_transfer',
-        explicitMerchant: null,
-        deterministicSemanticHint: isFamilySupport ? 'family' : 'gifts',
-      );
+      if (rawRecip.isNotEmpty) {
+        final recipAscii = FinancialTextNormalizer.stripVnAccents(rawRecip);
+        final isFamilySupport = RegExp(
+          r'\b(me|bo|ba|ong|gia\s+dinh|con)\b',
+        ).hasMatch(recipAscii);
+        return (
+          type: FinancialTransactionType.externalTransfer,
+          confidence: 0.93,
+          sourceAccountHint: _findFirstBankCode(ascii),
+          destinationAccountHint: null,
+          recipient: rawRecip,
+          paymentMethod: 'bank_transfer',
+          explicitMerchant: null,
+          deterministicSemanticHint: isFamilySupport ? 'family' : 'gifts',
+        );
+      }
     }
 
     // 8. Income ("nhận lương 12tr", "thưởng 500k", "nhận 200k từ bạn", "+500.000", "lãi tiết kiệm")

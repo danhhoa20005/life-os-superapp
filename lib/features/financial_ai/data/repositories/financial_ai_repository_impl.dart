@@ -356,6 +356,11 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
   }) async {
     final sw = Stopwatch()..start();
     try {
+      if (userId.trim().isEmpty) {
+        return const Err(
+          ValidationFailure(message: 'Thiếu mã người dùng (UID) hợp lệ.'),
+        );
+      }
       final refTime = referenceTime ?? _normalizer.currentReferenceTime();
       final normalizedFull = _normalizer.normalizeText(text);
       final req = FinancialAnalysisRequest(
@@ -423,9 +428,10 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
         final flags = List<AmbiguityFlag>.from(ext.ambiguityFlags);
         final direction = ext.transactionType.expectedDirection;
 
-        // Stage 3: Check Personalization Engine first (merchant rule + wallet preference!)
+        // Stage 3: Check Personalization Engine first (User Correction / Merchant Rule > ML Model!)
         PersonalizationRule? matchedRule;
         CategoryEntity? matchedRuleCategory;
+        PersonalizationRule? matchedWalletRule;
         if (ext.merchantCanonicalKey != null) {
           for (final rule in personalRules) {
             if (rule.ruleKind == 'nickname') {
@@ -437,6 +443,14 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
               source: source,
               amountMinor: ext.amountMinor,
             )) {
+              if (matchedWalletRule == null &&
+                  rule.preferredWalletId != null &&
+                  rule.preferredWalletId!.isNotEmpty) {
+                matchedWalletRule = rule;
+              }
+              if (rule.ruleKind == 'wallet') {
+                continue;
+              }
               final validCat =
                   categories
                       .where((c) => c.id == rule.selectedCategoryId)
@@ -452,13 +466,16 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
                 matchedRule = rule;
                 matchedRuleCategory = validCat;
                 break;
-              } else if (rule.preferredWalletId != null &&
-                  rule.preferredWalletId!.isNotEmpty) {
-                matchedRule ??= rule;
+              } else if (categories.isEmpty &&
+                  matchedRule == null &&
+                  rule.selectedCategoryId.trim().isNotEmpty) {
+                matchedRule = rule;
+                break;
               }
             }
           }
         }
+        matchedRule ??= matchedWalletRule;
 
         // Stage 4: Local Offline AI Category Classification (conditioned on direction!)
         final activeClassifier = prefs.aiClassificationEnabled
@@ -474,12 +491,18 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
           deterministicSemanticHint: ext.candidateSemanticKey,
         );
 
+        final hasActiveCategoryRule =
+            matchedRule != null &&
+            matchedRule.ruleKind != 'wallet' &&
+            (matchedRuleCategory != null || categories.isEmpty);
+
         CategoryPrediction topPred;
         List<CategoryPrediction> altPreds;
-        if (matchedRule != null && matchedRuleCategory != null) {
+        if (hasActiveCategoryRule) {
           topPred = CategoryPrediction(
             semanticKey: matchedRule.semanticKey,
-            suggestedDisplayName: matchedRuleCategory.name,
+            suggestedDisplayName:
+                matchedRuleCategory?.name ?? matchedRule.selectedCategoryName,
             probability: matchedRule.ruleConfidence,
             origin: ClassifierInferenceOrigin.personalizationRule,
           );
@@ -504,13 +527,19 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
 
         // Stage 5: Resolve User Category ID safely (NEVER invent missing ID or map __ood__ to 'other'!)
         ResolvedCategoryMatch resolvedCat;
-        if (matchedRule != null && matchedRuleCategory != null) {
+        if (hasActiveCategoryRule) {
           resolvedCat = ResolvedCategoryMatch(
-            categoryId: matchedRuleCategory.id,
-            displayCategoryName: matchedRuleCategory.name,
-            suggestedCategoryName: matchedRuleCategory.name,
+            categoryId:
+                matchedRuleCategory?.id ??
+                (matchedRule.selectedCategoryId.trim().isNotEmpty
+                    ? matchedRule.selectedCategoryId
+                    : null),
+            displayCategoryName:
+                matchedRuleCategory?.name ?? matchedRule.selectedCategoryName,
+            suggestedCategoryName:
+                matchedRuleCategory?.name ?? matchedRule.selectedCategoryName,
             semanticKey: matchedRule.semanticKey,
-            hasExactUserCategory: true,
+            hasExactUserCategory: matchedRuleCategory != null,
           );
         } else {
           resolvedCat = FinancialTaxonomyCatalog.resolveAgainstUserCategories(
@@ -632,6 +661,14 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
             extractedList.length > 1 ||
             ext.currencyCode != 'VND';
 
+        final explainWhy = _buildExplainWhyVi(
+          extracted: ext,
+          topPrediction: topPred,
+          confidence: confidence,
+          modelMetadata: activeClassifier.metadata,
+          matchedRule: hasActiveCategoryRule ? matchedRule : null,
+        );
+
         candidates.add(
           TransactionCandidate(
             draftId: 'aidraft_${_uuid.v4().substring(0, 12)}',
@@ -660,6 +697,7 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
             duplicateOfTransactionId: dupTxId,
             transactionFingerprint: fingerprint,
             appliedPersonalizationRuleId: matchedRule?.id,
+            explainWhyVi: explainWhy,
           ),
         );
       }
@@ -742,17 +780,87 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
     ];
   }
 
+  String _buildExplainWhyVi({
+    required ExtractedFinancialEntity extracted,
+    required CategoryPrediction topPrediction,
+    required ClassificationConfidence confidence,
+    required FinancialModelMetadata modelMetadata,
+    PersonalizationRule? matchedRule,
+  }) {
+    final confText = confidence.tier.naturalConfidenceVi;
+    if (matchedRule != null &&
+        topPrediction.origin == ClassifierInferenceOrigin.personalizationRule) {
+      return 'Ưu tiên quy tắc của bạn cho "${matchedRule.merchantDisplay}" '
+          '→ "${matchedRule.selectedCategoryName}" '
+          '(${matchedRule.confirmationCount} lần xác nhận). Mức độ: $confText.';
+    }
+    if (topPrediction.isOutOfDomain ||
+        confidence.tier == ConfidenceTier.unknown) {
+      final degradedNote =
+          modelMetadata.usingRuleFallback &&
+              modelMetadata.degradedReasonVi.isNotEmpty
+          ? '${modelMetadata.degradedReasonVi} '
+          : '';
+      return '${degradedNote}Ngữ cảnh này ngoài phạm vi quen thuộc hoặc chưa đủ dữ kiện chắc chắn (OOD) — cần bạn kiểm tra và chọn lại trước khi lưu.';
+    }
+    if (extracted.candidateSemanticKey != null) {
+      return 'Nhận diện theo quy tắc ngữ nghĩa ${extracted.transactionType.displayLabelVi} '
+          'từ câu nhập ("${extracted.description}"). Mức độ: $confText.';
+    }
+    if (topPrediction.origin ==
+            ClassifierInferenceOrigin.deterministicRuleFallback ||
+        modelMetadata.usingRuleFallback) {
+      return 'Gợi ý theo bộ từ khóa nội bộ thận trọng cho "${topPrediction.suggestedDisplayName}". '
+          'Mức độ: $confText.';
+    }
+    final targetLabel =
+        extracted.merchant ??
+        (extracted.description.isNotEmpty
+            ? extracted.description
+            : topPrediction.suggestedDisplayName);
+    return 'Mô hình FastText v${modelMetadata.modelVersion} gợi ý "${topPrediction.suggestedDisplayName}" '
+        'dựa trên "$targetLabel". Mức độ: $confText.';
+  }
+
   @override
   Future<Result<TransactionEntity>> confirmCandidateDraft({
     required String userId,
     required TransactionCandidate candidate,
     String? operationId,
   }) async {
+    if (userId.trim().isEmpty || candidate.userId.trim() != userId.trim()) {
+      return const Err(
+        ValidationFailure(message: 'Bản nháp không thuộc tài khoản hiện tại.'),
+      );
+    }
+    if (candidate.amountMinor <= 0) {
+      return const Err(
+        ValidationFailure(message: 'Số tiền giao dịch phải lớn hơn 0 ₫.'),
+      );
+    }
     final ledgerKind = candidate.transactionType.toLedgerKind;
     if (ledgerKind == null) {
       return const Err(
         ValidationFailure(
           message: 'Loại giao dịch không thể ghi sổ trực tiếp.',
+        ),
+      );
+    }
+    final srcWallet = candidate.sourceWalletId?.trim() ?? '';
+    if (srcWallet.isEmpty) {
+      return const Err(
+        ValidationFailure(
+          message: 'Vui lòng chọn ví nguồn trước khi xác nhận ghi sổ.',
+        ),
+      );
+    }
+    if (ledgerKind == TransactionKind.transfer &&
+        (candidate.destinationWalletId == null ||
+            candidate.destinationWalletId!.trim().isEmpty ||
+            candidate.destinationWalletId == srcWallet)) {
+      return const Err(
+        ValidationFailure(
+          message: 'Giao dịch chuyển tiền cần ví đích hợp lệ khác ví nguồn.',
         ),
       );
     }
@@ -772,7 +880,7 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
     final txRes = await _transactionRepository.createTransaction(
       operationId: opId,
       userId: userId,
-      walletId: candidate.sourceWalletId!,
+      walletId: srcWallet,
       targetWalletId: ledgerKind == TransactionKind.transfer
           ? candidate.destinationWalletId
           : null,
@@ -904,6 +1012,28 @@ class FinancialAiRepositoryImpl implements FinancialAiRepository {
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }
+  }
+
+  @override
+  Future<Result<PersonalizationRule?>> undoLastCategoryCorrection(
+    String userId,
+  ) async {
+    try {
+      if (userId.trim().isEmpty) {
+        return const Err(
+          ValidationFailure(message: 'Thiếu mã người dùng (UID) hợp lệ.'),
+        );
+      }
+      final restored = await _localSync.undoLastCorrection(userId);
+      return Success(restored);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  void resetInMemorySessionCaches({String? activeUserId}) {
+    _localSync.evictUserSessionCaches(keepUserId: activeUserId);
   }
 
   @override

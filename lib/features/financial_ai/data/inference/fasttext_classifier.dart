@@ -62,10 +62,14 @@ void _fastTextWorkerEntryPoint(_WorkerInitPayload init) {
       'numClasses': dartModel.numClasses,
       'totalClasses': dartModel.totalClasses,
       'temperature': dartModel.temperature,
+      'labels': dartModel.labels,
     });
-  } catch (e) {
+  } catch (_) {
     ffiBinding.dispose();
-    init.mainPort.send({'type': 'init_error', 'error': e.toString()});
+    init.mainPort.send({
+      'type': 'init_error',
+      'error': 'model_integrity_check_failed',
+    });
     commandPort.close();
     return;
   }
@@ -150,7 +154,7 @@ class FastTextClassifier implements FinancialClassifier {
 
   FinancialModelMetadata _metadata = const FinancialModelMetadata(
     modelId: 'vn_financial_fasttext_v1',
-    modelVersion: '2.0.0',
+    modelVersion: '3.0.0',
     architecture: 'FastText QAT Subword + Word Bigram (INT8 LFTQ v1)',
     sizeBytes: 0,
     sha256: '',
@@ -180,6 +184,14 @@ class FastTextClassifier implements FinancialClassifier {
   Future<void> initialize() async {
     if (_disposed) {
       _disposed = false;
+      _metadata = const FinancialModelMetadata(
+        modelId: 'vn_financial_fasttext_v1',
+        modelVersion: '3.0.0',
+        architecture: 'FastText QAT Subword + Word Bigram (INT8 LFTQ v1)',
+        sizeBytes: 0,
+        sha256: '',
+        numClasses: 30,
+      );
     }
     if (_workerSendPort != null ||
         _inlineModel != null ||
@@ -194,45 +206,102 @@ class FastTextClassifier implements FinancialClassifier {
     _initCompleter = completer;
 
     try {
-      String? expectedSha;
-      var modelId = 'vn_financial_fasttext_v1';
-      var modelVer = '3.0.0';
+      final rawJson = await _jsonLoader(metaAssetPath);
+      final decodedMeta = jsonDecode(rawJson);
+      if (decodedMeta is! Map<String, dynamic>) {
+        throw const FormatException('Invalid model metadata JSON structure.');
+      }
+      final expectedSha = (decodedMeta['sha256'] as String?)?.trim() ?? '';
+      if (!RegExp(r'^[0-9a-fA-F]{64}$').hasMatch(expectedSha)) {
+        throw const FormatException('Missing or invalid model SHA-256 digest.');
+      }
+      final modelId =
+          (decodedMeta['modelId'] as String?)?.trim().isNotEmpty == true
+          ? (decodedMeta['modelId'] as String).trim()
+          : 'vn_financial_fasttext_v1';
+      final modelVer =
+          (decodedMeta['modelVersion'] as String?)?.trim().isNotEmpty == true
+          ? (decodedMeta['modelVersion'] as String).trim()
+          : '3.0.0';
+      final expectedSizeBytes = (decodedMeta['sizeBytes'] as num?)?.toInt();
+      final expectedNumClasses = (decodedMeta['numClasses'] as num?)?.toInt();
+      final expectedTotalClasses = (decodedMeta['totalOutputClasses'] as num?)
+          ?.toInt();
+      final metaLabels = decodedMeta['labels'] is List
+          ? (decodedMeta['labels'] as List<dynamic>)
+                .map((e) => e.toString().trim())
+                .toList(growable: false)
+          : const <String>[];
+      if (metaLabels.isNotEmpty &&
+          !FinancialTaxonomyCatalog.hasValidModelTaxonomy(metaLabels)) {
+        throw const FormatException(
+          'Model metadata taxonomy does not match FinancialTaxonomyCatalog.',
+        );
+      }
+
       var highTh = 0.87;
       var medTh = 0.52;
       var lowTh = 0.34;
       var oodRejTh = 0.40;
-
-      try {
-        final rawJson = await _jsonLoader(metaAssetPath);
-        final metaMap = jsonDecode(rawJson) as Map<String, dynamic>;
-        expectedSha = metaMap['sha256'] as String?;
-        modelId = (metaMap['modelId'] as String?) ?? modelId;
-        modelVer = (metaMap['modelVersion'] as String?) ?? modelVer;
-        final th = metaMap['thresholds'];
-        if (th is Map) {
-          highTh = (th['highConfidence'] as num?)?.toDouble() ?? highTh;
-          medTh = (th['mediumConfidence'] as num?)?.toDouble() ?? medTh;
-          lowTh = (th['lowConfidence'] as num?)?.toDouble() ?? lowTh;
-          oodRejTh = (th['oodReject'] as num?)?.toDouble() ?? oodRejTh;
-        }
-      } catch (_) {
-        // Metadata JSON optional if raw model bytes verified via LFTQ header
+      final th = decodedMeta['thresholds'];
+      if (th is Map) {
+        highTh = (th['highConfidence'] as num?)?.toDouble() ?? highTh;
+        medTh = (th['mediumConfidence'] as num?)?.toDouble() ?? medTh;
+        lowTh = (th['lowConfidence'] as num?)?.toDouble() ?? lowTh;
+        oodRejTh = (th['oodReject'] as num?)?.toDouble() ?? oodRejTh;
+      }
+      if (!highTh.isFinite ||
+          !medTh.isFinite ||
+          !lowTh.isFinite ||
+          !oodRejTh.isFinite ||
+          lowTh <= 0 ||
+          lowTh >= medTh ||
+          medTh >= highTh ||
+          oodRejTh <= 0 ||
+          oodRejTh >= 1) {
+        throw const FormatException('Invalid model confidence thresholds.');
       }
 
       final modelBytes = await _bytesLoader(modelAssetPath);
+      if (expectedSizeBytes != null && modelBytes.length != expectedSizeBytes) {
+        throw const FormatException(
+          'Model byte length mismatches metadata specification.',
+        );
+      }
 
       if (!useWorkerIsolate) {
         final parsed = FastTextBinaryModel.parseAndVerify(
           modelBytes,
           expectedSha256: expectedSha,
         );
+        if (!FinancialTaxonomyCatalog.hasValidModelTaxonomy(parsed.labels)) {
+          throw const FormatException(
+            'Binary model labels mismatch FinancialTaxonomyCatalog.',
+          );
+        }
+        if (expectedNumClasses != null &&
+            parsed.numClasses != expectedNumClasses) {
+          throw const FormatException('Binary model numClasses mismatch.');
+        }
+        if (expectedTotalClasses != null &&
+            parsed.totalClasses != expectedTotalClasses) {
+          throw const FormatException(
+            'Binary model totalOutputClasses mismatch.',
+          );
+        }
+        if (metaLabels.isNotEmpty && !_listsEqual(metaLabels, parsed.labels)) {
+          throw const FormatException(
+            'Binary model label order mismatches metadata labels.',
+          );
+        }
+
         _inlineModel = parsed;
         _metadata = FinancialModelMetadata(
           modelId: modelId,
           modelVersion: modelVer,
           architecture: 'FastText INT8 LFTQ v1 (Deterministic Test Mode)',
           sizeBytes: modelBytes.length,
-          sha256: expectedSha ?? '',
+          sha256: expectedSha.toLowerCase(),
           numClasses: parsed.numClasses,
           totalOutputClasses: parsed.totalClasses,
           calibratedTemperature: parsed.temperature,
@@ -243,6 +312,8 @@ class FastTextClassifier implements FinancialClassifier {
           isLoaded: true,
           isNativeFfiActive: false,
           usingRuleFallback: false,
+          integrityVerified: true,
+          supportedLabels: parsed.labels,
         );
         completer.complete();
         return;
@@ -283,7 +354,7 @@ class FastTextClassifier implements FinancialClassifier {
         const Duration(seconds: 5),
       );
       if (readyMsg['type'] == 'init_error') {
-        throw FormatException(readyMsg['error']?.toString() ?? 'Init failed');
+        throw const FormatException('Model worker initialization rejected.');
       }
 
       _workerSendPort = readyMsg['port'] as SendPort;
@@ -291,6 +362,20 @@ class FastTextClassifier implements FinancialClassifier {
       final numClasses = (readyMsg['numClasses'] as int?) ?? 30;
       final totalClasses = (readyMsg['totalClasses'] as int?) ?? numClasses;
       final temp = (readyMsg['temperature'] as num?)?.toDouble() ?? 1.0;
+      final workerLabels = readyMsg['labels'] is List
+          ? (readyMsg['labels'] as List<dynamic>)
+                .map((e) => e.toString())
+                .toList(growable: false)
+          : const <String>[];
+      if (!FinancialTaxonomyCatalog.hasValidModelTaxonomy(workerLabels) ||
+          (expectedNumClasses != null && numClasses != expectedNumClasses) ||
+          (expectedTotalClasses != null &&
+              totalClasses != expectedTotalClasses) ||
+          (metaLabels.isNotEmpty && !_listsEqual(metaLabels, workerLabels))) {
+        throw const FormatException(
+          'Worker model taxonomy mismatches expected contract.',
+        );
+      }
 
       _metadata = FinancialModelMetadata(
         modelId: modelId,
@@ -299,7 +384,7 @@ class FastTextClassifier implements FinancialClassifier {
             ? 'FastText C++17 NDK FFI + Worker Isolate (INT8 LFTQ v1)'
             : 'FastText Worker Isolate (INT8 LFTQ v1)',
         sizeBytes: modelBytes.length,
-        sha256: expectedSha ?? '',
+        sha256: expectedSha.toLowerCase(),
         numClasses: numClasses,
         totalOutputClasses: totalClasses,
         calibratedTemperature: temp,
@@ -310,13 +395,18 @@ class FastTextClassifier implements FinancialClassifier {
         isLoaded: true,
         isNativeFfiActive: ffiActive,
         usingRuleFallback: false,
+        integrityVerified: true,
+        supportedLabels: workerLabels,
       );
       completer.complete();
     } catch (_) {
-      // Missing or corrupt model file -> activate deterministic RuleBasedClassifier safely!
+      // Missing, tampered, or mismatched model/meta -> degrade safely with zero silent high-confidence claims!
       _cleanupWorkerSync();
       await _fallbackClassifier.initialize();
-      _metadata = FinancialModelMetadata.fallbackMetadata;
+      _metadata = FinancialModelMetadata.degradedFallback(
+        reasonVi:
+            'Mô hình FastText bị thiếu hoặc không khớp chữ ký toàn vẹn — hệ thống chuyển sang bộ quy tắc an toàn và luôn chờ bạn xác nhận.',
+      );
       completer.complete();
     } finally {
       _initCompleter = null;
@@ -430,8 +520,17 @@ class FastTextClassifier implements FinancialClassifier {
       return result;
     } catch (_) {
       _pendingRequests.remove(reqId);
+      await _fallbackClassifier.initialize();
       return _fallbackClassifier.classify(normalizedText);
     }
+  }
+
+  static bool _listsEqual(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   void _putCache(String key, ClassificationResult result) {

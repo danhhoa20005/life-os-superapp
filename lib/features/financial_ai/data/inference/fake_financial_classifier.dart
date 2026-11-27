@@ -27,6 +27,7 @@ class FakeFinancialClassifier implements FinancialClassifier {
     sha256: 'fake_sha256',
     numClasses: FinancialTaxonomyCatalog.specs.length,
     isLoaded: _isInitialized,
+    integrityVerified: _isInitialized,
   );
 
   @override

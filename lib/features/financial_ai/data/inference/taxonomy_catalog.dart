@@ -284,9 +284,36 @@ abstract final class FinancialTaxonomyCatalog {
     matchAliases: <String>[],
   );
 
+  static const int expectedInDomainCount = 30;
+
   static final Map<String, SemanticCategorySpec> _byKey = {
     for (final s in specs) s.semanticKey: s,
   };
+
+  static Set<String> get inDomainSemanticKeys => _byKey.keys.toSet();
+
+  /// Xác thực danh sách nhãn từ model/meta khớp hoàn toàn taxonomy chuẩn
+  /// (cho phép thêm `__ood__`, không cho phép rỗng, trùng lặp hoặc nhãn lạ).
+  static bool hasValidModelTaxonomy(List<String> modelLabels) {
+    if (modelLabels.length < specs.length) return false;
+    final seen = <String>{};
+    for (final raw in modelLabels) {
+      final label = raw.trim();
+      if (label.isEmpty || !seen.add(label)) {
+        return false;
+      }
+      if (label != CategoryPrediction.oodSemanticKey &&
+          !_byKey.containsKey(label)) {
+        return false;
+      }
+    }
+    for (final spec in specs) {
+      if (!seen.contains(spec.semanticKey)) {
+        return false;
+      }
+    }
+    return true;
+  }
 
   static SemanticCategorySpec bySemanticKey(
     String semanticKey, {

@@ -7,6 +7,18 @@ import '../../domain/entities/financial_ai_entities.dart';
 import '../inference/taxonomy_catalog.dart';
 import '../normalization/financial_text_normalizer.dart';
 
+class _PersonalizationUndoEntry {
+  final String ruleId;
+  final PersonalizationRule? previousRule;
+  final String correctionDocId;
+
+  const _PersonalizationUndoEntry({
+    required this.ruleId,
+    required this.previousRule,
+    required this.correctionDocId,
+  });
+}
+
 /// Phase 10 & Phase 15 — User-Isolated Personalization, Pending Drafts & AI Preferences DataSource.
 /// Uses existing Cloud Firestore offline persistence + instant in-memory per-user cache
 /// so offline inference in Airplane Mode requires ZERO network round-trips!
@@ -17,36 +29,93 @@ class FinancialAiLocalSyncDataSource {
 
   final Map<String, List<PersonalizationRule>> _rulesMemoryCache = {};
   final Map<String, UserAiClassificationPreferences> _prefsMemoryCache = {};
+  final Map<String, List<_PersonalizationUndoEntry>> _undoStackByUser = {};
 
   FinancialAiLocalSyncDataSource(this._firestore);
 
-  CollectionReference<Map<String, dynamic>> _rulesCol(String userId) =>
-      _firestore
-          .collection('users')
-          .doc(userId)
-          .collection('ai_personalization_rules');
+  String _requireValidUid(String userId) {
+    final clean = userId.trim();
+    if (clean.isEmpty) {
+      throw ArgumentError.value(
+        userId,
+        'userId',
+        'UID người dùng không hợp lệ.',
+      );
+    }
+    return clean;
+  }
 
-  CollectionReference<Map<String, dynamic>> _correctionsCol(String userId) =>
-      _firestore
-          .collection('users')
-          .doc(userId)
-          .collection('ai_category_corrections');
+  /// Xóa cache/undo của các phiên đăng nhập khác khi chuyển tài khoản A -> B.
+  void evictUserSessionCaches({String? keepUserId}) {
+    if (keepUserId == null || keepUserId.trim().isEmpty) {
+      _rulesMemoryCache.clear();
+      _prefsMemoryCache.clear();
+      _undoStackByUser.clear();
+      return;
+    }
+    final keep = keepUserId.trim();
+    _rulesMemoryCache.removeWhere((k, _) => k != keep);
+    _prefsMemoryCache.removeWhere((k, _) => k != keep);
+    _undoStackByUser.removeWhere((k, _) => k != keep);
+  }
 
-  CollectionReference<Map<String, dynamic>> _draftsCol(String userId) =>
-      _firestore
-          .collection('users')
-          .doc(userId)
-          .collection('ai_pending_drafts');
+  static int _ruleSpecificity(PersonalizationRule rule) {
+    var score = 0;
+    if (rule.directionCondition != 'any') score += 2;
+    if (rule.sourceContext != 'any') score += 2;
+    if (rule.minAmountMinor != null || rule.maxAmountMinor != null) score += 1;
+    return score;
+  }
 
-  DocumentReference<Map<String, dynamic>> _prefsRef(String userId) => _firestore
-      .collection('users')
-      .doc(userId)
-      .collection('ai_preferences')
-      .doc('settings');
+  static int _compareRules(PersonalizationRule a, PersonalizationRule b) {
+    final p = b.priority.compareTo(a.priority);
+    if (p != 0) return p;
+    final spec = _ruleSpecificity(b).compareTo(_ruleSpecificity(a));
+    if (spec != 0) return spec;
+    final c = b.confirmationCount.compareTo(a.confirmationCount);
+    if (c != 0) return c;
+    return b.lastCorrectedAt.compareTo(a.lastCorrectedAt);
+  }
+
+  CollectionReference<Map<String, dynamic>> _rulesCol(String userId) {
+    final uid = _requireValidUid(userId);
+    return _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('ai_personalization_rules');
+  }
+
+  CollectionReference<Map<String, dynamic>> _correctionsCol(String userId) {
+    final uid = _requireValidUid(userId);
+    return _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('ai_category_corrections');
+  }
+
+  CollectionReference<Map<String, dynamic>> _draftsCol(String userId) {
+    final uid = _requireValidUid(userId);
+    return _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('ai_pending_drafts');
+  }
+
+  DocumentReference<Map<String, dynamic>> _prefsRef(String userId) {
+    final uid = _requireValidUid(userId);
+    return _firestore
+        .collection('users')
+        .doc(uid)
+        .collection('ai_preferences')
+        .doc('settings');
+  }
 
   CollectionReference<Map<String, dynamic>> _legacyMerchantRulesCol(
     String userId,
-  ) => _firestore.collection('users').doc(userId).collection('merchant_rules');
+  ) {
+    final uid = _requireValidUid(userId);
+    return _firestore.collection('users').doc(uid).collection('merchant_rules');
+  }
 
   PersonalizationRule _mapRule(
     String id,
@@ -128,10 +197,7 @@ class FinancialAiLocalSyncDataSource {
         }
       } catch (_) {}
 
-      list.sort((a, b) {
-        final p = b.priority.compareTo(a.priority);
-        return p != 0 ? p : b.confirmationCount.compareTo(a.confirmationCount);
-      });
+      list.sort(_compareRules);
       _rulesMemoryCache[userId] = list;
       return list;
     } catch (_) {
@@ -143,12 +209,7 @@ class FinancialAiLocalSyncDataSource {
     return _rulesCol(userId).snapshots().map((snap) {
       final list =
           snap.docs.map((doc) => _mapRule(doc.id, userId, doc.data())).toList()
-            ..sort((a, b) {
-              final p = b.priority.compareTo(a.priority);
-              return p != 0
-                  ? p
-                  : b.lastCorrectedAt.compareTo(a.lastCorrectedAt);
-            });
+            ..sort(_compareRules);
       _rulesMemoryCache[userId] = list;
       return list;
     });
@@ -192,9 +253,11 @@ class FinancialAiLocalSyncDataSource {
     final docRef = _rulesCol(userId).doc(ruleId);
 
     var confirmations = 1;
+    PersonalizationRule? previousSnapshot;
     try {
       final existing = await docRef.get();
-      if (existing.exists) {
+      if (existing.exists && existing.data() != null) {
+        previousSnapshot = _mapRule(ruleId, userId, existing.data()!);
         final prevCat = existing.data()?['selectedCategoryId'] as String?;
         final prevCnt =
             (existing.data()?['confirmationCount'] as num?)?.toInt() ?? 1;
@@ -231,6 +294,7 @@ class FinancialAiLocalSyncDataSource {
       _rulesMemoryCache[userId] ?? const [],
     )..removeWhere((r) => r.id == ruleId);
     existingMem.insert(0, rule);
+    existingMem.sort(_compareRules);
     _rulesMemoryCache[userId] = existingMem;
 
     final batch = _firestore.batch();
@@ -274,28 +338,103 @@ class FinancialAiLocalSyncDataSource {
     });
 
     await batch.commit();
+    final userUndo = _undoStackByUser.putIfAbsent(
+      userId,
+      () => <_PersonalizationUndoEntry>[],
+    );
+    userUndo.add(
+      _PersonalizationUndoEntry(
+        ruleId: ruleId,
+        previousRule: previousSnapshot,
+        correctionDocId: corrId,
+      ),
+    );
+    if (userUndo.length > 32) {
+      userUndo.removeAt(0);
+    }
     return rule;
+  }
+
+  /// Hoàn tác lần sửa danh mục gần nhất của đúng `userId` (cô lập tuyệt đối theo UID).
+  Future<PersonalizationRule?> undoLastCorrection(String userId) async {
+    final uid = _requireValidUid(userId);
+    final stack = _undoStackByUser[uid];
+    if (stack == null || stack.isEmpty) {
+      return null;
+    }
+    final last = stack.removeLast();
+    final batch = _firestore.batch();
+    final docRef = _rulesCol(uid).doc(last.ruleId);
+
+    final nextMem = List<PersonalizationRule>.from(
+      _rulesMemoryCache[uid] ?? const [],
+    )..removeWhere((r) => r.id == last.ruleId);
+
+    if (last.previousRule == null) {
+      batch.delete(docRef);
+    } else {
+      final prev = last.previousRule!;
+      nextMem.insert(0, prev);
+      nextMem.sort(_compareRules);
+      batch.set(docRef, {
+        'id': prev.id,
+        'ownerId': uid,
+        'ruleKind': prev.ruleKind,
+        'merchantCanonicalKey': prev.merchantCanonicalKey,
+        'merchantDisplay': prev.merchantDisplay,
+        'selectedCategoryId': prev.selectedCategoryId,
+        'selectedCategoryName': prev.selectedCategoryName,
+        'semanticKey': prev.semanticKey,
+        'directionCondition': prev.directionCondition,
+        'sourceContext': prev.sourceContext,
+        if (prev.preferredWalletId != null)
+          'preferredWalletId': prev.preferredWalletId,
+        if (prev.preferredWalletName != null)
+          'preferredWalletName': prev.preferredWalletName,
+        if (prev.participantUserId != null)
+          'participantUserId': prev.participantUserId,
+        if (prev.participantDisplayName != null)
+          'participantDisplayName': prev.participantDisplayName,
+        'confirmationCount': prev.confirmationCount,
+        'lastCorrectedAt': Timestamp.fromDate(prev.lastCorrectedAt),
+        'priority': prev.priority,
+        'ruleConfidence': prev.ruleConfidence,
+        'modelVersion': prev.modelVersion,
+        'isEnabled': prev.isEnabled,
+      });
+    }
+    batch.delete(_correctionsCol(uid).doc(last.correctionDocId));
+    await batch.commit();
+    _rulesMemoryCache[uid] = nextMem;
+    return last.previousRule;
   }
 
   Future<void> deleteRule({
     required String userId,
     required String ruleId,
   }) async {
-    _rulesMemoryCache[userId] = List<PersonalizationRule>.from(
-      _rulesMemoryCache[userId] ?? const [],
+    final uid = _requireValidUid(userId);
+    _rulesMemoryCache[uid] = List<PersonalizationRule>.from(
+      _rulesMemoryCache[uid] ?? const [],
     )..removeWhere((r) => r.id == ruleId);
-    await _rulesCol(userId).doc(ruleId).delete();
+    await _rulesCol(uid).doc(ruleId).delete();
   }
 
   Future<void> clearAllPersonalization(String userId) async {
-    _rulesMemoryCache.remove(userId);
-    final rulesSnap = await _rulesCol(userId).get();
-    final corrSnap = await _correctionsCol(userId).get();
+    final uid = _requireValidUid(userId);
+    _rulesMemoryCache.remove(uid);
+    _undoStackByUser.remove(uid);
+    final rulesSnap = await _rulesCol(uid).get();
+    final corrSnap = await _correctionsCol(uid).get();
+    final legacySnap = await _legacyMerchantRulesCol(uid).get();
     final batch = _firestore.batch();
     for (final d in rulesSnap.docs) {
       batch.delete(d.reference);
     }
     for (final d in corrSnap.docs) {
+      batch.delete(d.reference);
+    }
+    for (final d in legacySnap.docs) {
       batch.delete(d.reference);
     }
     await batch.commit();

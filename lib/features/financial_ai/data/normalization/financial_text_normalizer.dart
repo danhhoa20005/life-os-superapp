@@ -220,21 +220,41 @@ class FinancialTextNormalizer {
     'ỵ': 'y',
   };
 
+  static final RegExp _combiningDiacriticsRegex = RegExp(
+    r'[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff]',
+  );
+  static final RegExp _dStrokeDecomposedLowerRegex = RegExp(r'd[\u0335\u0336]');
+  static final RegExp _dStrokeDecomposedUpperRegex = RegExp(r'D[\u0335\u0336]');
+
+  /// Chuẩn hóa Unicode NFD -> NFC tiếng Việt, đồng bộ `đ/Đ` (`\u00D0/\u00F0`, `d\u0335`).
+  static String normalizeUnicodeNfc(String input) {
+    if (input.isEmpty) return '';
+    var nfc = OtpRedactor.normalizeUnicode(input);
+    nfc = nfc
+        .replaceAll('\u00D0', 'Đ')
+        .replaceAll('\u00F0', 'đ')
+        .replaceAll(_dStrokeDecomposedUpperRegex, 'Đ')
+        .replaceAll(_dStrokeDecomposedLowerRegex, 'đ');
+    return nfc;
+  }
+
   /// Strips all Vietnamese diacritics to lowercase ASCII (identical to `strip_vn_accents` in Python).
   static String stripVnAccents(String input) {
-    final lower = input.toLowerCase();
+    final nfc = normalizeUnicodeNfc(input);
+    final lower = nfc.toLowerCase();
     final sb = StringBuffer();
     for (var i = 0; i < lower.length; i++) {
       final ch = lower[i];
       sb.write(_diacriticFoldMap[ch] ?? ch);
     }
-    return sb.toString();
+    return sb.toString().replaceAll(_combiningDiacriticsRegex, '');
   }
 
   /// Normalizes user/bank/ASR text while preserving semantic tokens for extraction.
   String normalizeText(String rawText) {
     if (rawText.trim().isEmpty) return '';
-    var s = OtpRedactor.redact(rawText.trim());
+    var s = normalizeUnicodeNfc(rawText.trim());
+    s = OtpRedactor.redact(s);
     s = _normalizeAsrPhoneticsForMoney(s);
     s = _normalizeSpokenNumbers(s);
     s = _normalizeMillionDigitTails(s);
@@ -419,7 +439,9 @@ class FinancialTextNormalizer {
     final cached = _classifierNormCache[text];
     if (cached != null) return cached;
 
-    var s = _normalizeSpokenNumbers(text.trim()).toLowerCase();
+    var s = _normalizeSpokenNumbers(
+      normalizeUnicodeNfc(text.trim()),
+    ).toLowerCase();
     s = s.replaceAll(_classifierPreAmountMarkerRegex, ' ');
     s = s.replaceAll(_classifierUsdNoiseRegex, ' ');
     s = s.replaceAll(_classifierAmountNoiseRegex, ' ');
@@ -787,20 +809,56 @@ class FinancialTextNormalizer {
     return total > 0 ? total : null;
   }
 
+  static const int maxSafeVndMinor =
+      999999999999999; // < 2^53 (JS & 64-bit safe)
+  static final BigInt _maxSafeVndMinorBig = BigInt.from(maxSafeVndMinor);
+
+  static bool _isBankDebitContext(String beforeLower) {
+    return RegExp(
+      r'(?:^|\b)(?:gd|vcb|tcb|mb|mbbank|acb|bidv|tpb|tpbank|vpb|vpbank|vietcombank|techcombank|vietinbank|sacombank|agribank|sd\s*tk|so\s*du|số\s*dư|tai\s*khoan|tài\s*khoản|bien\s*dong|biến\s*động|ps)\b',
+    ).hasMatch(beforeLower);
+  }
+
+  static bool _hasStandaloneNegativePrefix(String text, int matchStart) {
+    final beforeLower = text.substring(0, matchStart).toLowerCase().trimRight();
+    if (RegExp(r'(?:^|\s)[+-]\s*-$').hasMatch(beforeLower)) {
+      return true;
+    }
+    if (RegExp(r'(?:^|\s)âm$').hasMatch(beforeLower)) {
+      return true;
+    }
+    if (RegExp(r'(?:^|[\s:(])-$').hasMatch(beforeLower) &&
+        !_isBankDebitContext(beforeLower)) {
+      return true;
+    }
+    return false;
+  }
+
+  static bool _hasNonMoneyNumberCuePrefix(String beforeLower) {
+    return RegExp(
+      r'(?:^|\b)(?:stk|s[oố]\s*(?:tk|t[aà]i\s*kho[aả]n|th[eẻ]|[dđ]t|điện\s*thoại|dien\s*thoai|c{3}d|cmnd)|t[aà]i\s*kho[aả]n|tai\s*khoan|s[dđ]t|phone|tel|hotline|zalo|li[eê]n\s*h[eệ]|lh|cccd|cmnd|otp|pin|m[aã]\s*(?:gd|tham\s*chi[eế]u|x[aá]c\s*th[uự]c)|ref|id)\s*(?:l[aà]|:|=|s[oố])?\s*$',
+    ).hasMatch(beforeLower);
+  }
+
   /// Extracts all monetary amounts in `text` using pure integer arithmetic (`int`, zero `double`!).
   /// Handles:
-  /// - `2 triệu 300 nghìn`, `1tr5`, `1.5 triệu`, `1,5 triệu`, `12tr`
-  /// - `50k`, `50K`, `50 nghìn`, `50 ngàn`
-  /// - `50.000`, `50,000đ`, `125000 VND`
+  /// - `2 tỷ`, `1.5 tỷ`, `2 tỷ 300 triệu`
+  /// - `2 triệu 300 nghìn`, `1tr5`, `1.5 triệu`, `1,5 triệu`, `12tr`, `2 củ`
+  /// - `50k`, `50K`, `50 nghìn`, `50 ngàn`, `xị`, `lít`
+  /// - `50.000`, `1,250,000đ`, `500đ`, `125000 VND`
   /// - Foreign currency (`$12.50`, `4.99 USD`)
-  /// - Marks bare `1.500` (without unit and `< 10,000`) as `isAmbiguous: true`!
-  List<ParsedMonetaryAmount> extractAmounts(String text) {
+  /// - Guards against phones, bank accounts, CCCD, OTP, negative numbers, overflow, and ODO!
+  List<ParsedMonetaryAmount> extractAmounts(String rawText) {
+    final text = normalizeUnicodeNfc(rawText);
+    if (text.isEmpty) return const [];
+
     final results = <ParsedMonetaryAmount>[];
     final occupied = List<bool>.filled(text.length, false);
+    final blockedSpans = List<bool>.filled(text.length, false);
 
     bool isRangeFree(int s, int e) {
       for (var i = s; i < e; i++) {
-        if (occupied[i]) return false;
+        if (occupied[i] || blockedSpans[i]) return false;
       }
       return true;
     }
@@ -811,7 +869,92 @@ class FinancialTextNormalizer {
       }
     }
 
-    // 1. Compound Million + Thousand: "2 triệu 300 nghìn", "1tr500k", "1tr5", "1.5 triệu", "1,5 triệu"
+    // 0. Block phone numbers (+84 / 0xxx xxx xxx / 0xxx.xxx.xxx / 0xx-xxxx-xxxx)
+    // and card/CCCD clusters from ever being misparsed as money!
+    final phoneSpanRegex = RegExp(
+      r'(?<![\p{L}\p{N}])(?:\+?84[\s.\-]?\d{2,3}[\s.\-]?\d{3}[\s.\-]?\d{3,4}|0\d{1,3}[\s.\-]\d{3,4}[\s.\-]\d{3,4}|\+84\d{8,10}|0[35789]\d{8})(?![\p{L}\p{N}])',
+      caseSensitive: false,
+      unicode: true,
+    );
+    for (final m in phoneSpanRegex.allMatches(text)) {
+      final after = text.substring(m.end).trimLeft();
+      final hasMoneyUnitAfter = RegExp(
+        r'^(?:đ|₫|vnd|vnđ|đồng|dong|k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|củ|cu|tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
+        caseSensitive: false,
+        unicode: true,
+      ).hasMatch(after);
+      final beforeLower = text.substring(0, m.start).toLowerCase().trimRight();
+      if (!hasMoneyUnitAfter || _hasNonMoneyNumberCuePrefix(beforeLower)) {
+        for (var i = m.start; i < m.end; i++) {
+          blockedSpans[i] = true;
+        }
+      }
+    }
+
+    // 0.5 Billion shorthand / compound: "1 tỷ", "1.5 tỉ", "2 tỷ 300 triệu", "1ty5"
+    final billionRegex = RegExp(
+      r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:tỷ|tỉ|ty|ti)(?:\s*(\d{1,3})\s*(?:triệu|trieu|tr|củ|cu)?)?(?![\p{L}\p{N}])',
+      caseSensitive: false,
+      unicode: true,
+    );
+    for (final m in billionRegex.allMatches(text)) {
+      if (!isRangeFree(m.start, m.end)) continue;
+      final beforeLower = text.substring(0, m.start).toLowerCase().trimRight();
+      final afterLower = text.substring(m.end).toLowerCase().trimLeft();
+      // Guard "công ty", "tỷ lệ", "tỷ giá", "tỷ số"
+      if (RegExp(r'(?:công|cong|cty)\s*$').hasMatch(beforeLower) ||
+          RegExp(
+            r'^(?:lệ|le|giá|gia|số|so|lực|luc|trọng|trong)\b',
+          ).hasMatch(afterLower)) {
+        continue;
+      }
+      if (_hasStandaloneNegativePrefix(text, m.start)) continue;
+
+      final wholeBil = BigInt.tryParse(m.group(1) ?? '');
+      if (wholeBil == null) continue;
+      var minorBig = wholeBil * BigInt.from(1000000000);
+      final decDigits = m.group(3);
+      if (decDigits != null && decDigits.isNotEmpty) {
+        final padded = decDigits.padRight(9, '0').substring(0, 9);
+        minorBig += BigInt.parse(padded);
+      } else {
+        final tail = m.group(4);
+        if (tail != null && tail.isNotEmpty) {
+          final tailVal = BigInt.parse(tail);
+          final rawMatched = m.group(0)!.toLowerCase();
+          final hasExplicitMilWord =
+              rawMatched.contains('triệu') ||
+              rawMatched.contains('trieu') ||
+              rawMatched.contains('củ') ||
+              rawMatched.contains('cu') ||
+              rawMatched.endsWith('tr');
+          if (hasExplicitMilWord) {
+            minorBig += tailVal * BigInt.from(1000000);
+          } else {
+            final scale = switch (tail.length) {
+              1 => 100000000,
+              2 => 10000000,
+              _ => 1000000,
+            };
+            minorBig += tailVal * BigInt.from(scale);
+          }
+        }
+      }
+      if (minorBig > BigInt.zero && minorBig <= _maxSafeVndMinorBig) {
+        markRange(m.start, m.end);
+        results.add(
+          ParsedMonetaryAmount(
+            amountMinor: minorBig.toInt(),
+            matchedToken: m.group(0)!,
+            startIndex: m.start,
+            endIndex: m.end,
+            confidence: 0.99,
+          ),
+        );
+      }
+    }
+
+    // 1. Compound Million + Thousand: "2 triệu 300 nghìn", "1tr500k", "1tr5", "1.5 triệu", "1,5 triệu", "2 củ"
     final millionRegex = RegExp(
       r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:triệu|trieu|tr|củ|cu)(?:\s*(\d{1,3})\s*(?:nghìn|nghin|ngàn|ngan|k)?)?(?![\p{L}\p{N}])',
       caseSensitive: false,
@@ -819,17 +962,18 @@ class FinancialTextNormalizer {
     );
     for (final m in millionRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
-      final wholeMil = int.tryParse(m.group(1) ?? '');
+      if (_hasStandaloneNegativePrefix(text, m.start)) continue;
+      final wholeMil = BigInt.tryParse(m.group(1) ?? '');
       if (wholeMil == null) continue;
-      var minor = wholeMil * 1000000;
+      var minorBig = wholeMil * BigInt.from(1000000);
       final decDigits = m.group(3);
       if (decDigits != null && decDigits.isNotEmpty) {
         final padded = decDigits.padRight(6, '0').substring(0, 6);
-        minor += int.parse(padded);
+        minorBig += BigInt.parse(padded);
       } else {
         final tail = m.group(4);
         if (tail != null && tail.isNotEmpty) {
-          final tailVal = int.parse(tail);
+          final tailVal = BigInt.parse(tail);
           final rawMatched = m.group(0)!.toLowerCase();
           final hasExplicitThousandWord =
               rawMatched.contains('nghìn') ||
@@ -838,24 +982,22 @@ class FinancialTextNormalizer {
               rawMatched.contains('ngan') ||
               rawMatched.endsWith('k');
           if (hasExplicitThousandWord) {
-            // e.g. "2 triệu 300 nghìn" -> +300 * 1,000 = +300,000
-            minor += tailVal * 1000;
+            minorBig += tailVal * BigInt.from(1000);
           } else {
-            // Shorthand "1tr5" -> +500,000; "1tr25" -> +250,000; "1tr250" -> +250,000
             final scale = switch (tail.length) {
               1 => 100000,
               2 => 10000,
               _ => 1000,
             };
-            minor += tailVal * scale;
+            minorBig += tailVal * BigInt.from(scale);
           }
         }
       }
-      if (minor > 0) {
+      if (minorBig > BigInt.zero && minorBig <= _maxSafeVndMinorBig) {
         markRange(m.start, m.end);
         results.add(
           ParsedMonetaryAmount(
-            amountMinor: minor,
+            amountMinor: minorBig.toInt(),
             matchedToken: m.group(0)!,
             startIndex: m.start,
             endIndex: m.end,
@@ -878,36 +1020,41 @@ class FinancialTextNormalizer {
     );
     for (final m in thousandRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
+      if (_hasStandaloneNegativePrefix(text, m.start)) continue;
       final afterK = text.substring(m.end).trimLeft();
       if (nonCurrencyAfterK.hasMatch(afterK)) continue;
-      final wholeK = int.tryParse(m.group(1) ?? '');
+      final wholeK = BigInt.tryParse(m.group(1) ?? '');
       if (wholeK == null) continue;
       final dec = m.group(3);
-      var minor = wholeK * 1000;
+      var minorBig = wholeK * BigInt.from(1000);
       if (dec != null && dec.isNotEmpty) {
-        if (dec.length == 3 && wholeK < 1000) {
-          // e.g. "1.500k" -> ambiguous whether 1,500,000 or 1,500!
-          markRange(m.start, m.end);
-          results.add(
-            ParsedMonetaryAmount(
-              amountMinor: wholeK * 1000000 + int.parse(dec) * 1000,
-              matchedToken: m.group(0)!,
-              startIndex: m.start,
-              endIndex: m.end,
-              confidence: 0.50,
-              isAmbiguous: true,
-            ),
-          );
+        if (dec.length == 3 && wholeK < BigInt.from(1000)) {
+          final ambBig =
+              wholeK * BigInt.from(1000000) +
+              BigInt.parse(dec) * BigInt.from(1000);
+          if (ambBig > BigInt.zero && ambBig <= _maxSafeVndMinorBig) {
+            markRange(m.start, m.end);
+            results.add(
+              ParsedMonetaryAmount(
+                amountMinor: ambBig.toInt(),
+                matchedToken: m.group(0)!,
+                startIndex: m.start,
+                endIndex: m.end,
+                confidence: 0.50,
+                isAmbiguous: true,
+              ),
+            );
+          }
           continue;
         }
         final padded = dec.padRight(3, '0').substring(0, 3);
-        minor += int.parse(padded);
+        minorBig += BigInt.parse(padded);
       }
-      if (minor > 0) {
+      if (minorBig > BigInt.zero && minorBig <= _maxSafeVndMinorBig) {
         markRange(m.start, m.end);
         results.add(
           ParsedMonetaryAmount(
-            amountMinor: minor,
+            amountMinor: minorBig.toInt(),
             matchedToken: m.group(0)!,
             startIndex: m.start,
             endIndex: m.end,
@@ -924,18 +1071,19 @@ class FinancialTextNormalizer {
     );
     for (final m in usdRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
-      final dollars = int.tryParse(m.group(1) ?? m.group(3) ?? '');
+      if (_hasStandaloneNegativePrefix(text, m.start)) continue;
+      final dollars = BigInt.tryParse(m.group(1) ?? m.group(3) ?? '');
       if (dollars == null) continue;
       final centsStr = (m.group(2) ?? m.group(4) ?? '')
           .padRight(2, '0')
           .substring(0, 2);
-      final cents = int.parse(centsStr);
-      final minor = dollars * 100 + cents;
-      if (minor > 0) {
+      final cents = BigInt.parse(centsStr);
+      final minorBig = dollars * BigInt.from(100) + cents;
+      if (minorBig > BigInt.zero && minorBig <= _maxSafeVndMinorBig) {
         markRange(m.start, m.end);
         results.add(
           ParsedMonetaryAmount(
-            amountMinor: minor,
+            amountMinor: minorBig.toInt(),
             currencyCode: 'USD',
             decimalDigits: 2,
             matchedToken: m.group(0)!,
@@ -947,20 +1095,24 @@ class FinancialTextNormalizer {
       }
     }
 
-    // 4. Grouped thousands or explicit VND integer: "50.000", "50,000đ", "125000 VND"
-    // Guard against dates like "15/11/2026" or account numbers > 12 digits!
+    // 4. Grouped thousands or explicit VND integer: "50.000", "1,250,000đ", "500đ", "125000 VND"
     final groupedOrExplicitVnd = RegExp(
-      r'(?<![\d/-])(\d{1,3}(?:([.,])\d{3})+|\d{4,12})(?:\s*(đ|₫|vnd|vnđ|đồng|dong))?(?![\d/-])',
+      r'(?<![\d/-])(\d{1,3}(?:([.,])\d{3})+|\d{4,15}|\d{1,3}\s*(?=(?:đ|₫|vnd|vnđ|đồng|dong)(?![\p{L}\p{N}])))(?:\s*(đ|₫|vnd|vnđ|đồng|dong))?(?![\d/-])',
       caseSensitive: false,
       unicode: true,
     );
     for (final m in groupedOrExplicitVnd.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
-      final numPart = m.group(1)!;
+      final numPart = m.group(1)!.trim();
       final unitPart = m.group(3);
       final hasExplicitUnit = unitPart != null && unitPart.trim().isNotEmpty;
 
-      // BUG-010: Never treat ODO ("14.000 km"), volume ("300ml"), dosage ("2000 mg"), or time/percent as VND!
+      // Require explicit currency suffix for < 4 digit plain numbers ("500đ" yes, "ăn 2 tô" no)
+      final hasSeparators = numPart.contains('.') || numPart.contains(',');
+      final digitsOnly = numPart.replaceAll(RegExp(r'[.,]'), '');
+      if (digitsOnly.length < 4 && !hasExplicitUnit) continue;
+
+      // Never treat ODO, volume, dosage, time or percent as VND
       if (VietnameseTemporalAndEntityResolver.isFollowedByNonCurrencyUnit(
         text,
         m.end,
@@ -977,26 +1129,31 @@ class FinancialTextNormalizer {
         continue;
       }
 
-      // Skip negative standalone user amounts ("-500.000", "âm 500.000") when not bank debit
-      if (RegExp(r'(?:^|\s)(?:-\s*|âm\s+)$').hasMatch(beforeLower) &&
-          !beforeLower.contains('gd') &&
-          !beforeLower.contains('vcb') &&
-          !beforeLower.contains('tcb')) {
+      if (_hasStandaloneNegativePrefix(text, m.start)) {
         continue;
       }
 
-      // Skip long bare account/reference numbers (e.g. 1017588888 without currency suffix)
-      final digitsOnly = numPart.replaceAll(RegExp(r'[.,]'), '');
-      if (!hasExplicitUnit &&
-          !numPart.contains('.') &&
-          !numPart.contains(',') &&
-          digitsOnly.length >= 9) {
-        continue;
+      // Guard against phone / account / CCCD / OTP / PIN numbers without explicit currency unit
+      if (!hasExplicitUnit) {
+        if (numPart.startsWith('0')) {
+          continue;
+        }
+        if (_hasNonMoneyNumberCuePrefix(beforeLower)) {
+          continue;
+        }
+        if (!hasSeparators && digitsOnly.length >= 7) {
+          continue;
+        }
       }
 
-      // Skip years like 2024..2035 if preceded by "năm" or "/"
-      final parsedInt = int.tryParse(digitsOnly);
-      if (parsedInt == null || parsedInt <= 0) continue;
+      final parsedBig = BigInt.tryParse(digitsOnly);
+      if (parsedBig == null ||
+          parsedBig <= BigInt.zero ||
+          parsedBig > _maxSafeVndMinorBig) {
+        continue;
+      }
+      final parsedInt = parsedBig.toInt();
+
       if (!hasExplicitUnit && parsedInt >= 1990 && parsedInt <= 2035) {
         final before = text.substring(0, m.start).toLowerCase();
         if (before.endsWith('năm ') ||
@@ -1006,7 +1163,6 @@ class FinancialTextNormalizer {
         }
       }
 
-      // Ambiguity check (Phase 4.4): bare "1.500" or "2,500" (< 10,000 without explicit currency unit)
       final isSingleThreeDigitGroupUnder10k =
           !hasExplicitUnit &&
           RegExp(r'^\d[.,]\d{3}$').hasMatch(numPart) &&
@@ -1027,17 +1183,16 @@ class FinancialTextNormalizer {
       );
     }
 
-    // 5. Direct colloquial Vietnamese money extraction (for callers invoking `extractAmounts`
-    // directly without calling `normalizeText` first: "nửa triệu/củ", "sáu trăm rưỡi", "trăm rưỡi",
-    // "1 củ rưỡi", "xị", "cành/nhành", "chục", and "lít" when NOT preceding liquid/fuel words)
+    // 5. Direct colloquial Vietnamese money extraction
     void addDirectColloquial(
       RegExp pattern,
       int? Function(RegExpMatch m) eval,
     ) {
       for (final m in pattern.allMatches(text)) {
         if (!isRangeFree(m.start, m.end)) continue;
+        if (_hasStandaloneNegativePrefix(text, m.start)) continue;
         final minor = eval(m);
-        if (minor != null && minor > 0) {
+        if (minor != null && minor > 0 && minor <= maxSafeVndMinor) {
           markRange(m.start, m.end);
           results.add(
             ParsedMonetaryAmount(
@@ -1051,6 +1206,28 @@ class FinancialTextNormalizer {
         }
       }
     }
+
+    addDirectColloquial(
+      RegExp(
+        r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
+        caseSensitive: false,
+        unicode: true,
+      ),
+      (_) => 500000000,
+    );
+    addDirectColloquial(
+      RegExp(
+        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:tỷ|tỉ|ty|ti)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+        caseSensitive: false,
+        unicode: true,
+      ),
+      (m) {
+        final tok = (m.group(1) ?? '').trim().toLowerCase();
+        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+        if (n == null || n <= 0 || n > 900000) return null;
+        return n * 1000000000 + 500000000;
+      },
+    );
 
     addDirectColloquial(
       RegExp(

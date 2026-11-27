@@ -24,6 +24,7 @@ class GeminiConnectionConfig extends Equatable {
   final String maskedApiKey;
   final String modelId;
   final bool maskSensitiveInfo;
+  final bool strictOfflineMode;
   final DateTime? lastVerifiedAt;
 
   const GeminiConnectionConfig({
@@ -32,10 +33,11 @@ class GeminiConnectionConfig extends Equatable {
     this.maskedApiKey = '',
     this.modelId = 'gemini-2.5-flash',
     this.maskSensitiveInfo = true,
+    this.strictOfflineMode = false,
     this.lastVerifiedAt,
   });
 
-  bool get isReadyForCloud => enabled && hasApiKey;
+  bool get isReadyForCloud => !strictOfflineMode && enabled && hasApiKey;
 
   GeminiConnectionConfig copyWith({
     bool? enabled,
@@ -43,6 +45,7 @@ class GeminiConnectionConfig extends Equatable {
     String? maskedApiKey,
     String? modelId,
     bool? maskSensitiveInfo,
+    bool? strictOfflineMode,
     DateTime? lastVerifiedAt,
     bool clearVerifiedAt = false,
   }) {
@@ -52,6 +55,7 @@ class GeminiConnectionConfig extends Equatable {
       maskedApiKey: maskedApiKey ?? this.maskedApiKey,
       modelId: modelId ?? this.modelId,
       maskSensitiveInfo: maskSensitiveInfo ?? this.maskSensitiveInfo,
+      strictOfflineMode: strictOfflineMode ?? this.strictOfflineMode,
       lastVerifiedAt: clearVerifiedAt
           ? null
           : (lastVerifiedAt ?? this.lastVerifiedAt),
@@ -72,6 +76,7 @@ class GeminiConnectionConfig extends Equatable {
     maskedApiKey,
     modelId,
     maskSensitiveInfo,
+    strictOfflineMode,
     lastVerifiedAt,
   ];
 }
@@ -115,6 +120,8 @@ class GeminiHybridAnalysisResult extends Equatable {
   final String assistantInsightVi;
   final List<OmniActionDraft> actionDrafts;
   final int latencyMs;
+  final bool requiresUserConfirmation;
+  final bool promptInjectionDetected;
 
   const GeminiHybridAnalysisResult({
     required this.originalInput,
@@ -125,11 +132,14 @@ class GeminiHybridAnalysisResult extends Equatable {
     required this.assistantInsightVi,
     required this.actionDrafts,
     this.latencyMs = 0,
+    this.requiresUserConfirmation = true,
+    this.promptInjectionDetected = false,
   });
 
   GeminiHybridAnalysisResult copyWith({
     List<OmniActionDraft>? actionDrafts,
     String? assistantInsightVi,
+    bool? promptInjectionDetected,
   }) {
     return GeminiHybridAnalysisResult(
       originalInput: originalInput,
@@ -140,6 +150,9 @@ class GeminiHybridAnalysisResult extends Equatable {
       assistantInsightVi: assistantInsightVi ?? this.assistantInsightVi,
       actionDrafts: actionDrafts ?? this.actionDrafts,
       latencyMs: latencyMs,
+      requiresUserConfirmation: true,
+      promptInjectionDetected:
+          promptInjectionDetected ?? this.promptInjectionDetected,
     );
   }
 
@@ -153,6 +166,8 @@ class GeminiHybridAnalysisResult extends Equatable {
     assistantInsightVi,
     actionDrafts,
     latencyMs,
+    requiresUserConfirmation,
+    promptInjectionDetected,
   ];
 }
 
@@ -199,6 +214,13 @@ abstract final class SmartHybridGate {
     required List<OmniActionDraft> localDrafts,
     bool allowCloudIfConfigured = true,
   }) {
+    if (config.strictOfflineMode) {
+      return const SmartHybridDecision(
+        route: SmartHybridRoute.localOnly,
+        reasonVi:
+            'Chế độ Offline Nghiêm ngặt đang bật — 100% xử lý trên máy, không gửi bất kỳ dữ liệu nào ra mạng.',
+      );
+    }
     if (!allowCloudIfConfigured || !config.isReadyForCloud) {
       return const SmartHybridDecision(
         route: SmartHybridRoute.localOnly,

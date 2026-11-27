@@ -25,18 +25,29 @@ final class GeminiCopilotInitialized extends GeminiCopilotEvent {
 final class GeminiConnectionSettingsSaved extends GeminiCopilotEvent {
   final String? newApiKey;
   final bool? enabled;
+  final bool? cloudAiConsentGranted;
   final String? modelId;
   final bool? maskSensitiveInfo;
+  final bool? strictOfflineMode;
 
   const GeminiConnectionSettingsSaved({
     this.newApiKey,
     this.enabled,
+    this.cloudAiConsentGranted,
     this.modelId,
     this.maskSensitiveInfo,
+    this.strictOfflineMode,
   });
 
   @override
-  List<Object?> get props => [newApiKey, enabled, modelId, maskSensitiveInfo];
+  List<Object?> get props => [
+    newApiKey,
+    enabled,
+    cloudAiConsentGranted,
+    modelId,
+    maskSensitiveInfo,
+    strictOfflineMode,
+  ];
 }
 
 final class GeminiConnectionTestRequested extends GeminiCopilotEvent {
@@ -182,8 +193,10 @@ class GeminiCopilotBloc extends Bloc<GeminiCopilotEvent, GeminiCopilotState> {
     final res = await _repository.saveConnectionSettings(
       newApiKey: event.newApiKey,
       enabled: event.enabled,
+      cloudAiConsentGranted: event.cloudAiConsentGranted,
       modelId: event.modelId,
       maskSensitiveInfo: event.maskSensitiveInfo,
+      strictOfflineMode: event.strictOfflineMode,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),

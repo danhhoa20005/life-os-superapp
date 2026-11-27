@@ -1541,6 +1541,17 @@ class _AiTransactionDraftPreviewCard extends StatelessWidget {
                         fontFeatures: const [FontFeature.tabularFigures()],
                       ),
                     ),
+                    if (draft.explainWhyVi.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Lý do gợi ý: ${draft.explainWhyVi}',
+                        softWrap: true,
+                        style: TextStyle(
+                          fontSize: 11.8,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

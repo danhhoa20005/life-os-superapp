@@ -1844,7 +1844,7 @@ class _GeminiConnectionStudioCardState
                     children: [
                       FilledButton.icon(
                         key: const Key('btn_verify_gemini_connection'),
-                        onPressed: isVerifying
+                        onPressed: (isVerifying || cfg.strictOfflineMode)
                             ? null
                             : () {
                                 final typed = _apiKeyCtrl.text.trim();
@@ -1896,6 +1896,19 @@ class _GeminiConnectionStudioCardState
                           ),
                         ),
                     ],
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile(
+                    key: const Key('toggle_gemini_strict_offline'),
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Chế độ Offline Nghiêm ngặt (0 request)'),
+                    subtitle: const Text(
+                      'Chặn tuyệt đối mọi kết nối mạng tới Gemini Cloud, chỉ chạy AI trên thiết bị',
+                    ),
+                    value: cfg.strictOfflineMode,
+                    onChanged: (v) => bloc.add(
+                      GeminiConnectionSettingsSaved(strictOfflineMode: v),
+                    ),
                   ),
                 ],
               ),
