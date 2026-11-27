@@ -1,6 +1,6 @@
 # LIFE OS — BLOCKED TASKS & OWNER ACTION QUEUE
 
-- **Generated:** 2026-11-27T21:20:24+07:00
+- **Generated:** 2026-11-27T22:04:26+07:00
 
 | Task ID | Wave | Prio | Blocker Reason | Required Owner Action |
 |---|---|---|---|---|

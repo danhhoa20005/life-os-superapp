@@ -414,6 +414,10 @@ void main() {
         );
         addTearDown(bloc.close);
 
+        final listeningFuture = bloc.stream
+            .firstWhere((s) => s.phase == VoiceSessionPhase.listening)
+            .timeout(const Duration(seconds: 5));
+
         // Rapid double-tap VoiceStartRequested
         bloc.add(
           const VoiceStartRequested(
@@ -429,7 +433,8 @@ void main() {
             userId: 'uid_A',
           ),
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        await listeningFuture;
+        await _flush();
 
         expect(googleEngine.startCalls, 1);
         expect(bloc.state.phase, VoiceSessionPhase.listening);

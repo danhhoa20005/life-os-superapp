@@ -1,9 +1,9 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T21:20:24+07:00
+- **Generated:** 2026-11-27T22:04:26+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `36868e022ab6a95dc2f82436e970ae3c4adc88e7`
-- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `37` · VERIFIED_AUTOMATED: `137`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `e44f52035e67f541fc387128d8861a2c4ea55a47`
+- **Summary:** Total `186` | BLOCKED: `12` · OPEN: `20` · VERIFIED_AUTOMATED: `154`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
@@ -100,21 +100,21 @@
 | **M15.03** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Play flavor policy | `-` | — |
 | **M15.04** | W7 | P0 | 5 | release | `OPEN` | UNKNOWN | 0 | Upgrade & rollback compatibility | `-` | — |
 | **M15.05** | W7 | P0 | 5 | release | `BLOCKED` | UNKNOWN | 0 | Release governance | `-` | REL-01: Missing GitHub Actions release signing secrets & owner release authorization |
-| **M16.01** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model inventory và reproducibility | `-` | — |
-| **M16.02** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | NLP pipeline tài chính | `-` | — |
-| **M16.03** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Category suggestion & personalization | `-` | — |
-| **M16.04** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Money split AI | `-` | — |
-| **M16.05** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Gemini cloud assistant | `-` | — |
-| **M16.06** | W5 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Explainability và behavior | `-` | — |
-| **M16.07** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model evaluation/release | `-` | — |
-| **M17.01** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Capability detection và mode | `-` | — |
-| **M17.02** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Voice session FSM | `-` | — |
+| **M16.01** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Model inventory và reproducibility | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.02** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | NLP pipeline tài chính | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.03** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Category suggestion & personalization | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.04** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Money split AI | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.05** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Gemini cloud assistant | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.06** | W5 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Explainability và behavior | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M16.07** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Model evaluation/release | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M17.01** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Capability detection và mode | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M17.02** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Voice session FSM | `e44f520` | GATE-20261127-215937-FLUTTER |
 | **M17.03** | W5 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | Chọn model ASR thật | `-` | AI-02: Native offline Vietnamese ASR engine selection & weight hosting require owner ADR sign-off |
-| **M17.04** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Audio pipeline | `-` | — |
-| **M17.05** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Transcript → NLP → review | `-` | — |
-| **M17.06** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Voice UX và feedback | `-` | — |
+| **M17.04** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Audio pipeline | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M17.05** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Transcript → NLP → review | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **M17.06** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Voice UX và feedback | `e44f520` | GATE-20261127-215937-FLUTTER |
 | **M17.07** | W5 | P1 | 3 | developer | `BLOCKED` | UNKNOWN | 0 | Audio benchmark và model release | `-` | AI-02 / QA-02: Real 3-region audio WER/CER benchmark requires licensed audio corpus & physical Android device |
-| **M17.08** | W5 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model lifecycle và storage | `-` | — |
+| **M17.08** | W5 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Model lifecycle và storage | `e44f520` | GATE-20261127-215937-FLUTTER |
 | **M18.01** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Design tokens | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M18.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Motion contract | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **M18.03** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Shared components | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
@@ -153,10 +153,10 @@
 | **X07.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Background/Doze/reboot | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **X07.04** | W4 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Build variants & binary | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **X07.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Platform support matrix | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
-| **X08.01** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Model & dataset governance | `-` | — |
-| **X08.02** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Safety and deterministic action boundary | `-` | — |
-| **X08.03** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Local/cloud privacy | `-` | — |
-| **X08.04** | W5 | P2 | 1 | architect | `OPEN` | UNKNOWN | 0 | Continuous evaluation | `-` | — |
+| **X08.01** | W5 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 9 | 0 | Model & dataset governance | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **X08.02** | W5 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 9 | 0 | Safety and deterministic action boundary | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **X08.03** | W5 | P1 | 3 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Local/cloud privacy | `e44f520` | GATE-20261127-215937-FLUTTER |
+| **X08.04** | W5 | P2 | 1 | architect | `VERIFIED_AUTOMATED` | 8 | 0 | Continuous evaluation | `e44f520` | GATE-20261127-215937-FLUTTER |
 | **X09.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Audit toàn bộ route/state | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X09.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Information architecture | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |
 | **X09.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Form & trust UX | `36868e0` | GATE-20261127-210035-FULL, GATE-20261127-211348-FLUTTER |

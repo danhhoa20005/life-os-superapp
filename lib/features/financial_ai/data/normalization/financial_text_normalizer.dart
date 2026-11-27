@@ -813,21 +813,134 @@ class FinancialTextNormalizer {
       999999999999999; // < 2^53 (JS & 64-bit safe)
   static final BigInt _maxSafeVndMinorBig = BigInt.from(maxSafeVndMinor);
 
+  static final RegExp _bankDebitContextRegex = RegExp(
+    r'(?:^|\b)(?:gd|vcb|tcb|mb|mbbank|acb|bidv|tpb|tpbank|vpb|vpbank|vietcombank|techcombank|vietinbank|sacombank|agribank|sd\s*tk|so\s*du|số\s*dư|tai\s*khoan|tài\s*khoản|bien\s*dong|biến\s*động|ps)\b',
+  );
+  static final RegExp _doubleSignedNegPrefixRegex = RegExp(
+    r'(?:^|\s)[+-]\s*-$',
+  );
+  static final RegExp _amWordNegPrefixRegex = RegExp(r'(?:^|\s)âm$');
+  static final RegExp _minusSignNegPrefixRegex = RegExp(r'(?:^|[\s:(])-$');
+  static final RegExp _nonMoneyNumberCuePrefixRegex = RegExp(
+    r'(?:^|\b)(?:stk|s[oố]\s*(?:tk|t[aà]i\s*kho[aả]n|th[eẻ]|[dđ]t|điện\s*thoại|dien\s*thoai|c{3}d|cmnd)|t[aà]i\s*kho[aả]n|tai\s*khoan|s[dđ]t|phone|tel|hotline|zalo|li[eê]n\s*h[eệ]|lh|cccd|cmnd|otp|pin|m[aã]\s*(?:gd|tham\s*chi[eế]u|x[aá]c\s*th[uự]c)|ref|id)\s*(?:l[aà]|:|=|s[oố])?\s*$',
+  );
+  static final RegExp _phoneSpanRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:\+?84[\s.\-]?\d{2,3}[\s.\-]?\d{3}[\s.\-]?\d{3,4}|0\d{1,3}[\s.\-]\d{3,4}[\s.\-]\d{3,4}|\+84\d{8,10}|0[35789]\d{8})(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _moneyUnitAfterPhoneRegex = RegExp(
+    r'^(?:đ|₫|vnd|vnđ|đồng|dong|k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|củ|cu|tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _billionRegex = RegExp(
+    r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:tỷ|tỉ|ty|ti)(?:\s*(\d{1,3})\s*(?:triệu|trieu|tr|củ|cu)?)?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _companyPrefixRegex = RegExp(r'(?:công|cong|cty)\s*$');
+  static final RegExp _ratioSuffixRegex = RegExp(
+    r'^(?:lệ|le|giá|gia|số|so|lực|luc|trọng|trong)\b',
+  );
+  static final RegExp _millionRegex = RegExp(
+    r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:triệu|trieu|tr|củ|cu)(?:\s*(\d{1,3})\s*(?:nghìn|nghin|ngàn|ngan|k)?)?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _thousandRegex = RegExp(
+    r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:nghìn|nghin|ngàn|ngan|k)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _nonCurrencyAfterKRegex = RegExp(
+    r'^(?:km|ki\s*l[oô]\s*m[eé]t|kilomet|c[aâ]y\s*s[oố]|m[eé]t|ml|l[ií]t|vi[eê]n|mg|gam|kg|k[yý])(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _usdRegex = RegExp(
+    r'(?:\$\s*(\d+)(?:\.(\d{1,2}))?|(\d+)(?:\.(\d{1,2}))?\s*USD)\b',
+    caseSensitive: false,
+  );
+  static final RegExp _groupedOrExplicitVndRegex = RegExp(
+    r'(?<![\d/-])(\d{1,3}(?:([.,])\d{3})+|\d{4,15}|\d{1,3}\s*(?=(?:đ|₫|vnd|vnđ|đồng|dong)(?![\p{L}\p{N}])))(?:\s*(đ|₫|vnd|vnđ|đồng|dong))?(?![\d/-])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _sepDotCommaRegex = RegExp(r'[.,]');
+  static final RegExp _odoPrefixRegex = RegExp(
+    r'(?:^|\b)(?:odo|km|số\s+km|công\s+tơ\s+mét)\s*[:=]?$',
+  );
+  static final RegExp _singleThreeDigitGroupRegex = RegExp(r'^\d[.,]\d{3}$');
+  static final RegExp _colloquialHalfBillionRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialBillionHalfRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:tỷ|tỉ|ty|ti)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialHalfMillionRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:triệu|trieu|củ|cu)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialHundredHalfRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(1|2|3|4|5|6|7|8|9|một|mot|hai|ba|bốn|bon|tư|tu|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s+(?:trăm|tram)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialBareHundredHalfRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(?:trăm|tram)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialMillionHalfRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:triệu|trieu|tr|củ|cu)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialXiRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:xị|xi)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _nonMoneyAfterXiRegex = RegExp(
+    r'^(?:măng|mang|giày|giay)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialCanhRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:cành|canh|nhành|nhanh)(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialChucRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:chục|chuc)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+  static final RegExp _colloquialLitRegex = RegExp(
+    r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:lít|lit)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
+    caseSensitive: false,
+    unicode: true,
+  );
+
   static bool _isBankDebitContext(String beforeLower) {
-    return RegExp(
-      r'(?:^|\b)(?:gd|vcb|tcb|mb|mbbank|acb|bidv|tpb|tpbank|vpb|vpbank|vietcombank|techcombank|vietinbank|sacombank|agribank|sd\s*tk|so\s*du|số\s*dư|tai\s*khoan|tài\s*khoản|bien\s*dong|biến\s*động|ps)\b',
-    ).hasMatch(beforeLower);
+    return _bankDebitContextRegex.hasMatch(beforeLower);
   }
 
   static bool _hasStandaloneNegativePrefix(String text, int matchStart) {
     final beforeLower = text.substring(0, matchStart).toLowerCase().trimRight();
-    if (RegExp(r'(?:^|\s)[+-]\s*-$').hasMatch(beforeLower)) {
+    if (_doubleSignedNegPrefixRegex.hasMatch(beforeLower)) {
       return true;
     }
-    if (RegExp(r'(?:^|\s)âm$').hasMatch(beforeLower)) {
+    if (_amWordNegPrefixRegex.hasMatch(beforeLower)) {
       return true;
     }
-    if (RegExp(r'(?:^|[\s:(])-$').hasMatch(beforeLower) &&
+    if (_minusSignNegPrefixRegex.hasMatch(beforeLower) &&
         !_isBankDebitContext(beforeLower)) {
       return true;
     }
@@ -835,9 +948,7 @@ class FinancialTextNormalizer {
   }
 
   static bool _hasNonMoneyNumberCuePrefix(String beforeLower) {
-    return RegExp(
-      r'(?:^|\b)(?:stk|s[oố]\s*(?:tk|t[aà]i\s*kho[aả]n|th[eẻ]|[dđ]t|điện\s*thoại|dien\s*thoai|c{3}d|cmnd)|t[aà]i\s*kho[aả]n|tai\s*khoan|s[dđ]t|phone|tel|hotline|zalo|li[eê]n\s*h[eệ]|lh|cccd|cmnd|otp|pin|m[aã]\s*(?:gd|tham\s*chi[eế]u|x[aá]c\s*th[uự]c)|ref|id)\s*(?:l[aà]|:|=|s[oố])?\s*$',
-    ).hasMatch(beforeLower);
+    return _nonMoneyNumberCuePrefixRegex.hasMatch(beforeLower);
   }
 
   /// Extracts all monetary amounts in `text` using pure integer arithmetic (`int`, zero `double`!).
@@ -871,18 +982,9 @@ class FinancialTextNormalizer {
 
     // 0. Block phone numbers (+84 / 0xxx xxx xxx / 0xxx.xxx.xxx / 0xx-xxxx-xxxx)
     // and card/CCCD clusters from ever being misparsed as money!
-    final phoneSpanRegex = RegExp(
-      r'(?<![\p{L}\p{N}])(?:\+?84[\s.\-]?\d{2,3}[\s.\-]?\d{3}[\s.\-]?\d{3,4}|0\d{1,3}[\s.\-]\d{3,4}[\s.\-]\d{3,4}|\+84\d{8,10}|0[35789]\d{8})(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    for (final m in phoneSpanRegex.allMatches(text)) {
+    for (final m in _phoneSpanRegex.allMatches(text)) {
       final after = text.substring(m.end).trimLeft();
-      final hasMoneyUnitAfter = RegExp(
-        r'^(?:đ|₫|vnd|vnđ|đồng|dong|k|nghìn|nghin|ngàn|ngan|tr|triệu|trieu|củ|cu|tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ).hasMatch(after);
+      final hasMoneyUnitAfter = _moneyUnitAfterPhoneRegex.hasMatch(after);
       final beforeLower = text.substring(0, m.start).toLowerCase().trimRight();
       if (!hasMoneyUnitAfter || _hasNonMoneyNumberCuePrefix(beforeLower)) {
         for (var i = m.start; i < m.end; i++) {
@@ -892,20 +994,13 @@ class FinancialTextNormalizer {
     }
 
     // 0.5 Billion shorthand / compound: "1 tỷ", "1.5 tỉ", "2 tỷ 300 triệu", "1ty5"
-    final billionRegex = RegExp(
-      r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:tỷ|tỉ|ty|ti)(?:\s*(\d{1,3})\s*(?:triệu|trieu|tr|củ|cu)?)?(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    for (final m in billionRegex.allMatches(text)) {
+    for (final m in _billionRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
       final beforeLower = text.substring(0, m.start).toLowerCase().trimRight();
       final afterLower = text.substring(m.end).toLowerCase().trimLeft();
       // Guard "công ty", "tỷ lệ", "tỷ giá", "tỷ số"
-      if (RegExp(r'(?:công|cong|cty)\s*$').hasMatch(beforeLower) ||
-          RegExp(
-            r'^(?:lệ|le|giá|gia|số|so|lực|luc|trọng|trong)\b',
-          ).hasMatch(afterLower)) {
+      if (_companyPrefixRegex.hasMatch(beforeLower) ||
+          _ratioSuffixRegex.hasMatch(afterLower)) {
         continue;
       }
       if (_hasStandaloneNegativePrefix(text, m.start)) continue;
@@ -955,12 +1050,7 @@ class FinancialTextNormalizer {
     }
 
     // 1. Compound Million + Thousand: "2 triệu 300 nghìn", "1tr500k", "1tr5", "1.5 triệu", "1,5 triệu", "2 củ"
-    final millionRegex = RegExp(
-      r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:triệu|trieu|tr|củ|cu)(?:\s*(\d{1,3})\s*(?:nghìn|nghin|ngàn|ngan|k)?)?(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    for (final m in millionRegex.allMatches(text)) {
+    for (final m in _millionRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
       if (_hasStandaloneNegativePrefix(text, m.start)) continue;
       final wholeMil = BigInt.tryParse(m.group(1) ?? '');
@@ -1008,21 +1098,11 @@ class FinancialTextNormalizer {
     }
 
     // 2. Thousand shorthand: "50k", "50K", "35 nghìn", "70 ngàn", "12.5k"
-    final thousandRegex = RegExp(
-      r'(?<!\d)(\d+)(?:([.,])(\d{1,3}))?\s*(?:nghìn|nghin|ngàn|ngan|k)(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    final nonCurrencyAfterK = RegExp(
-      r'^(?:km|ki\s*l[oô]\s*m[eé]t|kilomet|c[aâ]y\s*s[oố]|m[eé]t|ml|l[ií]t|vi[eê]n|mg|gam|kg|k[yý])(?![\p{L}\p{N}])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    for (final m in thousandRegex.allMatches(text)) {
+    for (final m in _thousandRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
       if (_hasStandaloneNegativePrefix(text, m.start)) continue;
       final afterK = text.substring(m.end).trimLeft();
-      if (nonCurrencyAfterK.hasMatch(afterK)) continue;
+      if (_nonCurrencyAfterKRegex.hasMatch(afterK)) continue;
       final wholeK = BigInt.tryParse(m.group(1) ?? '');
       if (wholeK == null) continue;
       final dec = m.group(3);
@@ -1065,11 +1145,7 @@ class FinancialTextNormalizer {
     }
 
     // 3. Foreign currency USD/EUR ("$12.50", "15.99 USD")
-    final usdRegex = RegExp(
-      r'(?:\$\s*(\d+)(?:\.(\d{1,2}))?|(\d+)(?:\.(\d{1,2}))?\s*USD)\b',
-      caseSensitive: false,
-    );
-    for (final m in usdRegex.allMatches(text)) {
+    for (final m in _usdRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
       if (_hasStandaloneNegativePrefix(text, m.start)) continue;
       final dollars = BigInt.tryParse(m.group(1) ?? m.group(3) ?? '');
@@ -1096,12 +1172,7 @@ class FinancialTextNormalizer {
     }
 
     // 4. Grouped thousands or explicit VND integer: "50.000", "1,250,000đ", "500đ", "125000 VND"
-    final groupedOrExplicitVnd = RegExp(
-      r'(?<![\d/-])(\d{1,3}(?:([.,])\d{3})+|\d{4,15}|\d{1,3}\s*(?=(?:đ|₫|vnd|vnđ|đồng|dong)(?![\p{L}\p{N}])))(?:\s*(đ|₫|vnd|vnđ|đồng|dong))?(?![\d/-])',
-      caseSensitive: false,
-      unicode: true,
-    );
-    for (final m in groupedOrExplicitVnd.allMatches(text)) {
+    for (final m in _groupedOrExplicitVndRegex.allMatches(text)) {
       if (!isRangeFree(m.start, m.end)) continue;
       final numPart = m.group(1)!.trim();
       final unitPart = m.group(3);
@@ -1109,7 +1180,7 @@ class FinancialTextNormalizer {
 
       // Require explicit currency suffix for < 4 digit plain numbers ("500đ" yes, "ăn 2 tô" no)
       final hasSeparators = numPart.contains('.') || numPart.contains(',');
-      final digitsOnly = numPart.replaceAll(RegExp(r'[.,]'), '');
+      final digitsOnly = numPart.replaceAll(_sepDotCommaRegex, '');
       if (digitsOnly.length < 4 && !hasExplicitUnit) continue;
 
       // Never treat ODO, volume, dosage, time or percent as VND
@@ -1122,10 +1193,7 @@ class FinancialTextNormalizer {
       }
 
       final beforeLower = text.substring(0, m.start).toLowerCase().trimRight();
-      if (!hasExplicitUnit &&
-          RegExp(
-            r'(?:^|\b)(?:odo|km|số\s+km|công\s+tơ\s+mét)\s*[:=]?$',
-          ).hasMatch(beforeLower)) {
+      if (!hasExplicitUnit && _odoPrefixRegex.hasMatch(beforeLower)) {
         continue;
       }
 
@@ -1165,7 +1233,7 @@ class FinancialTextNormalizer {
 
       final isSingleThreeDigitGroupUnder10k =
           !hasExplicitUnit &&
-          RegExp(r'^\d[.,]\d{3}$').hasMatch(numPart) &&
+          _singleThreeDigitGroupRegex.hasMatch(numPart) &&
           parsedInt < 10000;
 
       markRange(m.start, m.end);
@@ -1207,142 +1275,68 @@ class FinancialTextNormalizer {
       }
     }
 
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:tỷ|tỉ|ty|ti)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (_) => 500000000,
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:tỷ|tỉ|ty|ti)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        if (n == null || n <= 0 || n > 900000) return null;
-        return n * 1000000000 + 500000000;
-      },
-    );
+    addDirectColloquial(_colloquialHalfBillionRegex, (_) => 500000000);
+    addDirectColloquial(_colloquialBillionHalfRegex, (m) {
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      if (n == null || n <= 0 || n > 900000) return null;
+      return n * 1000000000 + 500000000;
+    });
 
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(?:nửa|nua)\s+(?:triệu|trieu|củ|cu)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (_) => 500000,
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(1|2|3|4|5|6|7|8|9|một|mot|hai|ba|bốn|bon|tư|tu|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s+(?:trăm|tram)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final d = int.tryParse(tok) ?? _vnDigitWords[tok];
-        return (d != null && d >= 1 && d <= 9) ? (d * 100 + 50) * 1000 : null;
-      },
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(?:trăm|tram)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (_) => 150000,
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:triệu|trieu|tr|củ|cu)\s+(?:rưỡi|ruoi)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        return (n != null && n > 0) ? (n * 1000000 + 500000) : null;
-      },
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:xị|xi)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final before = text.substring(0, m.start).trimRight().toLowerCase();
-        final after = text.substring(m.end).trimLeft();
-        if (before.endsWith('lì') ||
-            before.endsWith('li') ||
-            RegExp(
-              r'^(?:măng|mang|giày|giay)(?![\p{L}\p{N}])',
-              caseSensitive: false,
-              unicode: true,
-            ).hasMatch(after)) {
-          return null;
-        }
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        if (n == null || n <= 0) return null;
-        final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
-        return (n * 100 + (hasHalf ? 50 : 0)) * 1000;
-      },
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin|mười|muoi)\s*(?:cành|canh|nhành|nhanh)(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = text.substring(m.end).trimLeft();
-        if (_flowerBranchFollowRegex.hasMatch(after)) return null;
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        return (n != null && n > 0) ? n * 1000 : null;
-      },
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:chục|chuc)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = text.substring(m.end).trimLeft();
-        if (_itemCountFollowRegex.hasMatch(after) ||
-            _millionUnitFollowRegex.hasMatch(after)) {
-          return null;
-        }
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        if (n == null || n <= 0) return null;
-        final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
-        return (n * 10 + (hasHalf ? 5 : 0)) * 1000;
-      },
-    );
-    addDirectColloquial(
-      RegExp(
-        r'(?<![\p{L}\p{N}])(\d+|một|mot|hai|ba|bốn|bon|năm|nam|sáu|sau|bảy|bay|bẩy|tám|tam|chín|chin)\s*(?:lít|lit)(?:\s+(rưỡi|ruoi))?(?![\p{L}\p{N}])',
-        caseSensitive: false,
-        unicode: true,
-      ),
-      (m) {
-        final after = text.substring(m.end).trimLeft();
-        if (_liquidNounFollowRegex.hasMatch(after)) return null;
-        final tok = (m.group(1) ?? '').trim().toLowerCase();
-        final n = int.tryParse(tok) ?? _vnDigitWords[tok];
-        if (n == null || n <= 0) return null;
-        final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
-        return (n * 100 + (hasHalf ? 50 : 0)) * 1000;
-      },
-    );
+    addDirectColloquial(_colloquialHalfMillionRegex, (_) => 500000);
+    addDirectColloquial(_colloquialHundredHalfRegex, (m) {
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final d = int.tryParse(tok) ?? _vnDigitWords[tok];
+      return (d != null && d >= 1 && d <= 9) ? (d * 100 + 50) * 1000 : null;
+    });
+    addDirectColloquial(_colloquialBareHundredHalfRegex, (_) => 150000);
+    addDirectColloquial(_colloquialMillionHalfRegex, (m) {
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      return (n != null && n > 0) ? (n * 1000000 + 500000) : null;
+    });
+    addDirectColloquial(_colloquialXiRegex, (m) {
+      final before = text.substring(0, m.start).trimRight().toLowerCase();
+      final after = text.substring(m.end).trimLeft();
+      if (before.endsWith('lì') ||
+          before.endsWith('li') ||
+          _nonMoneyAfterXiRegex.hasMatch(after)) {
+        return null;
+      }
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      if (n == null || n <= 0) return null;
+      final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
+      return (n * 100 + (hasHalf ? 50 : 0)) * 1000;
+    });
+    addDirectColloquial(_colloquialCanhRegex, (m) {
+      final after = text.substring(m.end).trimLeft();
+      if (_flowerBranchFollowRegex.hasMatch(after)) return null;
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      return (n != null && n > 0) ? n * 1000 : null;
+    });
+    addDirectColloquial(_colloquialChucRegex, (m) {
+      final after = text.substring(m.end).trimLeft();
+      if (_itemCountFollowRegex.hasMatch(after) ||
+          _millionUnitFollowRegex.hasMatch(after)) {
+        return null;
+      }
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      if (n == null || n <= 0) return null;
+      final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
+      return (n * 10 + (hasHalf ? 5 : 0)) * 1000;
+    });
+    addDirectColloquial(_colloquialLitRegex, (m) {
+      final after = text.substring(m.end).trimLeft();
+      if (_liquidNounFollowRegex.hasMatch(after)) return null;
+      final tok = (m.group(1) ?? '').trim().toLowerCase();
+      final n = int.tryParse(tok) ?? _vnDigitWords[tok];
+      if (n == null || n <= 0) return null;
+      final hasHalf = m.group(2) != null && m.group(2)!.isNotEmpty;
+      return (n * 100 + (hasHalf ? 50 : 0)) * 1000;
+    });
 
     results.sort((a, b) => a.startIndex.compareTo(b.startIndex));
     return results;

@@ -2821,15 +2821,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "FastTextBinaryModel strict payload/NaN/bucket verification + SHA-256/meta integrity check & Model Cards; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.02",
@@ -2849,15 +2851,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "NFC/NFD BigInt VND parser (phone/STK/negative/overflow guards), negation/cancellation/query discrimination & hoisted static RegExp (P95 8.22ms on 210 hard utterances); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.03",
@@ -2877,15 +2881,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "User/Merchant rule precedence > ML, UID-scoped feedback/undo/reset & zero direct ledger mutation; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.04",
@@ -2905,15 +2911,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "MoneySplitAiParser participantId resolution, ambiguity flagging, deterministic VND rounding & preview confirmation; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.05",
@@ -2933,15 +2941,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Gemini strictOfflineMode fail-closed (0 HTTP), explicit consent reset on UID switch, mandatory PII redaction & prompt-injection guard; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.06",
@@ -2961,15 +2971,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "explainWhyVi & naturalConfidenceLabelVi explainability with zero raw $e leaks; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M16.07",
@@ -2989,15 +3001,17 @@
         "X08.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Evaluated held-out/hard_v2/OOD metrics & honestly recorded 55 hard_v2 near-dup pairs (24/24 exact leakage = 0); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.01",
@@ -3017,15 +3031,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Honest 4-mode VoiceCapabilitySummary & multi-layer rejection of all 4 16KB placeholder ASR files (<1MB, magic header & SHA-256); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.02",
@@ -3045,15 +3061,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Strict VoiceSessionPhase FSM, monotonic generationToken, sequential() BLoC guard, stale-callback drop & UID/background/permission-revoked abort; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.03",
@@ -3101,15 +3119,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Bounded 960KB PCM 16kHz ring buffer, DC-offset removal & ZCR white-noise rejection in AdaptiveEnergyZcrVad; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.05",
@@ -3129,15 +3149,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Unicode Vietnamese boundary regex, zero-width cleanup, partial->final canonical amount dedup & persist consent flag; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.06",
@@ -3157,15 +3179,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "VoiceLiveWaveform LifeOsMotionScope Reduce Motion compliance & honest 4-mode status pills on VoiceDiagnosticsPage; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M17.07",
@@ -3213,15 +3237,17 @@
         "X08.01"
       ],
       "required_tier": "staging_and_device",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "VoiceModelLifecyclePhase (notInstalled..failed), bounded download, SHA-256+magic verification, atomic swap & temp/delete cleanup; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "M18.01",
@@ -4344,15 +4370,17 @@
         "X05.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Published vn_financial_fasttext_v1.md, vn_money_split_fasttext_v1.md & offline_asr_status_and_adr.md with real SHA-256 hashes & leakage audit; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "X08.02",
@@ -4372,15 +4400,17 @@
         "X05.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Deterministic action boundary, OOD calibration, prompt-injection defense & zero direct mutation verified in v2_w5_financial_ai_governance_test.dart; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "X08.03",
@@ -4400,15 +4430,17 @@
         "X05.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Local/cloud privacy matrix & strict offline zero-HTTP verified in unit tests; physical Airplane Mode packet capture noted as NOT_RUN.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "X08.04",
@@ -4428,15 +4460,17 @@
         "X05.01"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "e44f520",
+      "evidence_ids": [
+        "GATE-20261127-215937-FLUTTER"
+      ],
+      "notes": "Published AI_EVALUATION_REPORT.md & automated model hash/metric regression guard test (10/10 PASS); real 3-region audio benchmark kept BLOCKED in M17.07.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T15:04:26.593664+00:00"
     },
     {
       "id": "X09.01",
