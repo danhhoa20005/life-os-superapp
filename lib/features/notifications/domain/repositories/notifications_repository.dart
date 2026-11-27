@@ -61,7 +61,7 @@ abstract interface class NotificationsRepository {
   });
 
   /// Triggers controlled backend SePay REST API reconciliation (`Source B`).
-  Future<Result<int>> reconcileBankConnection({
+  Future<Result<BankReconciliationResult>> reconcileBankConnection({
     required String userId,
     required String connectionId,
     required String sepayApiToken,
@@ -150,6 +150,9 @@ abstract interface class NotificationsRepository {
 
   /// Permanently deletes personal data & revokes family memberships.
   Future<Result<void>> deleteAccountAndPersonalData(String userId);
+
+  /// Resumes any durable interrupted local cleanup marker for [userId] (DEL-05).
+  Future<Result<bool>> resumePendingLocalDeletionCleanupIfAny(String userId);
 
   Future<bool> isNativeNotificationAccessGranted();
 

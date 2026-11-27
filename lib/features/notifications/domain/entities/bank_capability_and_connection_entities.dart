@@ -396,6 +396,100 @@ class BankConnectionEntity extends Equatable {
   ];
 }
 
+/// Typed reconciliation outcome from `reconcileBankConnectionViaApi` (`BANK-07`).
+/// Preserves partial/incomplete pagination flags and invalid/skipped counts so UI
+/// never falsely claims a truncated sync is complete.
+class BankReconciliationResult extends Equatable {
+  final bool ok;
+  final String status;
+  final String? jobId;
+  final int pagesFetched;
+  final int fetchedCount;
+  final int processedCount;
+  final int duplicateCount;
+  final int invalidCount;
+  final int skippedCount;
+  final bool incomplete;
+  final bool hasMore;
+  final bool reachedPreviousWatermark;
+  final bool watermarkAdvanced;
+  final String? reason;
+
+  const BankReconciliationResult({
+    required this.ok,
+    required this.status,
+    this.jobId,
+    this.pagesFetched = 0,
+    this.fetchedCount = 0,
+    this.processedCount = 0,
+    this.duplicateCount = 0,
+    this.invalidCount = 0,
+    this.skippedCount = 0,
+    this.incomplete = false,
+    this.hasMore = false,
+    this.reachedPreviousWatermark = false,
+    this.watermarkAdvanced = false,
+    this.reason,
+  });
+
+  bool get needsContinuation => incomplete || hasMore;
+
+  factory BankReconciliationResult.fromMap(Map<String, dynamic> raw) {
+    final ok = raw['ok'] == true;
+    final incomplete = raw['incomplete'] == true;
+    final hasMore = raw['hasMore'] is bool
+        ? (raw['hasMore'] as bool)
+        : incomplete;
+    final rawStatus = (raw['status'] as String?)?.trim();
+    final status = (rawStatus != null && rawStatus.isNotEmpty)
+        ? rawStatus
+        : (!ok ? 'failed' : (incomplete || hasMore ? 'partial' : 'completed'));
+    String? nonEmptyString(Object? v) {
+      if (v is! String) return null;
+      final t = v.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    return BankReconciliationResult(
+      ok: ok,
+      status: status,
+      jobId: nonEmptyString(raw['jobId']),
+      pagesFetched: (raw['pagesFetched'] as num?)?.toInt() ?? 0,
+      fetchedCount: (raw['fetchedCount'] as num?)?.toInt() ?? 0,
+      processedCount: (raw['processedCount'] as num?)?.toInt() ?? 0,
+      duplicateCount: (raw['duplicateCount'] as num?)?.toInt() ?? 0,
+      invalidCount: (raw['invalidCount'] as num?)?.toInt() ?? 0,
+      skippedCount: (raw['skippedCount'] as num?)?.toInt() ?? 0,
+      incomplete: incomplete,
+      hasMore: hasMore,
+      reachedPreviousWatermark: raw['reachedPreviousWatermark'] == true,
+      watermarkAdvanced: raw['watermarkAdvanced'] == true,
+      reason:
+          nonEmptyString(raw['reason']) ??
+          nonEmptyString(raw['watermarkAbortedReason']) ??
+          nonEmptyString(raw['message']),
+    );
+  }
+
+  @override
+  List<Object?> get props => [
+    ok,
+    status,
+    jobId,
+    pagesFetched,
+    fetchedCount,
+    processedCount,
+    duplicateCount,
+    invalidCount,
+    skippedCount,
+    incomplete,
+    hasMore,
+    reachedPreviousWatermark,
+    watermarkAdvanced,
+    reason,
+  ];
+}
+
 /// Privacy-first Banking Push & Lockscreen Notification Settings (Section 11).
 class BankingNotificationPreferencesEntity extends Equatable {
   final String ownerId;

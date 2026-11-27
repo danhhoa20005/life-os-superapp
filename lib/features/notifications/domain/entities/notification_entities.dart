@@ -110,6 +110,30 @@ enum PaymentOrderStatus {
   String get displayLabel => statusLabelVi;
 }
 
+/// Explicit provenance source for VietQR Payment Order reconciliation (`BANK-09`).
+/// Strictly separates on-device Android notification matches from authoritative
+/// server-side bank verification.
+enum PaymentOrderVerificationSource {
+  none,
+  matchedByDevice,
+  userConfirmed,
+  verifiedByProvider;
+
+  static PaymentOrderVerificationSource fromName(String? raw) {
+    return PaymentOrderVerificationSource.values.firstWhere(
+      (s) => s.name == raw,
+      orElse: () => PaymentOrderVerificationSource.none,
+    );
+  }
+
+  String get displayLabelVi => switch (this) {
+    PaymentOrderVerificationSource.none => 'Chưa đối chiếu',
+    PaymentOrderVerificationSource.matchedByDevice => 'Khớp từ thông báo máy',
+    PaymentOrderVerificationSource.userConfirmed => 'Người dùng tự xác nhận',
+    PaymentOrderVerificationSource.verifiedByProvider => 'Ngân hàng xác thực',
+  };
+}
+
 /// Native In-App Dynamic VietQR Payment Collection Order ("Mã QR Thu Tiền Tự Động").
 /// Automatically transitions through `pending` -> `partial` -> `paid` (or `needsReview`)
 /// inside transactional verification when matching bank notifications arrive.
@@ -130,6 +154,7 @@ class PaymentOrderEntity extends Equatable {
   final String description;
   final String emvQrPayload;
   final PaymentOrderStatus status;
+  final PaymentOrderVerificationSource verificationSource;
   final String? matchedTransactionId;
   final List<String> matchedTransactionIds;
   final String? reviewReason;
@@ -153,6 +178,7 @@ class PaymentOrderEntity extends Equatable {
     required this.description,
     required this.emvQrPayload,
     this.status = PaymentOrderStatus.pending,
+    this.verificationSource = PaymentOrderVerificationSource.none,
     this.matchedTransactionId,
     this.matchedTransactionIds = const <String>[],
     this.reviewReason,
@@ -186,6 +212,7 @@ class PaymentOrderEntity extends Equatable {
     description,
     emvQrPayload,
     status,
+    verificationSource,
     matchedTransactionId,
     matchedTransactionIds,
     reviewReason,
