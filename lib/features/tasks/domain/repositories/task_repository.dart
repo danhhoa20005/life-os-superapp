@@ -2,6 +2,7 @@ import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/usecases/usecase.dart';
 import '../entities/task_entities.dart';
+import '../services/task_domain_policies.dart';
 
 abstract interface class TaskRepository {
   Stream<Result<List<TaskEntity>>> watchTasks({
@@ -20,6 +21,9 @@ abstract interface class TaskRepository {
     DateTime? dueAt,
     required TaskPriorityLevel priority,
     required TaskRecurrence recurrence,
+    TaskScope? scope,
+    String? operationId,
+    bool linkCalendarEvent = false,
   });
 
   Future<Result<void>> respondToTask({
@@ -50,6 +54,18 @@ abstract interface class TaskRepository {
     required String actorUserId,
     required TaskEntity task,
   });
+
+  Future<Result<int>> reassignTasksForDepartedMember({
+    required String actorUserId,
+    required String familyId,
+    required String departedUserId,
+    String? preferredFallbackAssigneeId,
+  });
+
+  Future<Result<void>> reorderTasks({
+    required String actorUserId,
+    required List<TaskEntity> reorderedTasks,
+  });
 }
 
 final class CreateTaskParams {
@@ -63,6 +79,9 @@ final class CreateTaskParams {
   final DateTime? dueAt;
   final TaskPriorityLevel priority;
   final TaskRecurrence recurrence;
+  final TaskScope? scope;
+  final String? operationId;
+  final bool linkCalendarEvent;
 
   const CreateTaskParams({
     required this.createdBy,
@@ -75,6 +94,9 @@ final class CreateTaskParams {
     this.dueAt,
     this.priority = TaskPriorityLevel.medium,
     this.recurrence = TaskRecurrence.none,
+    this.scope,
+    this.operationId,
+    this.linkCalendarEvent = false,
   });
 }
 
@@ -84,23 +106,40 @@ class CreateTaskUseCase implements UseCase<TaskEntity, CreateTaskParams> {
 
   @override
   Future<Result<TaskEntity>> call(CreateTaskParams params) async {
-    if (params.title.trim().length < 2) {
-      return const Err(
-        ValidationFailure(message: 'Tên công việc phải có ít nhất 2 ký tự.'),
-      );
-    }
-    return _repository.createTask(
+    final validatedRes = TaskCreationValidator.validate(
       createdBy: params.createdBy,
-      creatorName: params.creatorName,
-      familyId: params.familyId,
       assigneeId: params.assigneeId,
-      assigneeName: params.assigneeName,
-      title: params.title.trim(),
-      description: params.description?.trim(),
+      title: params.title,
+      description: params.description,
+      familyId: params.familyId,
+      explicitScope: params.scope,
       dueAt: params.dueAt,
-      priority: params.priority,
-      recurrence: params.recurrence,
+      operationId: params.operationId,
     );
+    switch (validatedRes) {
+      case Err(:final failure):
+        return Err(failure);
+      case Success(:final value):
+        return _repository.createTask(
+          createdBy: value.createdBy,
+          creatorName: params.creatorName.trim().isEmpty
+              ? 'Thành viên'
+              : params.creatorName.trim(),
+          familyId: value.familyId,
+          assigneeId: value.assigneeId,
+          assigneeName: params.assigneeName.trim().isEmpty
+              ? 'Thành viên'
+              : params.assigneeName.trim(),
+          title: value.title,
+          description: value.description,
+          dueAt: value.dueAt,
+          priority: params.priority,
+          recurrence: params.recurrence,
+          scope: value.scope,
+          operationId: value.operationId,
+          linkCalendarEvent: params.linkCalendarEvent,
+        );
+    }
   }
 }
 

@@ -2,6 +2,7 @@ import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/usecases/usecase.dart';
 import '../entities/calendar_entities.dart';
+import '../services/calendar_domain_policies.dart';
 
 abstract interface class CalendarRepository {
   Stream<Result<List<ManagedCalendarEntity>>> watchCalendars(String userId);
@@ -24,6 +25,17 @@ abstract interface class CalendarRepository {
     required ManagedCalendarEntity calendar,
   });
 
+  Future<Result<CalendarDeleteSagaReport>> deleteCalendarWithSaga({
+    required String userId,
+    required ManagedCalendarEntity calendar,
+    String? operationId,
+    bool disconnectLocalOnly = false,
+  });
+
+  Future<Result<List<CalendarDeleteSagaReport>>> retryPendingDeleteSagas({
+    required String userId,
+  });
+
   Stream<Result<List<CalendarEventEntity>>> watchEvents({
     required String userId,
     String? familyId,
@@ -43,6 +55,7 @@ abstract interface class CalendarRepository {
     required DateTime startsAt,
     required DateTime endsAt,
     bool isAllDay = false,
+    String timeZone = CalendarTimezoneEngine.defaultTimeZone,
     String? colorHex,
     int reminderMinutesBefore = 30,
     CalendarRecurrenceRule recurrence = CalendarRecurrenceRule.none,
@@ -60,6 +73,7 @@ abstract interface class CalendarRepository {
     required DateTime startsAt,
     required DateTime endsAt,
     bool? isAllDay,
+    String? timeZone,
     String? calendarId,
     String? colorHex,
     int? reminderMinutesBefore,
@@ -81,6 +95,17 @@ abstract interface class CalendarRepository {
     required String userId,
     required String userName,
     bool interactivePromptIfNeeded = true,
+    String? manualAccessTokenOverride,
+  });
+
+  Future<Result<void>> disconnectGoogleCalendar({
+    required String userId,
+    bool deletePulledLocalEvents = false,
+  });
+
+  Future<Result<GoogleCalendarSyncReport>> reconnectGoogleCalendar({
+    required String userId,
+    required String userName,
     String? manualAccessTokenOverride,
   });
 
@@ -140,6 +165,9 @@ final class CreateCalendarEventParams {
   final DateTime startsAt;
   final DateTime endsAt;
   final bool isAllDay;
+  final String timeZone;
+  final CalendarDateOnly? allDayStartDate;
+  final CalendarDateOnly? allDayEndDateExclusive;
   final String? colorHex;
   final int reminderMinutesBefore;
   final CalendarRecurrenceRule recurrence;
@@ -158,6 +186,9 @@ final class CreateCalendarEventParams {
     required this.startsAt,
     required this.endsAt,
     this.isAllDay = false,
+    this.timeZone = CalendarTimezoneEngine.defaultTimeZone,
+    this.allDayStartDate,
+    this.allDayEndDateExclusive,
     this.colorHex,
     this.reminderMinutesBefore = 30,
     this.recurrence = CalendarRecurrenceRule.none,
@@ -180,37 +211,45 @@ class CreateCalendarEventUseCase
         ValidationFailure(message: 'Tiêu đề sự kiện phải có ít nhất 2 ký tự.'),
       );
     }
-    if (params.endsAt.isBefore(params.startsAt)) {
-      return const Err(
-        ValidationFailure(
-          message: 'Thời gian kết thúc không được trước thời gian bắt đầu.',
-        ),
-      );
-    }
     if (params.visibility == CalendarEventVisibility.sharedEvent &&
         (params.familyId == null || params.familyId!.isEmpty)) {
       return const Err(
         ValidationFailure(message: 'Sự kiện lịch chung cần chọn hộ gia đình.'),
       );
     }
-    return _repository.createEvent(
-      userId: params.userId,
-      userName: params.userName,
-      calendarId: params.calendarId,
-      familyId: params.familyId,
-      visibility: params.visibility,
-      title: params.title.trim(),
-      description: params.description?.trim(),
-      location: params.location?.trim(),
+    final normalizedRes = CalendarTemporalValidator.validateAndNormalize(
       startsAt: params.startsAt,
       endsAt: params.endsAt,
       isAllDay: params.isAllDay,
-      colorHex: params.colorHex,
+      timeZone: params.timeZone,
+      explicitAllDayStartDate: params.allDayStartDate,
+      explicitAllDayEndDateExclusive: params.allDayEndDateExclusive,
       reminderMinutesBefore: params.reminderMinutesBefore,
-      recurrence: params.recurrence,
-      publishBusySlot: params.publishBusySlot,
-      syncToGoogle: params.syncToGoogle,
     );
+    switch (normalizedRes) {
+      case Err(:final failure):
+        return Err(failure);
+      case Success(:final value):
+        return _repository.createEvent(
+          userId: params.userId,
+          userName: params.userName,
+          calendarId: params.calendarId,
+          familyId: params.familyId,
+          visibility: params.visibility,
+          title: params.title.trim(),
+          description: params.description?.trim(),
+          location: params.location?.trim(),
+          startsAt: value.localStartsAt,
+          endsAt: value.localEndsAt,
+          isAllDay: value.isAllDay,
+          timeZone: value.timeZone,
+          colorHex: params.colorHex,
+          reminderMinutesBefore: params.reminderMinutesBefore,
+          recurrence: params.recurrence,
+          publishBusySlot: params.publishBusySlot,
+          syncToGoogle: params.syncToGoogle,
+        );
+    }
   }
 }
 
@@ -224,6 +263,7 @@ final class UpdateCalendarEventParams {
   final DateTime startsAt;
   final DateTime endsAt;
   final bool? isAllDay;
+  final String? timeZone;
   final String? calendarId;
   final String? colorHex;
   final int? reminderMinutesBefore;
@@ -241,6 +281,7 @@ final class UpdateCalendarEventParams {
     required this.startsAt,
     required this.endsAt,
     this.isAllDay,
+    this.timeZone,
     this.calendarId,
     this.colorHex,
     this.reminderMinutesBefore,
@@ -264,30 +305,41 @@ class UpdateCalendarEventUseCase
         ValidationFailure(message: 'Tiêu đề sự kiện phải có ít nhất 2 ký tự.'),
       );
     }
-    if (params.endsAt.isBefore(params.startsAt)) {
-      return const Err(
-        ValidationFailure(
-          message: 'Thời gian kết thúc không được trước thời gian bắt đầu.',
-        ),
-      );
-    }
-    return _repository.updateEvent(
-      userId: params.userId,
-      userName: params.userName,
-      existingEvent: params.existingEvent,
-      title: params.title.trim(),
-      description: params.description?.trim(),
-      location: params.location?.trim(),
+    final effectiveAllDay = params.isAllDay ?? params.existingEvent.isAllDay;
+    final effectiveTz = params.timeZone ?? params.existingEvent.timeZone;
+    final effectiveReminder =
+        params.reminderMinutesBefore ??
+        params.existingEvent.reminderMinutesBefore;
+    final normalizedRes = CalendarTemporalValidator.validateAndNormalize(
       startsAt: params.startsAt,
       endsAt: params.endsAt,
-      isAllDay: params.isAllDay,
-      calendarId: params.calendarId,
-      colorHex: params.colorHex,
-      reminderMinutesBefore: params.reminderMinutesBefore,
-      recurrence: params.recurrence,
-      publishBusySlot: params.publishBusySlot,
-      syncToGoogle: params.syncToGoogle,
+      isAllDay: effectiveAllDay,
+      timeZone: effectiveTz,
+      reminderMinutesBefore: effectiveReminder,
     );
+    switch (normalizedRes) {
+      case Err(:final failure):
+        return Err(failure);
+      case Success(:final value):
+        return _repository.updateEvent(
+          userId: params.userId,
+          userName: params.userName,
+          existingEvent: params.existingEvent,
+          title: params.title.trim(),
+          description: params.description?.trim(),
+          location: params.location?.trim(),
+          startsAt: value.localStartsAt,
+          endsAt: value.localEndsAt,
+          isAllDay: value.isAllDay,
+          timeZone: value.timeZone,
+          calendarId: params.calendarId,
+          colorHex: params.colorHex,
+          reminderMinutesBefore: params.reminderMinutesBefore,
+          recurrence: params.recurrence,
+          publishBusySlot: params.publishBusySlot,
+          syncToGoogle: params.syncToGoogle,
+        );
+    }
   }
 }
 

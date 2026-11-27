@@ -4,13 +4,13 @@ import 'package:intl/intl.dart';
 
 import '../../../../app/theme/app_colors.dart';
 import '../../../../app/theme/app_spacing.dart';
-import '../../../../core/utils/vietnamese_search_matcher.dart';
 import '../../../../core/widgets/lifeos_design_system.dart';
 import '../../../../core/widgets/status_widgets.dart';
 import '../../../authentication/presentation/bloc/auth_bloc.dart';
 import '../../../family/presentation/bloc/family_bloc.dart';
 import '../../domain/entities/task_entities.dart';
 import '../../domain/repositories/task_repository.dart';
+import '../../domain/services/task_domain_policies.dart';
 import '../bloc/task_bloc.dart';
 
 /// Screen 07: "Công việc / Phân công công việc" (`07_Phan_cong_cong_viec.png`).
@@ -130,21 +130,7 @@ class _UnifiedTasksBoardViewState extends State<UnifiedTasksBoardView> {
   }
 
   static bool _isSameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
-
-  static int _statusSortRank(TaskWorkflowStatus status) => switch (status) {
-    TaskWorkflowStatus.proposed => 0,
-    TaskWorkflowStatus.inProgress => 1,
-    TaskWorkflowStatus.accepted => 2,
-    TaskWorkflowStatus.done => 3,
-    TaskWorkflowStatus.declined => 4,
-  };
-
-  static int _prioritySortRank(TaskPriorityLevel p) => switch (p) {
-    TaskPriorityLevel.high => 0,
-    TaskPriorityLevel.medium => 1,
-    TaskPriorityLevel.low => 2,
-  };
+      TaskBoardEngine.isSameLocalDay(a, b);
 
   @override
   Widget build(BuildContext context) {
@@ -189,53 +175,29 @@ class _UnifiedTasksBoardViewState extends State<UnifiedTasksBoardView> {
             .where((t) => t.status == TaskWorkflowStatus.done)
             .length;
 
-        final q = _searchQuery.trim();
-        final filtered =
-            allTasks.where((t) {
-              if (_selectedAssigneeFilter != 'all' &&
-                  t.assigneeId != _selectedAssigneeFilter) {
-                return false;
-              }
-              if (q.isNotEmpty) {
-                final matches = VietnameseSearchMatcher.matchesAny(q, [
-                  t.title,
-                  t.description,
-                  t.assigneeName,
-                  t.creatorName,
-                ]);
-                if (!matches) return false;
-              }
-              return switch (_statusFilter) {
-                'open' =>
-                  t.status == TaskWorkflowStatus.proposed ||
-                      t.status == TaskWorkflowStatus.accepted ||
-                      t.status == TaskWorkflowStatus.inProgress,
-                'today' =>
-                  t.status != TaskWorkflowStatus.done &&
-                      t.status != TaskWorkflowStatus.declined &&
-                      t.dueAt != null &&
-                      _isSameDay(t.dueAt!, now),
-                'overdue' =>
-                  t.status != TaskWorkflowStatus.done &&
-                      t.status != TaskWorkflowStatus.declined &&
-                      t.dueAt != null &&
-                      t.dueAt!.isBefore(now),
-                'done' => t.status == TaskWorkflowStatus.done,
-                _ => true,
-              };
-            }).toList()..sort((a, b) {
-              final sr = _statusSortRank(
-                a.status,
-              ).compareTo(_statusSortRank(b.status));
-              if (sr != 0) return sr;
-              final pr = _prioritySortRank(
-                a.priority,
-              ).compareTo(_prioritySortRank(b.priority));
-              if (pr != 0) return pr;
-              final aDue = a.dueAt ?? DateTime(2099);
-              final bDue = b.dueAt ?? DateTime(2099);
-              return aDue.compareTo(bDue);
-            });
+        final filtered = TaskBoardEngine.filterSearchAndSort(
+          allTasks,
+          assigneeFilter: _selectedAssigneeFilter,
+          statusFilter: _statusFilter,
+          searchQuery: _searchQuery,
+          referenceNow: now,
+        );
+
+        final assigneeChoices = <({String id, String name})>[];
+        final seenAssigneeIds = <String>{};
+        if (members.length > 1) {
+          for (final m in members) {
+            if (seenAssigneeIds.add(m.userId)) {
+              assigneeChoices.add((id: m.userId, name: m.fullName));
+            }
+          }
+        } else {
+          for (final t in allTasks) {
+            if (t.assigneeId.isNotEmpty && seenAssigneeIds.add(t.assigneeId)) {
+              assigneeChoices.add((id: t.assigneeId, name: t.assigneeName));
+            }
+          }
+        }
 
         final filterOptions = <(String key, String label, int? badge)>[
           ('all', 'Tất cả', null),
@@ -485,8 +447,8 @@ class _UnifiedTasksBoardViewState extends State<UnifiedTasksBoardView> {
                   ],
                 ),
 
-                // 3. Family Member Filter Strip (ONLY shown when family has >= 2 members!)
-                if (members.length > 1) ...[
+                // 3. Family Member Filter Strip (shown when family or tasks span >= 2 assignees)
+                if (assigneeChoices.length > 1) ...[
                   const SizedBox(height: 8),
                   SingleChildScrollView(
                     scrollDirection: Axis.horizontal,
@@ -514,17 +476,17 @@ class _UnifiedTasksBoardViewState extends State<UnifiedTasksBoardView> {
                               ),
                             ),
                           ),
-                        ...members
-                            .where((m) => m.userId != user?.id)
+                        ...assigneeChoices
+                            .where((m) => m.id != user?.id)
                             .map(
                               (m) => Padding(
                                 padding: const EdgeInsets.only(right: 6),
                                 child: ChoiceChip(
-                                  label: Text(m.fullName),
-                                  selected: _selectedAssigneeFilter == m.userId,
+                                  label: Text(m.name),
+                                  selected: _selectedAssigneeFilter == m.id,
                                   visualDensity: VisualDensity.compact,
                                   onSelected: (_) => setState(
-                                    () => _selectedAssigneeFilter = m.userId,
+                                    () => _selectedAssigneeFilter = m.id,
                                   ),
                                 ),
                               ),
@@ -620,27 +582,82 @@ class _UnifiedTasksBoardViewState extends State<UnifiedTasksBoardView> {
                             .registerSnapshot(filtered.map((t) => t.id));
                         return Column(
                           mainAxisSize: MainAxisSize.min,
-                          children: filtered
-                              .map(
-                                (task) => Padding(
-                                  key: ValueKey('task_pad_${task.id}'),
-                                  padding: const EdgeInsets.only(bottom: 10),
-                                  child: LifeOsAnimatedItemEntrance(
-                                    key: ValueKey('task_entrance_${task.id}'),
-                                    itemId: task.id,
-                                    animateOnMount: newTaskIds.contains(
-                                      task.id,
+                          children: [
+                            for (var idx = 0; idx < filtered.length; idx++)
+                              Builder(
+                                builder: (_) {
+                                  final task = filtered[idx];
+                                  final bucket = TaskBoardEngine.classifyBucket(
+                                    task,
+                                    now,
+                                  );
+                                  final canMoveUp =
+                                      idx > 0 &&
+                                      TaskBoardEngine.classifyBucket(
+                                            filtered[idx - 1],
+                                            now,
+                                          ) ==
+                                          bucket;
+                                  final canMoveDown =
+                                      idx + 1 < filtered.length &&
+                                      TaskBoardEngine.classifyBucket(
+                                            filtered[idx + 1],
+                                            now,
+                                          ) ==
+                                          bucket;
+                                  return Padding(
+                                    key: ValueKey('task_pad_${task.id}'),
+                                    padding: const EdgeInsets.only(bottom: 10),
+                                    child: LifeOsAnimatedItemEntrance(
+                                      key: ValueKey('task_entrance_${task.id}'),
+                                      itemId: task.id,
+                                      animateOnMount: newTaskIds.contains(
+                                        task.id,
+                                      ),
+                                      child: _UnifiedTaskRowCard(
+                                        task: task,
+                                        currentUserId: widget.userId,
+                                        referenceNow: now,
+                                        showAssignee:
+                                            assigneeChoices.length > 1,
+                                        onMoveUp: canMoveUp
+                                            ? () {
+                                                final reordered =
+                                                    TaskBoardEngine.reorderWithinList(
+                                                      orderedTasks: filtered,
+                                                      oldIndex: idx,
+                                                      newIndex: idx - 1,
+                                                    );
+                                                context.read<TaskBloc>().add(
+                                                  TaskReordered(
+                                                    actorUserId: widget.userId,
+                                                    reorderedTasks: reordered,
+                                                  ),
+                                                );
+                                              }
+                                            : null,
+                                        onMoveDown: canMoveDown
+                                            ? () {
+                                                final reordered =
+                                                    TaskBoardEngine.reorderWithinList(
+                                                      orderedTasks: filtered,
+                                                      oldIndex: idx,
+                                                      newIndex: idx + 2,
+                                                    );
+                                                context.read<TaskBloc>().add(
+                                                  TaskReordered(
+                                                    actorUserId: widget.userId,
+                                                    reorderedTasks: reordered,
+                                                  ),
+                                                );
+                                              }
+                                            : null,
+                                      ),
                                     ),
-                                    child: _UnifiedTaskRowCard(
-                                      task: task,
-                                      currentUserId: widget.userId,
-                                      referenceNow: now,
-                                      showAssignee: members.length > 1,
-                                    ),
-                                  ),
-                                ),
-                              )
-                              .toList(),
+                                  );
+                                },
+                              ),
+                          ],
                         );
                       },
                     ),
@@ -752,12 +769,16 @@ class _UnifiedTaskRowCard extends StatelessWidget {
   final String currentUserId;
   final DateTime referenceNow;
   final bool showAssignee;
+  final VoidCallback? onMoveUp;
+  final VoidCallback? onMoveDown;
 
   const _UnifiedTaskRowCard({
     required this.task,
     required this.currentUserId,
     required this.referenceNow,
     this.showAssignee = false,
+    this.onMoveUp,
+    this.onMoveDown,
   });
 
   static final DateFormat _hmFmt = DateFormat('HH:mm');
@@ -858,14 +879,18 @@ class _UnifiedTaskRowCard extends StatelessWidget {
                           ),
                         );
                       } else {
-                        context.read<TaskBloc>().add(
-                          TaskStatusChanged(
-                            actorUserId: currentUserId,
-                            task: task,
-                            nextStatus: TaskWorkflowStatus.done,
-                          ),
+                        LifeOsTopToast.show(
+                          context,
+                          'Đang chờ ${task.assigneeName} xác nhận nhận việc.',
+                          kind: LifeOsToastKind.info,
                         );
                       }
+                    } else if (isDeclined) {
+                      LifeOsTopToast.show(
+                        context,
+                        'Công việc đã từ chối/hủy — không thể đánh dấu hoàn thành.',
+                        kind: LifeOsToastKind.warning,
+                      );
                     } else {
                       context.read<TaskBloc>().add(
                         TaskStatusChanged(
@@ -1082,6 +1107,14 @@ class _UnifiedTaskRowCard extends StatelessWidget {
                       );
                       return;
                     }
+                    if (action == 'moveUp') {
+                      onMoveUp?.call();
+                      return;
+                    }
+                    if (action == 'moveDown') {
+                      onMoveDown?.call();
+                      return;
+                    }
                     if (action == 'delete') {
                       final ok = await showDestructiveConfirmDialog(
                         context: context,
@@ -1131,12 +1164,22 @@ class _UnifiedTaskRowCard extends StatelessWidget {
                       value: 'edit',
                       child: Text('Sửa công việc'),
                     ),
-                    if (!isDone)
+                    if (onMoveUp != null)
+                      const PopupMenuItem(
+                        value: 'moveUp',
+                        child: Text('Đưa lên trên'),
+                      ),
+                    if (onMoveDown != null)
+                      const PopupMenuItem(
+                        value: 'moveDown',
+                        child: Text('Đưa xuống dưới'),
+                      ),
+                    if (!isDone && !isDeclined)
                       const PopupMenuItem(
                         value: 'inProgress',
                         child: Text('Chuyển sang Đang làm'),
                       ),
-                    if (!isDone)
+                    if (!isDone && !isDeclined && !isPending)
                       const PopupMenuItem(
                         value: 'done',
                         child: Text('Đánh dấu Đã xong'),
@@ -1146,7 +1189,7 @@ class _UnifiedTaskRowCard extends StatelessWidget {
                         value: 'reopen',
                         child: Text('Mở lại công việc'),
                       ),
-                    if (!isDone)
+                    if (!isDone && !isDeclined)
                       const PopupMenuItem(
                         value: 'decline',
                         child: Text('Từ chối việc này'),
@@ -1386,11 +1429,19 @@ class _UnifiedCreateTaskDialogState extends State<_UnifiedCreateTaskDialog> {
   late DateTime _tomorrowMorning;
   late String _duePreset;
   DateTime? _selectedDueAt;
+  bool _isPrivateTask = false;
+  late final String _submitOperationId;
+  bool _isSubmitting = false;
 
   @override
   void initState() {
     super.initState();
     final existing = widget.existingTask;
+    _submitOperationId =
+        'taskop_${DateTime.now().microsecondsSinceEpoch}_${widget.userId}';
+    _isPrivateTask =
+        existing?.isPersonal ??
+        (widget.familyId == null || widget.familyId!.isEmpty);
     _assigneeId = existing != null && existing.assigneeId.isNotEmpty
         ? existing.assigneeId
         : widget.userId;
@@ -1573,7 +1624,41 @@ class _UnifiedCreateTaskDialogState extends State<_UnifiedCreateTaskDialog> {
                 ),
               ],
             ),
-            if (widget.members.length > 1) ...[
+            if (widget.existingTask == null &&
+                widget.familyId != null &&
+                widget.familyId!.isNotEmpty) ...[
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                'Phạm vi công việc',
+                style: Theme.of(context).textTheme.labelLarge,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  ChoiceChip(
+                    key: const Key('task_scope_shared'),
+                    label: const Text('Chia sẻ gia đình'),
+                    selected: !_isPrivateTask,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() => _isPrivateTask = false),
+                  ),
+                  ChoiceChip(
+                    key: const Key('task_scope_private'),
+                    label: const Text('Riêng tư (chỉ tôi)'),
+                    selected: _isPrivateTask,
+                    visualDensity: VisualDensity.compact,
+                    onSelected: (_) => setState(() {
+                      _isPrivateTask = true;
+                      _assigneeId = widget.userId;
+                      _assigneeName = widget.userName;
+                    }),
+                  ),
+                ],
+              ),
+            ],
+            if (!_isPrivateTask && widget.members.length > 1) ...[
               const SizedBox(height: AppSpacing.md),
               DropdownButtonFormField<String>(
                 isExpanded: true,
@@ -1650,48 +1735,61 @@ class _UnifiedCreateTaskDialogState extends State<_UnifiedCreateTaskDialog> {
         ),
         FilledButton.icon(
           key: const Key('submit_create_task_button'),
-          onPressed: () {
-            if (_titleCtrl.text.trim().length < 2) {
-              LifeOsTopToast.show(
-                context,
-                'Hãy nhập tên công việc (ít nhất 2 ký tự).',
-                kind: LifeOsToastKind.warning,
-              );
-              return;
-            }
-            if (widget.existingTask != null) {
-              widget.taskBloc.add(
-                TaskUpdated(
-                  actorUserId: widget.userId,
-                  task: widget.existingTask!,
-                  title: _titleCtrl.text,
-                  description: _descCtrl.text,
-                  dueAt: _selectedDueAt,
-                  clearDueAt: _selectedDueAt == null,
-                  priority: _priority,
-                  recurrence: _recurrence,
-                ),
-              );
-            } else {
-              widget.taskBloc.add(
-                TaskCreateSubmitted(
-                  CreateTaskParams(
-                    createdBy: widget.userId,
-                    creatorName: widget.userName,
-                    familyId: widget.familyId,
-                    assigneeId: _assigneeId,
-                    assigneeName: _assigneeName,
-                    title: _titleCtrl.text,
-                    description: _descCtrl.text,
-                    dueAt: _selectedDueAt,
-                    priority: _priority,
-                    recurrence: _recurrence,
-                  ),
-                ),
-              );
-            }
-            Navigator.of(context).pop();
-          },
+          onPressed: _isSubmitting
+              ? null
+              : () {
+                  if (_titleCtrl.text.trim().length < 2) {
+                    LifeOsTopToast.show(
+                      context,
+                      'Hãy nhập tên công việc (ít nhất 2 ký tự).',
+                      kind: LifeOsToastKind.warning,
+                    );
+                    return;
+                  }
+                  setState(() => _isSubmitting = true);
+                  if (widget.existingTask != null) {
+                    widget.taskBloc.add(
+                      TaskUpdated(
+                        actorUserId: widget.userId,
+                        task: widget.existingTask!,
+                        title: _titleCtrl.text,
+                        description: _descCtrl.text,
+                        dueAt: _selectedDueAt,
+                        clearDueAt: _selectedDueAt == null,
+                        priority: _priority,
+                        recurrence: _recurrence,
+                      ),
+                    );
+                  } else {
+                    final isPrivate =
+                        _isPrivateTask ||
+                        widget.familyId == null ||
+                        widget.familyId!.isEmpty;
+                    widget.taskBloc.add(
+                      TaskCreateSubmitted(
+                        CreateTaskParams(
+                          createdBy: widget.userId,
+                          creatorName: widget.userName,
+                          familyId: isPrivate ? null : widget.familyId,
+                          assigneeId: isPrivate ? widget.userId : _assigneeId,
+                          assigneeName: isPrivate
+                              ? widget.userName
+                              : _assigneeName,
+                          title: _titleCtrl.text,
+                          description: _descCtrl.text,
+                          dueAt: _selectedDueAt,
+                          priority: _priority,
+                          recurrence: _recurrence,
+                          scope: isPrivate
+                              ? TaskScope.privateTask
+                              : TaskScope.sharedTask,
+                          operationId: _submitOperationId,
+                        ),
+                      ),
+                    );
+                  }
+                  Navigator.of(context).pop();
+                },
           icon: const Icon(Icons.check_rounded, size: 18),
           label: Text(
             widget.existingTask != null ? 'Cập nhật việc' : 'Lưu công việc',

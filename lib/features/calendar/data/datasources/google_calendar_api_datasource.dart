@@ -2,12 +2,14 @@ import 'dart:convert';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:http/http.dart' as http;
 
 import '../../../../app/config/firebase_config.dart';
 import '../../../../core/error/app_exception.dart';
 import '../../domain/entities/calendar_entities.dart';
+import '../../domain/services/calendar_domain_policies.dart';
 
 class GoogleCalendarRemoteItem {
   final String googleEventId;
@@ -19,6 +21,8 @@ class GoogleCalendarRemoteItem {
   final DateTime startsAt;
   final DateTime endsAt;
   final bool isAllDay;
+  final String? allDayStartDate;
+  final String? allDayEndDateExclusive;
   final String timeZone;
   final CalendarRecurrenceRule recurrence;
   final int reminderMinutesBefore;
@@ -34,6 +38,8 @@ class GoogleCalendarRemoteItem {
     required this.startsAt,
     required this.endsAt,
     required this.isAllDay,
+    this.allDayStartDate,
+    this.allDayEndDateExclusive,
     required this.timeZone,
     required this.recurrence,
     required this.reminderMinutesBefore,
@@ -71,6 +77,7 @@ class GoogleCalendarApiDataSource {
   final GoogleCalendarTokenProvider? _tokenProviderOverride;
 
   String? _cachedAccessToken;
+  String? _cachedTokenOwnerId;
   DateTime? _cachedTokenExpiresAt;
 
   GoogleCalendarApiDataSource({
@@ -80,23 +87,77 @@ class GoogleCalendarApiDataSource {
   }) : _httpClient = httpClient ?? http.Client(),
        _tokenProviderOverride = tokenProviderOverride;
 
+  /// Redacts OAuth access/refresh tokens, Bearer headers, and query credentials
+  /// so sensitive secrets never leak into logs, Firestore, backups, or UI errors.
+  static String redactSensitiveTokens(String raw) {
+    var out = raw;
+    out = out.replaceAll(RegExp(r'ya29\.[A-Za-z0-9._-]+'), '[REDACTED_TOKEN]');
+    out = out.replaceAll(RegExp(r'1//[A-Za-z0-9._-]+'), '[REDACTED_REFRESH]');
+    out = out.replaceAll(
+      RegExp(r'Bearer\s+[A-Za-z0-9._~+/-]+=*', caseSensitive: false),
+      'Bearer [REDACTED]',
+    );
+    out = out.replaceAll(
+      RegExp(
+        r'(access_token|refresh_token|client_secret|id_token)\s*[:=]\s*[^\s,&"}]+',
+        caseSensitive: false,
+      ),
+      r'$1=[REDACTED]',
+    );
+    return out;
+  }
+
+  @override
+  String toString() =>
+      'GoogleCalendarApiDataSource(hasAuthorizedToken: $hasAuthorizedToken, '
+      'scopes: $calendarScopes)';
+
   bool get hasAuthorizedToken =>
       _cachedAccessToken != null &&
       _cachedAccessToken!.isNotEmpty &&
       (_cachedTokenExpiresAt == null ||
           DateTime.now().isBefore(_cachedTokenExpiresAt!));
 
-  void cacheManualAccessToken(String token) {
+  void cacheManualAccessToken(String token, {String? ownerId}) {
     _cachedAccessToken = token.trim();
+    _cachedTokenOwnerId = ownerId?.trim();
     _cachedTokenExpiresAt = DateTime.now().add(const Duration(minutes: 50));
+  }
+
+  Future<void> revokeAndDisconnect({String? ownerId}) async {
+    final prev = _cachedAccessToken;
+    _cachedAccessToken = null;
+    _cachedTokenOwnerId = null;
+    _cachedTokenExpiresAt = null;
+    if (prev != null &&
+        prev.isNotEmpty &&
+        !kIsWeb &&
+        FirebaseConfig.isGoogleSignInInitialized) {
+      try {
+        await GoogleSignIn.instance.authorizationClient.clearAuthorizationToken(
+          accessToken: prev,
+        );
+      } catch (_) {}
+    }
   }
 
   Future<String> acquireAccessToken({
     bool interactive = true,
     String? manualTokenOverride,
+    String? ownerId,
   }) async {
+    final normalizedOwner = ownerId?.trim();
+    if (normalizedOwner != null &&
+        normalizedOwner.isNotEmpty &&
+        _cachedTokenOwnerId != null &&
+        _cachedTokenOwnerId != normalizedOwner) {
+      _cachedAccessToken = null;
+      _cachedTokenExpiresAt = null;
+      _cachedTokenOwnerId = null;
+    }
+
     if (manualTokenOverride != null && manualTokenOverride.trim().isNotEmpty) {
-      cacheManualAccessToken(manualTokenOverride);
+      cacheManualAccessToken(manualTokenOverride, ownerId: normalizedOwner);
       return _cachedAccessToken!;
     }
 
@@ -108,7 +169,7 @@ class GoogleCalendarApiDataSource {
     if (overrideProvider != null) {
       final provided = await overrideProvider(interactive: interactive);
       if (provided != null && provided.isNotEmpty) {
-        cacheManualAccessToken(provided);
+        cacheManualAccessToken(provided, ownerId: normalizedOwner);
         return provided;
       }
       throw const AppException(
@@ -128,7 +189,7 @@ class GoogleCalendarApiDataSource {
       if (authHeader.startsWith('Bearer ')) {
         final token = authHeader.substring(7).trim();
         if (token.isNotEmpty) {
-          cacheManualAccessToken(token);
+          cacheManualAccessToken(token, ownerId: normalizedOwner);
           return token;
         }
       }
@@ -136,7 +197,7 @@ class GoogleCalendarApiDataSource {
         final authz = await GoogleSignIn.instance.authorizationClient
             .authorizeScopes(calendarScopes);
         if (authz.accessToken.isNotEmpty) {
-          cacheManualAccessToken(authz.accessToken);
+          cacheManualAccessToken(authz.accessToken, ownerId: normalizedOwner);
           return authz.accessToken;
         }
       }
@@ -151,6 +212,16 @@ class GoogleCalendarApiDataSource {
         code: 'GCAL_OAUTH_CONFIG',
         message:
             'Cần hoàn tất OAuth SHA-1 trên Firebase Cloud hoặc nhập OAuth Access Token để đồng bộ Google Calendar (${e.code.name}).',
+      );
+    } on MissingPluginException {
+      throw const AppException(
+        code: 'AUTH_REQUIRED',
+        message: 'Chưa cấp quyền kết nối Google Calendar.',
+      );
+    } on UnimplementedError {
+      throw const AppException(
+        code: 'AUTH_REQUIRED',
+        message: 'Chưa cấp quyền kết nối Google Calendar.',
       );
     }
 
@@ -172,6 +243,7 @@ class GoogleCalendarApiDataSource {
   ) async {
     if (statusCode == 401) {
       _cachedAccessToken = null;
+      _cachedTokenOwnerId = null;
       _cachedTokenExpiresAt = null;
       if (!kIsWeb && FirebaseConfig.isGoogleSignInInitialized) {
         try {
@@ -182,47 +254,72 @@ class GoogleCalendarApiDataSource {
     }
   }
 
-  /// `GET /users/me/calendarList` — includes BOTH writable AND read-only calendars (holidays, shared schedules).
+  /// `GET /users/me/calendarList` — includes BOTH writable AND read-only calendars,
+  /// paginated across `nextPageToken` pages with infinite-loop protection.
   Future<List<ManagedCalendarEntity>> listCalendars({
     required String accessToken,
     required String ownerId,
   }) async {
-    final uri = Uri.parse('$baseUrl/users/me/calendarList');
-    final resp = await _httpClient.get(uri, headers: _headers(accessToken));
-    await _invalidateIfUnauthorized(resp.statusCode, accessToken);
-    if (resp.statusCode != 200) {
-      throw AppException(
-        code: 'GCAL_API_ERROR',
-        message: 'Google CalendarList trả mã lỗi HTTP ${resp.statusCode}.',
-      );
-    }
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    final rawItems = (data['items'] as List<dynamic>?) ?? const <dynamic>[];
     final result = <ManagedCalendarEntity>[];
+    final seenPageTokens = <String>{};
+    String? pageToken;
+    var pages = 0;
 
-    for (final item in rawItems) {
-      if (item is! Map<String, dynamic>) continue;
-      final gId = (item['id'] as String?) ?? '';
-      if (gId.isEmpty) continue;
-      final isPrimary = (item['primary'] as bool?) ?? false;
-      final accessRole = ((item['accessRole'] as String?) ?? 'writer').trim();
-      final isReadOnly =
-          accessRole == 'reader' || accessRole == 'freeBusyReader';
-      result.add(
-        ManagedCalendarEntity(
-          id: isPrimary ? 'primary' : _sanitizeDocId(gId),
-          ownerId: ownerId,
-          summary: (item['summary'] as String?) ?? 'Lịch Google',
-          description: item['description'] as String?,
-          timeZone: (item['timeZone'] as String?) ?? 'Asia/Ho_Chi_Minh',
-          colorHex: (item['backgroundColor'] as String?) ?? '#0B7A2A',
-          isPrimary: isPrimary,
-          isSelected: (item['selected'] as bool?) ?? true,
-          isReadOnly: isReadOnly,
-          source: CalendarProviderSource.googleCalendar,
-          googleCalendarId: gId,
-        ),
+    while (pages < 50) {
+      pages++;
+      final uri = Uri.parse('$baseUrl/users/me/calendarList').replace(
+        queryParameters: <String, String>{
+          'maxResults': '250',
+          if (pageToken != null && pageToken.isNotEmpty) 'pageToken': pageToken,
+        },
       );
+      final resp = await _httpClient.get(uri, headers: _headers(accessToken));
+      await _invalidateIfUnauthorized(resp.statusCode, accessToken);
+      if (resp.statusCode != 200) {
+        throw AppException(
+          code: 'GCAL_API_ERROR',
+          message: redactSensitiveTokens(
+            'Google CalendarList trả mã lỗi HTTP ${resp.statusCode}.',
+          ),
+        );
+      }
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final rawItems = (data['items'] as List<dynamic>?) ?? const <dynamic>[];
+
+      for (final item in rawItems) {
+        if (item is! Map<String, dynamic>) continue;
+        final gId = (item['id'] as String?) ?? '';
+        if (gId.isEmpty) continue;
+        final isPrimary = (item['primary'] as bool?) ?? false;
+        final accessRole = ((item['accessRole'] as String?) ?? 'writer').trim();
+        final isReadOnly =
+            accessRole == 'reader' || accessRole == 'freeBusyReader';
+        result.add(
+          ManagedCalendarEntity(
+            id: isPrimary ? 'primary' : _sanitizeDocId(gId),
+            ownerId: ownerId,
+            summary: (item['summary'] as String?) ?? 'Lịch Google',
+            description: item['description'] as String?,
+            timeZone: CalendarTimezoneEngine.normalizeTimeZone(
+              item['timeZone'] as String?,
+            ),
+            colorHex: (item['backgroundColor'] as String?) ?? '#0B7A2A',
+            isPrimary: isPrimary,
+            isSelected: (item['selected'] as bool?) ?? true,
+            isReadOnly: isReadOnly,
+            source: CalendarProviderSource.googleCalendar,
+            googleCalendarId: gId,
+          ),
+        );
+      }
+
+      final nextToken = data['nextPageToken'] as String?;
+      if (nextToken == null ||
+          nextToken.isEmpty ||
+          !seenPageTokens.add(nextToken)) {
+        break;
+      }
+      pageToken = nextToken;
     }
     return result;
   }
@@ -287,43 +384,55 @@ class GoogleCalendarApiDataSource {
     );
   }
 
+  bool _lastDeleteCalendarWasNotFound = false;
+
+  bool get lastDeleteCalendarWasNotFound => _lastDeleteCalendarWasNotFound;
+
   /// `DELETE /calendars/{calendarId}`
   Future<void> deleteSecondaryCalendar({
     required String accessToken,
     required String googleCalendarId,
   }) async {
+    _lastDeleteCalendarWasNotFound = false;
     if (googleCalendarId == 'primary') return;
     final resp = await _httpClient.delete(
       Uri.parse('$baseUrl/calendars/${Uri.encodeComponent(googleCalendarId)}'),
       headers: _headers(accessToken),
     );
     await _invalidateIfUnauthorized(resp.statusCode, accessToken);
-    if (resp.statusCode != 204 &&
-        resp.statusCode != 200 &&
-        resp.statusCode != 404 &&
-        resp.statusCode != 410) {
+    if (resp.statusCode == 404 || resp.statusCode == 410) {
+      _lastDeleteCalendarWasNotFound = true;
+      return;
+    }
+    if (resp.statusCode != 204 && resp.statusCode != 200) {
       throw AppException(
         code: 'GCAL_DELETE_CALENDAR_ERROR',
-        message:
-            'Không thể xóa bộ lịch trên Google Calendar (HTTP ${resp.statusCode}).',
+        message: redactSensitiveTokens(
+          'Không thể xóa bộ lịch trên Google Calendar (HTTP ${resp.statusCode}).',
+        ),
       );
     }
   }
 
-  /// `GET /calendars/{calendarId}/events` with incremental `syncToken` and automatic `410 Gone` recovery.
+  /// `GET /calendars/{calendarId}/events` with incremental `syncToken` and
+  /// single-retry recovery for `410 Gone` or invalid `syncToken` (`400`).
   Future<GoogleCalendarEventsDeltaPage> listEventsDelta({
     required String accessToken,
     required String googleCalendarId,
     String? syncToken,
     DateTime? fullSyncTimeMin,
+    bool isResyncRetry = false,
   }) async {
     final encodedCalId = Uri.encodeComponent(googleCalendarId);
     final collected = <GoogleCalendarRemoteItem>[];
+    final seenPageTokens = <String>{};
     String? pageToken;
     String? nextSyncToken;
     final usingIncremental = syncToken != null && syncToken.trim().isNotEmpty;
+    var pages = 0;
 
-    while (true) {
+    while (pages < 200) {
+      pages++;
       final query = <String, String>{
         'singleEvents': 'false',
         'showDeleted': 'true',
@@ -346,21 +455,26 @@ class GoogleCalendarApiDataSource {
       final resp = await _httpClient.get(uri, headers: _headers(accessToken));
       await _invalidateIfUnauthorized(resp.statusCode, accessToken);
 
-      // Official Google Calendar API spec: HTTP 410 Gone means syncToken expired -> full resync!
-      if (resp.statusCode == 410 && usingIncremental) {
+      // Google Calendar API spec: HTTP 410 Gone (or 400 invalid syncToken)
+      // means syncToken expired/corrupted -> reset syncToken and perform ONE full resync!
+      if ((resp.statusCode == 410 || resp.statusCode == 400) &&
+          usingIncremental &&
+          !isResyncRetry) {
         return listEventsDelta(
           accessToken: accessToken,
           googleCalendarId: googleCalendarId,
           syncToken: null,
           fullSyncTimeMin: fullSyncTimeMin,
+          isResyncRetry: true,
         );
       }
 
       if (resp.statusCode != 200) {
         throw AppException(
           code: 'GCAL_LIST_EVENTS_ERROR',
-          message:
-              'Lỗi đồng bộ danh sách sự kiện Google Calendar (HTTP ${resp.statusCode}).',
+          message: redactSensitiveTokens(
+            'Lỗi đồng bộ danh sách sự kiện Google Calendar (HTTP ${resp.statusCode}).',
+          ),
         );
       }
 
@@ -374,9 +488,14 @@ class GoogleCalendarApiDataSource {
         }
       }
 
-      pageToken = jsonMap['nextPageToken'] as String?;
+      final nextToken = jsonMap['nextPageToken'] as String?;
       nextSyncToken = jsonMap['nextSyncToken'] as String? ?? nextSyncToken;
-      if (pageToken == null || pageToken.isEmpty) break;
+      if (nextToken == null ||
+          nextToken.isEmpty ||
+          !seenPageTokens.add(nextToken)) {
+        break;
+      }
+      pageToken = nextToken;
     }
 
     return GoogleCalendarEventsDeltaPage(
@@ -450,8 +569,9 @@ class GoogleCalendarApiDataSource {
     );
   }
 
-  /// `DELETE /calendars/{calendarId}/events/{eventId}`
-  Future<void> deleteEvent({
+  /// `DELETE /calendars/{calendarId}/events/{eventId}` returning idempotent status.
+  /// HTTP 404 / 410 are treated as already deleted (`alreadyNotFound: true`).
+  Future<({bool deleted, bool alreadyNotFound})> deleteEventWithStatus({
     required String accessToken,
     required String googleCalendarId,
     required String googleEventId,
@@ -463,43 +583,55 @@ class GoogleCalendarApiDataSource {
       headers: _headers(accessToken),
     );
     await _invalidateIfUnauthorized(resp.statusCode, accessToken);
-    if (resp.statusCode != 204 &&
-        resp.statusCode != 200 &&
-        resp.statusCode != 404 &&
-        resp.statusCode != 410) {
-      throw AppException(
-        code: 'GCAL_DELETE_EVENT_ERROR',
-        message:
-            'Không thể xóa sự kiện trên Google Calendar (HTTP ${resp.statusCode}).',
-      );
+    if (resp.statusCode == 404 || resp.statusCode == 410) {
+      return (deleted: true, alreadyNotFound: true);
     }
+    if (resp.statusCode == 204 || resp.statusCode == 200) {
+      return (deleted: true, alreadyNotFound: false);
+    }
+    throw AppException(
+      code: 'GCAL_DELETE_EVENT_ERROR',
+      message: redactSensitiveTokens(
+        'Không thể xóa sự kiện trên Google Calendar (HTTP ${resp.statusCode}).',
+      ),
+    );
+  }
+
+  /// `DELETE /calendars/{calendarId}/events/{eventId}`
+  Future<void> deleteEvent({
+    required String accessToken,
+    required String googleCalendarId,
+    required String googleEventId,
+  }) async {
+    await deleteEventWithStatus(
+      accessToken: accessToken,
+      googleCalendarId: googleCalendarId,
+      googleEventId: googleEventId,
+    );
   }
 
   static Map<String, dynamic> _toGoogleEventPayload(CalendarEventEntity ev) {
     final rrule = ev.recurrence.toRruleString();
+    final safeTz = CalendarTimezoneEngine.normalizeTimeZone(ev.timeZone);
     final Map<String, dynamic> startObj;
     final Map<String, dynamic> endObj;
 
     if (ev.isAllDay) {
-      final startDay = DateTime(
-        ev.startsAt.year,
-        ev.startsAt.month,
-        ev.startsAt.day,
-      );
-      var endDay = DateTime(ev.endsAt.year, ev.endsAt.month, ev.endsAt.day);
-      if (!endDay.isAfter(startDay)) {
-        endDay = startDay.add(const Duration(days: 1));
-      }
-      startObj = <String, dynamic>{'date': _formatYmd(startDay)};
-      endObj = <String, dynamic>{'date': _formatYmd(endDay)};
+      final startDate =
+          ev.effectiveAllDayStartDate ??
+          CalendarDateOnly.fromDateTime(ev.startsAt);
+      final endDate =
+          ev.effectiveAllDayEndDateExclusive ?? startDate.addDays(1);
+      startObj = <String, dynamic>{'date': startDate.toIsoDateString()};
+      endObj = <String, dynamic>{'date': endDate.toIsoDateString()};
     } else {
       startObj = <String, dynamic>{
         'dateTime': ev.startsAt.toUtc().toIso8601String(),
-        'timeZone': ev.timeZone,
+        'timeZone': safeTz,
       };
       endObj = <String, dynamic>{
         'dateTime': ev.endsAt.toUtc().toIso8601String(),
-        'timeZone': ev.timeZone,
+        'timeZone': safeTz,
       };
     }
 
@@ -528,11 +660,11 @@ class GoogleCalendarApiDataSource {
     if (gId.isEmpty) return null;
     final status = (raw['status'] as String?) ?? 'confirmed';
     final updatedAt =
-        DateTime.tryParse((raw['updated'] ?? '').toString())?.toLocal() ??
-        DateTime.now();
+        DateTime.tryParse((raw['updated'] ?? '').toString())?.toUtc() ??
+        DateTime.now().toUtc();
 
     if (status == 'cancelled') {
-      final now = DateTime.now();
+      final now = DateTime.now().toUtc();
       return GoogleCalendarRemoteItem(
         googleEventId: gId,
         status: 'cancelled',
@@ -558,24 +690,38 @@ class GoogleCalendarApiDataSource {
     final isAllDay = startDateOnly != null && startDateOnly.isNotEmpty;
     DateTime startsAt;
     DateTime endsAt;
+    String? normalizedAllDayStart;
+    String? normalizedAllDayEndExclusive;
 
     if (isAllDay) {
-      startsAt = DateTime.tryParse(startDateOnly)?.toLocal() ?? DateTime.now();
-      final parsedEnd = endDateOnly != null
-          ? DateTime.tryParse(endDateOnly)?.toLocal()
-          : null;
-      endsAt = parsedEnd != null && parsedEnd.isAfter(startsAt)
-          ? parsedEnd.subtract(const Duration(minutes: 1))
-          : startsAt.add(const Duration(hours: 23, minutes: 59));
+      final startDate = CalendarDateOnly.tryParseIso(startDateOnly);
+      if (startDate == null) return null;
+      final parsedEndDate = CalendarDateOnly.tryParseIso(endDateOnly);
+      final endExclusive =
+          (parsedEndDate != null && parsedEndDate.isAfter(startDate))
+          ? parsedEndDate
+          : startDate.addDays(1);
+      normalizedAllDayStart = startDate.toIsoDateString();
+      normalizedAllDayEndExclusive = endExclusive.toIsoDateString();
+      startsAt = startDate.toLocalMidnight();
+      endsAt = endExclusive.toLocalMidnight();
     } else {
-      startsAt =
-          DateTime.tryParse(
-            (startMap['dateTime'] ?? '').toString(),
-          )?.toLocal() ??
-          DateTime.now();
-      endsAt =
-          DateTime.tryParse((endMap['dateTime'] ?? '').toString())?.toLocal() ??
-          startsAt.add(const Duration(hours: 1));
+      final parsedStart = DateTime.tryParse(
+        (startMap['dateTime'] ?? '').toString(),
+      );
+      if (parsedStart == null) return null;
+      startsAt = parsedStart.toLocal();
+      final endDtRaw = (endMap['dateTime'] ?? '').toString();
+      if (endDtRaw.isNotEmpty) {
+        final parsedEnd = DateTime.tryParse(endDtRaw);
+        if (parsedEnd == null ||
+            parsedEnd.toUtc().isBefore(parsedStart.toUtc())) {
+          return null;
+        }
+        endsAt = parsedEnd.toLocal();
+      } else {
+        endsAt = startsAt.add(const Duration(hours: 1));
+      }
     }
 
     CalendarRecurrenceRule recurrence = CalendarRecurrenceRule.none;
@@ -597,7 +743,7 @@ class GoogleCalendarApiDataSource {
       if (overrides is Iterable && overrides.isNotEmpty) {
         final first = overrides.first;
         if (first is Map<String, dynamic> && first['minutes'] is num) {
-          reminderMinutes = (first['minutes'] as num).toInt();
+          reminderMinutes = (first['minutes'] as num).toInt().clamp(0, 40320);
         }
       }
     }
@@ -614,18 +760,15 @@ class GoogleCalendarApiDataSource {
       startsAt: startsAt,
       endsAt: endsAt,
       isAllDay: isAllDay,
-      timeZone: (startMap['timeZone'] as String?) ?? 'Asia/Ho_Chi_Minh',
+      allDayStartDate: normalizedAllDayStart,
+      allDayEndDateExclusive: normalizedAllDayEndExclusive,
+      timeZone: CalendarTimezoneEngine.normalizeTimeZone(
+        startMap['timeZone'] as String?,
+      ),
       recurrence: recurrence,
       reminderMinutesBefore: reminderMinutes,
       updatedAt: updatedAt,
     );
-  }
-
-  static String _formatYmd(DateTime d) {
-    final y = d.year.toString().padLeft(4, '0');
-    final m = d.month.toString().padLeft(2, '0');
-    final day = d.day.toString().padLeft(2, '0');
-    return '$y-$m-$day';
   }
 
   static String _sanitizeDocId(String raw) {

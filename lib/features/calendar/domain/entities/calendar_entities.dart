@@ -1,5 +1,7 @@
 import 'package:equatable/equatable.dart';
 
+import '../services/calendar_domain_policies.dart';
+
 enum CalendarEventVisibility { privateEvent, sharedEvent }
 
 enum CalendarProviderSource {
@@ -177,11 +179,15 @@ class CalendarRecurrenceRule extends Equatable {
   }
 
   /// Generates recurring start timestamps falling inside `[windowStart, windowEnd]`.
+  ///
+  /// Preserves wall-clock local time across DST boundaries, clamps month-end dates
+  /// (`Jan 31 -> Feb 28/29 -> Mar 31`), and handles Feb 29 leap-year recurrence accurately.
   List<DateTime> expandOccurrences({
     required DateTime firstStart,
     required DateTime windowStart,
     required DateTime windowEnd,
     int maxInstances = 60,
+    String? timeZone,
   }) {
     if (!isRecurring) {
       if (!firstStart.isBefore(windowStart) && !firstStart.isAfter(windowEnd)) {
@@ -192,63 +198,113 @@ class CalendarRecurrenceRule extends Equatable {
 
     final results = <DateTime>[];
     var generatedTotal = 0;
-    var cursor = firstStart;
     final safeInterval = interval < 1 ? 1 : interval;
+    final useZone =
+        timeZone != null &&
+        CalendarTimezoneEngine.supportsKnownOffsetCalculation(timeZone);
+    final anchorWall = useZone
+        ? CalendarTimezoneEngine.wallClockViewInZone(firstStart, timeZone)
+        : firstStart;
+    final anchorDate = CalendarDateOnly(
+      anchorWall.year,
+      anchorWall.month,
+      anchorWall.day,
+    );
+    final untilUtc = until?.toUtc();
 
-    while (!cursor.isAfter(windowEnd) && results.length < maxInstances) {
-      if (until != null && cursor.toUtc().isAfter(until!)) break;
+    DateTime buildInstantForDate(CalendarDateOnly date) {
+      if (useZone) {
+        final utc = CalendarTimezoneEngine.utcInstantFromWallClock(
+          ianaTimeZone: timeZone,
+          year: date.year,
+          month: date.month,
+          day: date.day,
+          hour: anchorWall.hour,
+          minute: anchorWall.minute,
+          second: anchorWall.second,
+        );
+        return firstStart.isUtc ? utc : utc.toLocal();
+      }
+      return firstStart.isUtc
+          ? DateTime.utc(
+              date.year,
+              date.month,
+              date.day,
+              firstStart.hour,
+              firstStart.minute,
+              firstStart.second,
+              firstStart.millisecond,
+              firstStart.microsecond,
+            )
+          : DateTime(
+              date.year,
+              date.month,
+              date.day,
+              firstStart.hour,
+              firstStart.minute,
+              firstStart.second,
+              firstStart.millisecond,
+              firstStart.microsecond,
+            );
+    }
+
+    var step = 0;
+    const maxLoopIterations = 10000;
+    while (results.length < maxInstances && step < maxLoopIterations) {
       if (count != null && generatedTotal >= count!) break;
 
       if (frequency == RecurrenceFrequency.weekly && byWeekDays.isNotEmpty) {
-        final weekMonday = cursor.subtract(Duration(days: cursor.weekday - 1));
-        for (var offset = 0; offset < 7; offset++) {
-          final dayCandidate = DateTime(
-            weekMonday.year,
-            weekMonday.month,
-            weekMonday.day + offset,
-            firstStart.hour,
-            firstStart.minute,
-          );
-          if (dayCandidate.isBefore(firstStart)) continue;
-          if (until != null && dayCandidate.toUtc().isAfter(until!)) break;
-          if (count != null && generatedTotal >= count!) break;
+        final anchorMonday = anchorDate.addDays(-(anchorDate.weekday - 1));
+        final weekMonday = anchorMonday.addDays(7 * safeInterval * step);
+        final weekMondayInstant = buildInstantForDate(weekMonday);
+        if (weekMondayInstant.isAfter(windowEnd)) break;
+        if (untilUtc != null && weekMondayInstant.toUtc().isAfter(untilUtc)) {
+          break;
+        }
 
-          final code = weekDayCodeForDate(dayCandidate);
+        for (var offset = 0; offset < 7; offset++) {
+          final dayDate = weekMonday.addDays(offset);
+          final dayCandidate = buildInstantForDate(dayDate);
+          if (dayCandidate.isBefore(firstStart)) continue;
+          if (untilUtc != null && dayCandidate.toUtc().isAfter(untilUtc)) break;
+          if (count != null && generatedTotal >= count!) break;
+          if (dayCandidate.isAfter(windowEnd)) break;
+
+          final code = weekDayCodeForDate(dayDate.toUtcMidnight());
           if (byWeekDays.contains(code)) {
             generatedTotal++;
             if (!dayCandidate.isBefore(windowStart) &&
                 !dayCandidate.isAfter(windowEnd)) {
               results.add(dayCandidate);
+              if (results.length >= maxInstances) break;
             }
           }
         }
-        cursor = weekMonday.add(Duration(days: 7 * safeInterval));
+        step++;
       } else {
+        final targetDate = switch (frequency) {
+          RecurrenceFrequency.daily => anchorDate.addDays(safeInterval * step),
+          RecurrenceFrequency.weekly => anchorDate.addDays(
+            7 * safeInterval * step,
+          ),
+          RecurrenceFrequency.monthly => anchorDate.addMonthsClamped(
+            safeInterval * step,
+          ),
+          RecurrenceFrequency.yearly => anchorDate.addYearsClamped(
+            safeInterval * step,
+          ),
+          RecurrenceFrequency.none => anchorDate,
+        };
+        final cursor = buildInstantForDate(targetDate);
+        if (cursor.isAfter(windowEnd)) break;
+        if (untilUtc != null && cursor.toUtc().isAfter(untilUtc)) break;
+
         generatedTotal++;
         if (!cursor.isBefore(windowStart) && !cursor.isAfter(windowEnd)) {
           results.add(cursor);
         }
-        cursor = switch (frequency) {
-          RecurrenceFrequency.daily => cursor.add(Duration(days: safeInterval)),
-          RecurrenceFrequency.weekly => cursor.add(
-            Duration(days: 7 * safeInterval),
-          ),
-          RecurrenceFrequency.monthly => DateTime(
-            cursor.year,
-            cursor.month + safeInterval,
-            cursor.day,
-            cursor.hour,
-            cursor.minute,
-          ),
-          RecurrenceFrequency.yearly => DateTime(
-            cursor.year + safeInterval,
-            cursor.month,
-            cursor.day,
-            cursor.hour,
-            cursor.minute,
-          ),
-          RecurrenceFrequency.none => windowEnd.add(const Duration(days: 1)),
-        };
+        if (frequency == RecurrenceFrequency.none) break;
+        step++;
       }
     }
     return results;
@@ -379,6 +435,8 @@ class CalendarEventEntity extends Equatable {
   final int? deviceCalendarId;
   final CalendarSyncStatus syncStatus;
   final DateTime? updatedAt;
+  final String? allDayStartDate;
+  final String? allDayEndDateExclusive;
 
   const CalendarEventEntity({
     required this.id,
@@ -404,6 +462,8 @@ class CalendarEventEntity extends Equatable {
     this.deviceCalendarId,
     this.syncStatus = CalendarSyncStatus.localOnly,
     this.updatedAt,
+    this.allDayStartDate,
+    this.allDayEndDateExclusive,
   });
 
   bool get isRecurring => recurrence.isRecurring;
@@ -413,6 +473,45 @@ class CalendarEventEntity extends Equatable {
 
   bool get isLinkedWithDeviceCalendar =>
       deviceEventId != null && deviceEventId! > 0;
+
+  DateTime get startsAtUtc => startsAt.toUtc();
+
+  DateTime get endsAtUtc => endsAt.toUtc();
+
+  bool get spansMidnight {
+    if (isAllDay) return false;
+    final s = startsAt.toLocal();
+    final e = endsAt.toLocal();
+    return s.year != e.year || s.month != e.month || s.day != e.day;
+  }
+
+  CalendarDateOnly? get effectiveAllDayStartDate {
+    if (!isAllDay) return null;
+    final parsed = CalendarDateOnly.tryParseIso(allDayStartDate);
+    if (parsed != null) return parsed;
+    return CalendarDateOnly.fromDateTime(startsAt);
+  }
+
+  CalendarDateOnly? get effectiveAllDayEndDateExclusive {
+    if (!isAllDay) return null;
+    final parsed = CalendarDateOnly.tryParseIso(allDayEndDateExclusive);
+    if (parsed != null) return parsed;
+    final startsMidnight = DateTime(
+      startsAt.year,
+      startsAt.month,
+      startsAt.day,
+    );
+    final endsIsExclusiveMidnight =
+        endsAt.hour == 0 &&
+        endsAt.minute == 0 &&
+        endsAt.second == 0 &&
+        endsAt.millisecond == 0 &&
+        endsAt.microsecond == 0 &&
+        endsAt.isAfter(startsMidnight);
+    return endsIsExclusiveMidnight
+        ? CalendarDateOnly.fromDateTime(endsAt)
+        : CalendarDateOnly.fromDateTime(endsAt).addDays(1);
+  }
 
   CalendarEventEntity copyWith({
     String? calendarId,
@@ -434,6 +533,8 @@ class CalendarEventEntity extends Equatable {
     int? deviceCalendarId,
     CalendarSyncStatus? syncStatus,
     DateTime? updatedAt,
+    String? allDayStartDate,
+    String? allDayEndDateExclusive,
   }) {
     return CalendarEventEntity(
       id: id,
@@ -460,6 +561,9 @@ class CalendarEventEntity extends Equatable {
       deviceCalendarId: deviceCalendarId ?? this.deviceCalendarId,
       syncStatus: syncStatus ?? this.syncStatus,
       updatedAt: updatedAt ?? this.updatedAt,
+      allDayStartDate: allDayStartDate ?? this.allDayStartDate,
+      allDayEndDateExclusive:
+          allDayEndDateExclusive ?? this.allDayEndDateExclusive,
     );
   }
 
@@ -488,6 +592,8 @@ class CalendarEventEntity extends Equatable {
     deviceCalendarId,
     syncStatus,
     updatedAt,
+    allDayStartDate,
+    allDayEndDateExclusive,
   ];
 }
 
