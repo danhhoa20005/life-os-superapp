@@ -6,6 +6,7 @@ import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
+import '../session/lifeos_session_coordinator.dart';
 import 'native_alarm_scheduler_bridge.dart';
 import 'native_secure_vault_bridge.dart';
 
@@ -20,6 +21,10 @@ class PersonalAlarmItem extends Equatable {
   final int snoozeMinutes;
   final bool enabled;
 
+  /// Optional per-alarm lockscreen privacy override (`null` inherits the active
+  /// account's [PersonalAlarmStore.maskOnLockscreen], which defaults to `true`).
+  final bool? maskOnLockscreen;
+
   const PersonalAlarmItem({
     required this.id,
     required this.hour,
@@ -28,7 +33,12 @@ class PersonalAlarmItem extends Equatable {
     this.repeatWeekdays = const <int>[],
     this.snoozeMinutes = 5,
     this.enabled = true,
+    this.maskOnLockscreen,
   });
+
+  bool effectiveMaskOnLockscreen({
+    bool accountDefault = PersonalAlarmStore.defaultMaskOnLockscreen,
+  }) => maskOnLockscreen ?? accountDefault;
 
   bool get isRecurring => repeatWeekdays.isNotEmpty;
 
@@ -106,6 +116,8 @@ class PersonalAlarmItem extends Equatable {
     List<int>? repeatWeekdays,
     int? snoozeMinutes,
     bool? enabled,
+    bool? maskOnLockscreen,
+    bool clearMaskOnLockscreen = false,
   }) {
     final normalizedDays = repeatWeekdays != null
         ? (repeatWeekdays.where((d) => d >= 1 && d <= 7).toSet().toList()
@@ -119,6 +131,9 @@ class PersonalAlarmItem extends Equatable {
       repeatWeekdays: List<int>.unmodifiable(normalizedDays),
       snoozeMinutes: snoozeMinutes ?? this.snoozeMinutes,
       enabled: enabled ?? this.enabled,
+      maskOnLockscreen: clearMaskOnLockscreen
+          ? null
+          : (maskOnLockscreen ?? this.maskOnLockscreen),
     );
   }
 
@@ -130,6 +145,7 @@ class PersonalAlarmItem extends Equatable {
     'repeatWeekdays': repeatWeekdays,
     'snoozeMinutes': snoozeMinutes,
     'enabled': enabled,
+    if (maskOnLockscreen != null) 'maskOnLockscreen': maskOnLockscreen,
   };
 
   factory PersonalAlarmItem.fromJson(Map<String, dynamic> json) {
@@ -143,6 +159,7 @@ class PersonalAlarmItem extends Equatable {
               .toList()
             ..sort())
         : const <int>[];
+    final rawMask = json['maskOnLockscreen'];
     return PersonalAlarmItem(
       id: (json['id'] as String?) ?? 'palarm_default',
       hour: ((json['hour'] as num?)?.toInt() ?? 6).clamp(0, 23),
@@ -156,6 +173,7 @@ class PersonalAlarmItem extends Equatable {
         30,
       ),
       enabled: (json['enabled'] as bool?) ?? true,
+      maskOnLockscreen: rawMask is bool ? rawMask : null,
     );
   }
 
@@ -168,18 +186,28 @@ class PersonalAlarmItem extends Equatable {
     repeatWeekdays,
     snoozeMinutes,
     enabled,
+    maskOnLockscreen,
   ];
 }
 
 /// Persistent manager synchronizing personal alarms with OS `AlarmManager.setAlarmClock`.
 /// Strictly partitioned per account UID (`lifeos_personal_alarms_v2__u_<uid>`) so
-/// shared devices never leak alarms across accounts (M10 + ALARM-01).
+/// shared devices never leak alarms across accounts (`M07.06`, `M10`, `ALARM-01`).
 class PersonalAlarmStore {
   static const String _legacyStorageKey = 'lifeos_personal_alarms_v1';
   static const String legacyQuarantineStorageKey =
       'lifeos_personal_alarms_legacy_quarantine_v1';
   static const String _scopedKeyPrefix = 'lifeos_personal_alarms_v2__u_';
+  static const String _privacyKeyPrefix =
+      'lifeos_personal_alarms_lockscreen_privacy_v1__u_';
   static const String _standaloneTestUser = '__standalone_test_user__';
+
+  /// Privacy-first default (`M07.06`): personal alarm labels stay masked on
+  /// lockscreen notifications unless the active user explicitly opts out.
+  static const bool defaultMaskOnLockscreen = true;
+  static const String lockscreenMaskedTitle = 'Báo thức LifeOS';
+  static const String lockscreenMaskedSubtitleTag = 'Báo thức riêng tư';
+
   static const Uuid _uuid = Uuid();
 
   static final PersonalAlarmStore instance = PersonalAlarmStore._();
@@ -191,14 +219,55 @@ class PersonalAlarmStore {
   bool _opRunning = false;
   int _queueEpoch = 0;
   final ListQueue<Completer<void>> _opWaiters = ListQueue<Completer<void>>();
+  final Map<String, bool> _maskOnLockscreenByUid = <String, bool>{};
+
+  LifeOsSessionCoordinator? _coordinator;
+  int? _boundCoordinatorGeneration;
+
+  @visibleForTesting
+  Future<void> Function(String stage)? debugStageHook;
 
   String? get activeUserId => _activeUserId;
 
   @visibleForTesting
   int get sessionGeneration => _sessionGeneration;
 
+  @visibleForTesting
+  int? get boundCoordinatorGeneration => _boundCoordinatorGeneration;
+
+  /// Whether lockscreen masking is enabled for the active (or standalone)
+  /// account. Defaults to `true` (`M07.06`).
+  bool get maskOnLockscreen {
+    final uid = _resolveUid(null);
+    if (uid == null) return defaultMaskOnLockscreen;
+    return _maskOnLockscreenByUid[uid] ?? defaultMaskOnLockscreen;
+  }
+
   static String _scopedStorageKey(String uid) =>
       '$_scopedKeyPrefix${uid.trim()}';
+
+  static String _privacyStorageKey(String uid) =>
+      '$_privacyKeyPrefix${uid.trim()}';
+
+  /// Builds the OS lockscreen notification payload (`M07.06`).
+  ///
+  /// When [maskOnLockscreen] is `true`, private [PersonalAlarmItem.label] text
+  /// is never exposed to OS lockscreen notifications.
+  static ({String title, String subtitle}) buildLockscreenNotificationPayload(
+    PersonalAlarmItem alarm, {
+    bool maskOnLockscreen = defaultMaskOnLockscreen,
+  }) {
+    if (maskOnLockscreen) {
+      return (
+        title: lockscreenMaskedTitle,
+        subtitle: '${alarm.formattedTime} · $lockscreenMaskedSubtitleTag',
+      );
+    }
+    return (
+      title: alarm.label,
+      subtitle: '${alarm.formattedTime} · ${alarm.repeatSummaryVi}',
+    );
+  }
 
   static String sanitizeUidSegment(String uid) {
     final trimmed = uid.trim();
@@ -266,9 +335,96 @@ class PersonalAlarmStore {
     return _standaloneTestUser;
   }
 
-  bool _isActiveOsScope(String uid, {int? expectedEpoch}) =>
-      (expectedEpoch == null || _sessionGeneration == expectedEpoch) &&
-      (!_userScopingConfigured || _activeUserId == uid);
+  bool _isActiveOsScope(
+    String uid, {
+    int? expectedEpoch,
+    int? expectedCoordinatorGeneration,
+  }) {
+    if (expectedEpoch != null && _sessionGeneration != expectedEpoch) {
+      return false;
+    }
+    if (_userScopingConfigured && _activeUserId != uid) {
+      return false;
+    }
+    final coord = _coordinator;
+    final coordGen =
+        expectedCoordinatorGeneration ?? _boundCoordinatorGeneration;
+    if (coord != null && coordGen != null) {
+      if (coord.sessionGeneration != coordGen) {
+        return false;
+      }
+      if (coord.state == SessionLifecycleState.unauthenticated ||
+          coord.state == SessionLifecycleState.recoveryRequired) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  Future<bool> _loadMaskOnLockscreenUnlocked(String uid) async {
+    final raw = await NativeSecureVaultBridge.instance.readSecret(
+      _privacyStorageKey(uid),
+    );
+    final resolved = switch (raw?.trim().toLowerCase()) {
+      'false' || '0' => false,
+      'true' || '1' => true,
+      _ => defaultMaskOnLockscreen,
+    };
+    _maskOnLockscreenByUid[uid] = resolved;
+    return resolved;
+  }
+
+  Future<bool> _resolveEffectiveMaskForAlarm(
+    String uid,
+    PersonalAlarmItem alarm,
+  ) async {
+    if (alarm.maskOnLockscreen != null) {
+      return alarm.maskOnLockscreen!;
+    }
+    return _maskOnLockscreenByUid[uid] ??
+        await _loadMaskOnLockscreenUnlocked(uid);
+  }
+
+  /// Loads per-UID lockscreen privacy preference (`true` by default).
+  Future<bool> loadMaskOnLockscreen({String? userId}) {
+    return _enqueueOp(() async {
+      final uid = _resolveUid(userId);
+      if (uid == null) return defaultMaskOnLockscreen;
+      return _loadMaskOnLockscreenUnlocked(uid);
+    });
+  }
+
+  /// Updates per-UID lockscreen masking preference (`M07.06`) and resyncs
+  /// active OS alarms immediately when [userId] (or active user) is active.
+  Future<void> setMaskOnLockscreen(
+    bool maskOnLockscreen, {
+    String? userId,
+    DateTime? nowOverride,
+  }) {
+    return _enqueueOp(() async {
+      final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
+      final uid = _resolveUid(userId);
+      if (uid == null) return;
+      _maskOnLockscreenByUid[uid] = maskOnLockscreen;
+      await NativeSecureVaultBridge.instance.writeSecret(
+        key: _privacyStorageKey(uid),
+        value: maskOnLockscreen ? 'true' : 'false',
+      );
+      if (_isActiveOsScope(
+        uid,
+        expectedEpoch: epoch,
+        expectedCoordinatorGeneration: coordGen,
+      )) {
+        await _resyncEnabledOsAlarms(
+          uid,
+          expectedEpoch: epoch,
+          expectedCoordinatorGeneration: coordGen,
+          nowOverride: nowOverride,
+        );
+      }
+    });
+  }
 
   static List<PersonalAlarmItem> _decodeAlarmList(String? raw) {
     if (raw == null || raw.trim().isEmpty) {
@@ -327,21 +483,27 @@ class PersonalAlarmStore {
     await NativeSecureVaultBridge.instance.deleteSecret(_legacyStorageKey);
   }
 
-  Future<void> _cancelUserOsAlarms(String uid) async {
+  Future<void> _cancelUserOsAlarms(
+    String uid, {
+    bool skipIfReactivated = true,
+  }) async {
     final userPrefix = osAlarmPrefixForUser(uid);
     final alarms = await _readStoredAlarmsForUid(uid);
+    if (skipIfReactivated && _activeUserId == uid) return;
     final idsToCancel = <String>{
       for (final alarm in alarms) osAlarmIdFor(uid, alarm.id),
       for (final alarm in alarms) alarm.id,
     };
     final osAlarms = await NativeAlarmSchedulerBridge.instance
         .listScheduledAlarms();
+    if (skipIfReactivated && _activeUserId == uid) return;
     for (final osAlarm in osAlarms) {
       if (osAlarm.eventId.startsWith(userPrefix)) {
         idsToCancel.add(osAlarm.eventId);
       }
     }
     for (final osId in idsToCancel) {
+      if (skipIfReactivated && _activeUserId == uid) return;
       await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(osId);
     }
   }
@@ -349,17 +511,154 @@ class PersonalAlarmStore {
   Future<void> _resyncEnabledOsAlarms(
     String uid, {
     required int expectedEpoch,
+    int? expectedCoordinatorGeneration,
+    DateTime? nowOverride,
   }) async {
-    if (_sessionGeneration != expectedEpoch || _activeUserId != uid) return;
+    if (!_isActiveOsScope(
+      uid,
+      expectedEpoch: expectedEpoch,
+      expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+    )) {
+      return;
+    }
+    await _loadMaskOnLockscreenUnlocked(uid);
+    if (!_isActiveOsScope(
+      uid,
+      expectedEpoch: expectedEpoch,
+      expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+    )) {
+      return;
+    }
     final alarms = await _readStoredAlarmsForUid(uid);
-    if (_sessionGeneration != expectedEpoch || _activeUserId != uid) return;
-    final now = DateTime.now();
+    if (!_isActiveOsScope(
+      uid,
+      expectedEpoch: expectedEpoch,
+      expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+    )) {
+      return;
+    }
+    await debugStageHook?.call('before_resync_loop');
+    if (!_isActiveOsScope(
+      uid,
+      expectedEpoch: expectedEpoch,
+      expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+    )) {
+      return;
+    }
+    final now = nowOverride ?? DateTime.now();
     for (final alarm in alarms) {
-      if (_sessionGeneration != expectedEpoch || _activeUserId != uid) return;
+      if (!_isActiveOsScope(
+        uid,
+        expectedEpoch: expectedEpoch,
+        expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+      )) {
+        return;
+      }
       if (alarm.enabled) {
-        await _syncOsSchedule(uid, alarm, now: now);
+        await _syncOsSchedule(
+          uid,
+          alarm,
+          now: now,
+          expectedEpoch: expectedEpoch,
+          expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+        );
       }
     }
+  }
+
+  /// Connects [PersonalAlarmStore] cleanly to a [LifeOsSessionCoordinator]
+  /// instance (`M02.03`, `M07.06`, `X04.04`) so account switches and sign-outs
+  /// serialize OS alarm teardown/resync under the global `sessionGeneration`.
+  void attachSessionCoordinator(LifeOsSessionCoordinator coordinator) {
+    if (!identical(_coordinator, coordinator)) {
+      detachSessionCoordinator();
+      _coordinator = coordinator;
+    }
+    coordinator.registerCleanupParticipant(
+      'personal_alarm_store',
+      _handleCoordinatorTeardown,
+    );
+    coordinator.registerActivationParticipant(
+      'personal_alarm_store',
+      _handleCoordinatorActivate,
+    );
+  }
+
+  /// Detaches from any previously bound [LifeOsSessionCoordinator].
+  void detachSessionCoordinator() {
+    final existing = _coordinator;
+    if (existing != null) {
+      existing.unregisterCleanupParticipant('personal_alarm_store');
+      existing.unregisterActivationParticipant('personal_alarm_store');
+    }
+    _coordinator = null;
+    _boundCoordinatorGeneration = null;
+  }
+
+  Future<void> _handleCoordinatorTeardown(SessionTransitionContext ctx) {
+    _userScopingConfigured = true;
+    _boundCoordinatorGeneration = ctx.generation;
+    final targetEpoch = ++_sessionGeneration;
+    _activeUserId = null;
+
+    return _enqueueOp(() async {
+      await _quarantineLegacyUnscopedKey();
+      final prevUid = ctx.previousUserId?.trim();
+      if (prevUid != null && prevUid.isNotEmpty) {
+        _maskOnLockscreenByUid.remove(prevUid);
+        await _cancelUserOsAlarms(prevUid, skipIfReactivated: false);
+      }
+      if (ctx.isSignOut &&
+          _sessionGeneration == targetEpoch &&
+          _activeUserId == null &&
+          (_coordinator == null ||
+              _coordinator!.sessionGeneration == ctx.generation)) {
+        _maskOnLockscreenByUid.clear();
+        final osAlarms = await NativeAlarmSchedulerBridge.instance
+            .listScheduledAlarms();
+        for (final osAlarm in osAlarms) {
+          if (_sessionGeneration != targetEpoch || _activeUserId != null) {
+            return;
+          }
+          if (osAlarm.eventId.startsWith('palarm_')) {
+            await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+              osAlarm.eventId,
+            );
+          }
+        }
+      }
+    });
+  }
+
+  Future<void> _handleCoordinatorActivate(SessionTransitionContext ctx) {
+    final nextUid = ctx.nextUserId?.trim();
+    if (nextUid == null || nextUid.isEmpty) {
+      return Future<void>.value();
+    }
+    if (_coordinator != null &&
+        _coordinator!.sessionGeneration != ctx.generation) {
+      return Future<void>.value();
+    }
+
+    _userScopingConfigured = true;
+    _boundCoordinatorGeneration = ctx.generation;
+    final targetEpoch = ++_sessionGeneration;
+    _activeUserId = nextUid;
+
+    return _enqueueOp(() async {
+      await _quarantineLegacyUnscopedKey();
+      if (_coordinator != null &&
+          _coordinator!.sessionGeneration != ctx.generation) {
+        return;
+      }
+      if (_sessionGeneration == targetEpoch && _activeUserId == nextUid) {
+        await _resyncEnabledOsAlarms(
+          nextUid,
+          expectedEpoch: targetEpoch,
+          expectedCoordinatorGeneration: ctx.generation,
+        );
+      }
+    });
   }
 
   /// Binds personal alarm persistence to [userId] (or clears when null/empty)
@@ -371,11 +670,15 @@ class PersonalAlarmStore {
   /// wipe the latest active user's OS alarms.
   void setActiveUserId(String? userId) {
     _userScopingConfigured = true;
+    _boundCoordinatorGeneration = null;
     final cleaned = userId?.trim();
     final nextUid = (cleaned == null || cleaned.isEmpty) ? null : cleaned;
     final prevUid = _activeUserId;
     final targetEpoch = ++_sessionGeneration;
     _activeUserId = nextUid;
+    if (prevUid != null && prevUid != nextUid) {
+      _maskOnLockscreenByUid.remove(prevUid);
+    }
     unawaited(
       _enqueueOp(() async {
         await _quarantineLegacyUnscopedKey();
@@ -395,9 +698,11 @@ class PersonalAlarmStore {
   /// while preserving the signed-out user's encrypted alarm list in vault.
   Future<void> clearSessionOnSignOut() {
     _userScopingConfigured = true;
+    _boundCoordinatorGeneration = null;
     final prevUid = _activeUserId;
     final targetEpoch = ++_sessionGeneration;
     _activeUserId = null;
+    _maskOnLockscreenByUid.clear();
     return _enqueueOp(() async {
       await _quarantineLegacyUnscopedKey();
       if (prevUid != null && prevUid != _activeUserId) {
@@ -407,6 +712,9 @@ class PersonalAlarmStore {
         final osAlarms = await NativeAlarmSchedulerBridge.instance
             .listScheduledAlarms();
         for (final osAlarm in osAlarms) {
+          if (_sessionGeneration != targetEpoch || _activeUserId != null) {
+            return;
+          }
           if (osAlarm.eventId.startsWith('palarm_')) {
             await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
               osAlarm.eventId,
@@ -419,11 +727,14 @@ class PersonalAlarmStore {
 
   @visibleForTesting
   void resetScopingForTest() {
+    detachSessionCoordinator();
     _sessionGeneration += 1;
     _queueEpoch += 1;
     _activeUserId = null;
     _userScopingConfigured = false;
     _opRunning = false;
+    _maskOnLockscreenByUid.clear();
+    debugStageHook = null;
     while (_opWaiters.isNotEmpty) {
       final gate = _opWaiters.removeFirst();
       if (!gate.isCompleted) gate.complete();
@@ -529,6 +840,7 @@ class PersonalAlarmStore {
       }
 
       final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
       final mergedById = <String, PersonalAlarmItem>{
         for (final item in quarantined) item.id: item,
         for (final item in current) item.id: item,
@@ -543,11 +855,26 @@ class PersonalAlarmStore {
         legacyQuarantineStorageKey,
       );
 
-      if (_isActiveOsScope(uid, expectedEpoch: epoch)) {
+      if (_isActiveOsScope(
+        uid,
+        expectedEpoch: epoch,
+        expectedCoordinatorGeneration: coordGen,
+      )) {
         final now = nowOverride ?? DateTime.now();
         for (final alarm in mergedList) {
-          if (_isActiveOsScope(uid, expectedEpoch: epoch) && alarm.enabled) {
-            await _syncOsSchedule(uid, alarm, now: now);
+          if (_isActiveOsScope(
+                uid,
+                expectedEpoch: epoch,
+                expectedCoordinatorGeneration: coordGen,
+              ) &&
+              alarm.enabled) {
+            await _syncOsSchedule(
+              uid,
+              alarm,
+              now: now,
+              expectedEpoch: epoch,
+              expectedCoordinatorGeneration: coordGen,
+            );
           }
         }
       }
@@ -574,6 +901,7 @@ class PersonalAlarmStore {
     List<int> repeatWeekdays = const <int>[],
     int snoozeMinutes = 5,
     bool enabled = true,
+    bool? maskOnLockscreen,
     DateTime? nowOverride,
     String? userId,
   }) {
@@ -584,6 +912,24 @@ class PersonalAlarmStore {
           repeatWeekdays.where((d) => d >= 1 && d <= 7).toSet().toList()
             ..sort();
 
+      final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
+      final uid = _resolveUid(userId);
+      if (uid == null) {
+        return PersonalAlarmItem(
+          id: id,
+          hour: hour.clamp(0, 23),
+          minute: minute.clamp(0, 59),
+          label: cleanLabel,
+          repeatWeekdays: List<int>.unmodifiable(days),
+          snoozeMinutes: snoozeMinutes.clamp(1, 30),
+          enabled: false,
+          maskOnLockscreen: maskOnLockscreen,
+        );
+      }
+
+      final current = await _loadAlarmsUnlocked(userId: uid);
+      final existingMatch = current.where((a) => a.id == id).firstOrNull;
       final item = PersonalAlarmItem(
         id: id,
         hour: hour.clamp(0, 23),
@@ -592,23 +938,27 @@ class PersonalAlarmStore {
         repeatWeekdays: List<int>.unmodifiable(days),
         snoozeMinutes: snoozeMinutes.clamp(1, 30),
         enabled: enabled,
+        maskOnLockscreen: maskOnLockscreen ?? existingMatch?.maskOnLockscreen,
       );
 
-      final epoch = _sessionGeneration;
-      final uid = _resolveUid(userId);
-      if (uid == null) {
-        return item.copyWith(enabled: false);
-      }
-
-      final current = await _loadAlarmsUnlocked(userId: uid);
       final updated = <PersonalAlarmItem>[
         for (final existing in current)
           if (existing.id != id) existing,
         item,
       ];
       await _saveAlarmsUnlocked(updated, userId: uid);
-      if (_isActiveOsScope(uid, expectedEpoch: epoch)) {
-        await _syncOsSchedule(uid, item, now: nowOverride ?? DateTime.now());
+      if (_isActiveOsScope(
+        uid,
+        expectedEpoch: epoch,
+        expectedCoordinatorGeneration: coordGen,
+      )) {
+        await _syncOsSchedule(
+          uid,
+          item,
+          now: nowOverride ?? DateTime.now(),
+          expectedEpoch: epoch,
+          expectedCoordinatorGeneration: coordGen,
+        );
       }
       return item;
     });
@@ -622,6 +972,7 @@ class PersonalAlarmStore {
   }) {
     return _enqueueOp(() async {
       final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
       final uid = _resolveUid(userId);
       if (uid == null) {
         return const <PersonalAlarmItem>[];
@@ -638,8 +989,19 @@ class PersonalAlarmStore {
         }
       }
       await _saveAlarmsUnlocked(updated, userId: uid);
-      if (toggled != null && _isActiveOsScope(uid, expectedEpoch: epoch)) {
-        await _syncOsSchedule(uid, toggled, now: nowOverride ?? DateTime.now());
+      if (toggled != null &&
+          _isActiveOsScope(
+            uid,
+            expectedEpoch: epoch,
+            expectedCoordinatorGeneration: coordGen,
+          )) {
+        await _syncOsSchedule(
+          uid,
+          toggled,
+          now: nowOverride ?? DateTime.now(),
+          expectedEpoch: epoch,
+          expectedCoordinatorGeneration: coordGen,
+        );
       }
       return _loadAlarmsUnlocked(userId: uid);
     });
@@ -648,6 +1010,7 @@ class PersonalAlarmStore {
   Future<List<PersonalAlarmItem>> deleteAlarm(String id, {String? userId}) {
     return _enqueueOp(() async {
       final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
       final uid = _resolveUid(userId);
       if (uid == null) {
         return const <PersonalAlarmItem>[];
@@ -655,7 +1018,11 @@ class PersonalAlarmStore {
       final current = await _loadAlarmsUnlocked(userId: uid);
       final updated = current.where((a) => a.id != id).toList();
       await _saveAlarmsUnlocked(updated, userId: uid);
-      if (_isActiveOsScope(uid, expectedEpoch: epoch)) {
+      if (_isActiveOsScope(
+        uid,
+        expectedEpoch: epoch,
+        expectedCoordinatorGeneration: coordGen,
+      )) {
         await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
           osAlarmIdFor(uid, id),
         );
@@ -676,6 +1043,7 @@ class PersonalAlarmStore {
     return _enqueueOp(() async {
       if (!id.startsWith('palarm_')) return;
       final epoch = _sessionGeneration;
+      final coordGen = _boundCoordinatorGeneration;
       final uid = _resolveUid(userId);
       if (uid == null) return;
       final refNow = nowOverride ?? DateTime.now();
@@ -690,7 +1058,11 @@ class PersonalAlarmStore {
         final disabled = target.copyWith(enabled: false);
         final updated = List<PersonalAlarmItem>.from(current)..[idx] = disabled;
         await _saveAlarmsUnlocked(updated, userId: uid);
-        if (_isActiveOsScope(uid, expectedEpoch: epoch)) {
+        if (_isActiveOsScope(
+          uid,
+          expectedEpoch: epoch,
+          expectedCoordinatorGeneration: coordGen,
+        )) {
           await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
             osAlarmIdFor(uid, target.id),
           );
@@ -699,11 +1071,17 @@ class PersonalAlarmStore {
           }
         }
       } else if (target.enabled &&
-          _isActiveOsScope(uid, expectedEpoch: epoch)) {
+          _isActiveOsScope(
+            uid,
+            expectedEpoch: epoch,
+            expectedCoordinatorGeneration: coordGen,
+          )) {
         await _syncOsSchedule(
           uid,
           target,
           now: refNow.add(const Duration(minutes: 1)),
+          expectedEpoch: epoch,
+          expectedCoordinatorGeneration: coordGen,
         );
       }
     });
@@ -713,6 +1091,8 @@ class PersonalAlarmStore {
     String uid,
     PersonalAlarmItem alarm, {
     required DateTime now,
+    int? expectedEpoch,
+    int? expectedCoordinatorGeneration,
   }) async {
     final osAlarmId = osAlarmIdFor(uid, alarm.id);
     if (!alarm.enabled) {
@@ -720,11 +1100,23 @@ class PersonalAlarmStore {
       await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(alarm.id);
       return;
     }
+    final maskPayload = await _resolveEffectiveMaskForAlarm(uid, alarm);
+    if (!_isActiveOsScope(
+      uid,
+      expectedEpoch: expectedEpoch,
+      expectedCoordinatorGeneration: expectedCoordinatorGeneration,
+    )) {
+      return;
+    }
+    final payload = buildLockscreenNotificationPayload(
+      alarm,
+      maskOnLockscreen: maskPayload,
+    );
     final nextAt = alarm.computeNextTriggerAt(now);
     await NativeAlarmSchedulerBridge.instance.scheduleEventAlarm(
       eventId: osAlarmId,
-      title: alarm.label,
-      subtitle: '${alarm.formattedTime} · ${alarm.repeatSummaryVi}',
+      title: payload.title,
+      subtitle: payload.subtitle,
       eventStartsAt: nextAt,
       minutesBefore: 0,
       fullScreen: true,
