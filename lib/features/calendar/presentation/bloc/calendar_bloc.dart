@@ -8,6 +8,7 @@ import '../../../../core/utils/stream_combiner.dart';
 import '../../../../core/utils/vietnamese_search_matcher.dart';
 import '../../domain/entities/calendar_entities.dart';
 import '../../domain/repositories/calendar_repository.dart';
+import '../../domain/services/calendar_domain_policies.dart';
 
 sealed class CalendarEvent extends Equatable {
   const CalendarEvent();
@@ -172,6 +173,34 @@ final class GoogleCalendarSyncRequested extends CalendarEvent {
   ];
 }
 
+final class GoogleCalendarDisconnectRequested extends CalendarEvent {
+  final String userId;
+  final bool deletePulledLocalEvents;
+
+  const GoogleCalendarDisconnectRequested({
+    required this.userId,
+    this.deletePulledLocalEvents = false,
+  });
+
+  @override
+  List<Object?> get props => [userId, deletePulledLocalEvents];
+}
+
+final class GoogleCalendarReconnectRequested extends CalendarEvent {
+  final String userId;
+  final String userName;
+  final String? manualAccessTokenOverride;
+
+  const GoogleCalendarReconnectRequested({
+    required this.userId,
+    required this.userName,
+    this.manualAccessTokenOverride,
+  });
+
+  @override
+  List<Object?> get props => [userId, userName, manualAccessTokenOverride];
+}
+
 final class CalendarState extends Equatable {
   final bool isLoading;
   final bool isSyncingGoogle;
@@ -181,6 +210,8 @@ final class CalendarState extends Equatable {
   final String? selectedCalendarId;
   final String searchQuery;
   final GoogleCalendarSyncReport? lastSyncReport;
+  final CalendarDeleteSagaReport? lastDeleteReport;
+  final bool alarmDegradedToInexact;
   final Failure? failure;
   final String? message;
 
@@ -196,6 +227,8 @@ final class CalendarState extends Equatable {
     this.selectedCalendarId,
     this.searchQuery = '',
     this.lastSyncReport,
+    this.lastDeleteReport,
+    this.alarmDegradedToInexact = false,
     this.failure,
     this.message,
   }) : _calendarsInternal = calendars;
@@ -277,6 +310,8 @@ final class CalendarState extends Equatable {
     bool clearSelectedCalendar = false,
     String? searchQuery,
     GoogleCalendarSyncReport? lastSyncReport,
+    CalendarDeleteSagaReport? lastDeleteReport,
+    bool? alarmDegradedToInexact,
     Failure? failure,
     bool clearFailure = false,
     String? message,
@@ -295,6 +330,9 @@ final class CalendarState extends Equatable {
           : (selectedCalendarId ?? this.selectedCalendarId),
       searchQuery: searchQuery ?? this.searchQuery,
       lastSyncReport: lastSyncReport ?? this.lastSyncReport,
+      lastDeleteReport: lastDeleteReport ?? this.lastDeleteReport,
+      alarmDegradedToInexact:
+          alarmDegradedToInexact ?? this.alarmDegradedToInexact,
       failure: clearFailure ? null : (failure ?? this.failure),
       message: clearMessage ? null : (message ?? this.message),
     );
@@ -310,6 +348,8 @@ final class CalendarState extends Equatable {
     selectedCalendarId,
     searchQuery,
     lastSyncReport,
+    lastDeleteReport,
+    alarmDegradedToInexact,
     failure,
     message,
   ];
@@ -364,6 +404,14 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
     on<CalendarEventDeleted>(_onEventDeleted, transformer: sequential());
     on<GoogleCalendarSyncRequested>(
       _onGoogleSyncRequested,
+      transformer: droppable(),
+    );
+    on<GoogleCalendarDisconnectRequested>(
+      _onGoogleDisconnected,
+      transformer: sequential(),
+    );
+    on<GoogleCalendarReconnectRequested>(
+      _onGoogleReconnected,
       transformer: droppable(),
     );
   }
@@ -553,39 +601,72 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
             .where((m) => !m.isPrimary && m.id != 'primary')
             .toList();
     if (targets.isEmpty) {
-      final res = await _repository.deleteCalendar(
+      final res = await _repository.deleteCalendarWithSaga(
         userId: event.userId,
         calendar: event.calendar,
       );
-      res.fold(
-        (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-        (_) => emit(
-          state.copyWith(
-            clearSelectedCalendar:
-                state.selectedCalendarId == event.calendar.id,
-            message: 'Đã xóa bộ lịch "${event.calendar.summary}".',
-          ),
-        ),
-      );
+      res.fold((f) => emit(state.copyWith(failure: f, clearMessage: true)), (
+        report,
+      ) {
+        if (report.isPartialFailure) {
+          emit(
+            state.copyWith(
+              lastDeleteReport: report,
+              failure: ValidationFailure(
+                message:
+                    report.errorMessageRedacted ??
+                    'Xóa lịch chưa hoàn tất (${report.deletedLocalEventIds.length}/${report.totalEventsRequested}). Có thể thử lại an toàn.',
+              ),
+              clearMessage: true,
+            ),
+          );
+        } else {
+          emit(
+            state.copyWith(
+              lastDeleteReport: report,
+              clearSelectedCalendar:
+                  state.selectedCalendarId == event.calendar.id,
+              message: 'Đã xóa bộ lịch "${event.calendar.summary}".',
+            ),
+          );
+        }
+      });
       return;
     }
 
     Failure? firstFailure;
+    CalendarDeleteSagaReport? lastReport;
     for (final target in targets) {
-      final res = await _repository.deleteCalendar(
+      final res = await _repository.deleteCalendarWithSaga(
         userId: event.userId,
         calendar: target,
       );
-      res.fold((f) => firstFailure ??= f, (_) {});
+      res.fold((f) => firstFailure ??= f, (report) {
+        lastReport = report;
+        if (report.isPartialFailure) {
+          firstFailure ??= ValidationFailure(
+            message:
+                report.errorMessageRedacted ??
+                'Xóa lịch bị gián đoạn (${report.remainingLocalEventIds.length} sự kiện chưa xóa).',
+          );
+        }
+      });
     }
     if (firstFailure != null) {
-      emit(state.copyWith(failure: firstFailure, clearMessage: true));
+      emit(
+        state.copyWith(
+          lastDeleteReport: lastReport,
+          failure: firstFailure,
+          clearMessage: true,
+        ),
+      );
     } else {
       final shouldClearFilter = matchingGroup != null
           ? matchingGroup.matchesCalendarId(state.selectedCalendarId)
           : state.selectedCalendarId == event.calendar.id;
       emit(
         state.copyWith(
+          lastDeleteReport: lastReport,
           clearSelectedCalendar: shouldClearFilter,
           message:
               'Đã xóa bộ lịch "${matchingGroup?.displayTitle ?? event.calendar.summary}".',
@@ -594,24 +675,73 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
     }
   }
 
-  Future<void> _syncEventReminderAlarm(CalendarEventEntity ev) async {
-    if (ev.isAllDay || ev.reminderMinutesBefore <= 0) {
-      return;
-    }
-    final now = DateTime.now();
-    if (!ev.startsAt.isAfter(now.add(const Duration(seconds: 30)))) {
-      return;
-    }
-    await NativeAlarmSchedulerBridge.instance.scheduleEventAlarm(
-      eventId: ev.id,
-      title: ev.title,
-      subtitle: (ev.location ?? '').trim().isNotEmpty
-          ? ev.location!.trim()
-          : 'Lịch hẹn sắp diễn ra',
-      eventStartsAt: ev.startsAt,
-      minutesBefore: ev.reminderMinutesBefore,
-      fullScreen: false,
+  Future<bool> _syncEventReminderAlarm(
+    CalendarEventEntity ev, {
+    String? uidOverride,
+    DateTime? previousOccurrenceStart,
+  }) async {
+    final uid = (uidOverride ?? ev.ownerId).trim().isEmpty
+        ? 'local'
+        : (uidOverride ?? ev.ownerId).trim();
+    // Always clear legacy/stale IDs first so updates never create duplicate rings.
+    await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+      CalendarAlarmId.legacyId(ev.id),
     );
+    await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+      CalendarAlarmId.forEvent(uid: uid, eventId: ev.id),
+    );
+    if (previousOccurrenceStart != null) {
+      await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+        CalendarAlarmId.forEvent(
+          uid: uid,
+          eventId: ev.id,
+          occurrenceStart: previousOccurrenceStart,
+        ),
+      );
+    }
+
+    if (ev.isAllDay ||
+        ev.reminderMinutesBefore <= 0 ||
+        ev.syncStatus == CalendarSyncStatus.pendingDelete) {
+      return true;
+    }
+
+    final now = DateTime.now();
+    final minStart = now.add(const Duration(seconds: 30));
+    final DateTime? targetStart;
+    if (ev.isRecurring) {
+      targetStart = ev.recurrence
+          .expandOccurrences(
+            firstStart: ev.startsAt,
+            windowStart: minStart,
+            windowEnd: now.add(const Duration(days: 60)),
+            maxInstances: 2,
+            timeZone: ev.timeZone,
+          )
+          .firstOrNull;
+    } else {
+      targetStart = ev.startsAt.isAfter(minStart) ? ev.startsAt : null;
+    }
+    if (targetStart == null) return true;
+
+    final scopedAlarmId = CalendarAlarmId.forEvent(
+      uid: uid,
+      eventId: ev.id,
+      occurrenceStart: targetStart,
+      kind: CalendarReminderKind.eventReminder,
+    );
+    final scheduled = await NativeAlarmSchedulerBridge.instance
+        .scheduleEventAlarm(
+          eventId: scopedAlarmId,
+          title: ev.title,
+          subtitle: (ev.location ?? '').trim().isNotEmpty
+              ? ev.location!.trim()
+              : 'Lịch hẹn sắp diễn ra',
+          eventStartsAt: targetStart,
+          minutesBefore: ev.reminderMinutesBefore,
+          fullScreen: false,
+        );
+    return scheduled.exactScheduled;
   }
 
   Future<void> _onEventCreated(
@@ -635,7 +765,13 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
       );
     });
     if (created != null) {
-      await _syncEventReminderAlarm(created!);
+      final exact = await _syncEventReminderAlarm(
+        created!,
+        uidOverride: event.params.userId,
+      );
+      if (!exact) {
+        emit(state.copyWith(alarmDegradedToInexact: true));
+      }
     }
   }
 
@@ -658,10 +794,13 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
       );
     });
     if (updated != null) {
-      if (updated!.reminderMinutesBefore <= 0) {
-        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(updated!.id);
-      } else {
-        await _syncEventReminderAlarm(updated!);
+      final exact = await _syncEventReminderAlarm(
+        updated!,
+        uidOverride: event.params.userId,
+        previousOccurrenceStart: event.params.existingEvent.startsAt,
+      );
+      if (!exact) {
+        emit(state.copyWith(alarmDegradedToInexact: true));
       }
     }
   }
@@ -671,6 +810,9 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
     Emitter<CalendarState> emit,
   ) async {
     emit(state.copyWith(clearFailure: true, clearMessage: true));
+    final deletedMatching = state.events
+        .where((e) => e.id == event.eventId)
+        .firstOrNull;
     final res = await _repository.deleteEvent(
       userId: event.userId,
       familyId: event.familyId,
@@ -685,7 +827,21 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
       emit(state.copyWith(message: 'Đã xóa sự kiện khỏi lịch.'));
     });
     if (deletedOk) {
-      await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(event.eventId);
+      await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+        CalendarAlarmId.legacyId(event.eventId),
+      );
+      await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+        CalendarAlarmId.forEvent(uid: event.userId, eventId: event.eventId),
+      );
+      if (deletedMatching != null) {
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+          CalendarAlarmId.forEvent(
+            uid: event.userId,
+            eventId: event.eventId,
+            occurrenceStart: deletedMatching.startsAt,
+          ),
+        );
+      }
     }
   }
 
@@ -745,6 +901,81 @@ class CalendarBloc extends Bloc<CalendarEvent, CalendarState> {
           lastSyncReport: report,
           message: event.interactive ? report.summaryVi : null,
           clearMessage: !event.interactive,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onGoogleDisconnected(
+    GoogleCalendarDisconnectRequested event,
+    Emitter<CalendarState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        isSyncingGoogle: true,
+        clearFailure: true,
+        clearMessage: true,
+      ),
+    );
+    final res = await _repository.disconnectGoogleCalendar(
+      userId: event.userId,
+      deletePulledLocalEvents: event.deletePulledLocalEvents,
+    );
+    res.fold(
+      (f) => emit(
+        state.copyWith(
+          isSyncingGoogle: false,
+          isGoogleAuthorized: _repository.isGoogleCalendarAuthorized,
+          failure: f,
+          clearMessage: true,
+        ),
+      ),
+      (_) {
+        resetAutoSyncCooldownForTest();
+        emit(
+          state.copyWith(
+            isSyncingGoogle: false,
+            isGoogleAuthorized: false,
+            message: event.deletePulledLocalEvents
+                ? 'Đã ngắt kết nối và gỡ bản sao sự kiện Google trên máy.'
+                : 'Đã ngắt kết nối Google Calendar an toàn.',
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _onGoogleReconnected(
+    GoogleCalendarReconnectRequested event,
+    Emitter<CalendarState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        isSyncingGoogle: true,
+        clearFailure: true,
+        clearMessage: true,
+      ),
+    );
+    final res = await _repository.reconnectGoogleCalendar(
+      userId: event.userId,
+      userName: event.userName,
+      manualAccessTokenOverride: event.manualAccessTokenOverride,
+    );
+    res.fold(
+      (f) => emit(
+        state.copyWith(
+          isSyncingGoogle: false,
+          isGoogleAuthorized: _repository.isGoogleCalendarAuthorized,
+          failure: f,
+          clearMessage: true,
+        ),
+      ),
+      (report) => emit(
+        state.copyWith(
+          isSyncingGoogle: false,
+          isGoogleAuthorized: true,
+          lastSyncReport: report,
+          message: report.summaryVi,
         ),
       ),
     );

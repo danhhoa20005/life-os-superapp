@@ -16,6 +16,7 @@ import '../../../tasks/presentation/bloc/task_bloc.dart';
 import '../../../tasks/presentation/pages/tasks_board_page.dart';
 import '../../domain/entities/calendar_entities.dart';
 import '../../domain/repositories/calendar_repository.dart';
+import '../../domain/services/daily_planner_timeblock_engine.dart';
 import '../bloc/calendar_bloc.dart';
 import '../widgets/daily_timeblock_planner_card.dart';
 
@@ -681,6 +682,59 @@ class _ManageCalendarsBottomSheet extends StatelessWidget {
                           children: systemGroups.map(buildGroupRow).toList(),
                         ),
                       ),
+                    if (state.isGoogleAuthorized ||
+                        state.calendars.any((g) => g.isGoogleSynced)) ...[
+                      const SizedBox(height: 10),
+                      const Divider(),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            key: const Key('disconnect_google_calendar_button'),
+                            onPressed: () {
+                              context.read<CalendarBloc>().add(
+                                GoogleCalendarDisconnectRequested(
+                                  userId: userId,
+                                ),
+                              );
+                              Navigator.of(context).pop();
+                            },
+                            icon: Icon(
+                              Icons.link_off_rounded,
+                              size: 16,
+                              color: c.error,
+                            ),
+                            label: Text(
+                              'Ngắt kết nối Google',
+                              style: TextStyle(color: c.error),
+                            ),
+                          ),
+                          FilledButton.tonalIcon(
+                            key: const Key('reconnect_google_calendar_button'),
+                            onPressed: () {
+                              final authName =
+                                  context
+                                      .read<AuthBloc>()
+                                      .state
+                                      .user
+                                      ?.fullName ??
+                                  'LifeOS';
+                              context.read<CalendarBloc>().add(
+                                GoogleCalendarReconnectRequested(
+                                  userId: userId,
+                                  userName: authName,
+                                ),
+                              );
+                              Navigator.of(context).pop();
+                            },
+                            icon: const Icon(Icons.sync_rounded, size: 16),
+                            label: const Text('Kết nối lại Google'),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -788,7 +842,8 @@ class _UnifiedWorkScheduleTabState extends State<_UnifiedWorkScheduleTab>
   static bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
-  /// Expands single, multi-day, and recurring events falling inside `[winStart, winEnd]`.
+  /// Expands single, multi-day, and recurring events falling inside `[winStart, winEnd]`,
+  /// respecting exclusive midnight ends so all-day/overnight events do not bleed into the next day.
   static List<CalendarEventEntity> _eventsInWindow(
     List<CalendarEventEntity> source,
     DateTime winStart,
@@ -807,15 +862,19 @@ class _UnifiedWorkScheduleTabState extends State<_UnifiedWorkScheduleTab>
           windowStart: winStart.subtract(duration),
           windowEnd: winEnd,
           maxInstances: maxOccs,
+          timeZone: ev.timeZone,
         );
         for (final occStart in occs) {
           final occEnd = occStart.add(duration);
-          if (!occStart.isAfter(winEnd) && !occEnd.isBefore(winStart)) {
+          if (!occStart.isAfter(winEnd) && occEnd.isAfter(winStart)) {
             matches.add(ev.copyWith(startsAt: occStart, endsAt: occEnd));
           }
         }
       } else {
-        if (!ev.startsAt.isAfter(winEnd) && !ev.endsAt.isBefore(winStart)) {
+        final overlaps = ev.endsAt.isAfter(ev.startsAt)
+            ? (!ev.startsAt.isAfter(winEnd) && ev.endsAt.isAfter(winStart))
+            : (!ev.startsAt.isBefore(winStart) && !ev.startsAt.isAfter(winEnd));
+        if (overlaps) {
           matches.add(ev);
         }
       }
@@ -1011,6 +1070,21 @@ class _UnifiedWorkScheduleTabState extends State<_UnifiedWorkScheduleTab>
               };
 
         final periodEvents = _eventsInWindow(events, winStart, winEnd);
+        final conflictPairs =
+            DailyPlannerTimeblockEngine.detectCalendarEventConflicts(
+              periodEvents,
+            );
+        final conflictOverlapByEventId = <String, int>{};
+        for (final pair in conflictPairs) {
+          final prevA = conflictOverlapByEventId[pair.firstEventId] ?? 0;
+          if (pair.overlapMinutes > prevA) {
+            conflictOverlapByEventId[pair.firstEventId] = pair.overlapMinutes;
+          }
+          final prevB = conflictOverlapByEventId[pair.secondEventId] ?? 0;
+          if (pair.overlapMinutes > prevB) {
+            conflictOverlapByEventId[pair.secondEventId] = pair.overlapMinutes;
+          }
+        }
         final searchTrimmed = state.searchQuery.trim();
         final dueTasks = tasks.where((t) {
           if (t.status == TaskWorkflowStatus.declined) return false;
@@ -1386,6 +1460,8 @@ class _UnifiedWorkScheduleTabState extends State<_UnifiedWorkScheduleTab>
                               tone: isShared
                                   ? LifeOsAccentTone.emerald
                                   : LifeOsAccentTone.blue,
+                              conflictOverlapMinutes:
+                                  conflictOverlapByEventId[ev.id],
                               onTap: () =>
                                   context.push('/event-detail', extra: ev),
                               onEdit: () => showUpsertCalendarEventDialog(
@@ -2291,6 +2367,7 @@ class _UnifiedAgendaEventTile extends StatelessWidget {
   final String timeRangeLabel;
   final String scopeLabel;
   final LifeOsAccentTone tone;
+  final int? conflictOverlapMinutes;
   final VoidCallback onTap;
   final VoidCallback onEdit;
   final VoidCallback onSetAlarm;
@@ -2302,6 +2379,7 @@ class _UnifiedAgendaEventTile extends StatelessWidget {
     required this.timeRangeLabel,
     required this.scopeLabel,
     required this.tone,
+    this.conflictOverlapMinutes,
     required this.onTap,
     required this.onEdit,
     required this.onSetAlarm,
@@ -2401,6 +2479,14 @@ class _UnifiedAgendaEventTile extends StatelessWidget {
                             ],
                           ),
                         LifeOsStatusPill(label: scopeLabel, tone: tone),
+                        if (conflictOverlapMinutes != null &&
+                            conflictOverlapMinutes! > 0)
+                          LifeOsStatusPill(
+                            key: Key('event_conflict_pill_${event.id}'),
+                            icon: Icons.warning_amber_rounded,
+                            label: 'Trùng ${conflictOverlapMinutes}p',
+                            tone: LifeOsAccentTone.coral,
+                          ),
                         if (event.isRecurring)
                           Text(
                             '🔁 ${event.recurrence.humanReadableVi}',
@@ -2554,6 +2640,7 @@ class _UpsertCalendarEventDialogState
   late RecurrenceFrequency _frequency;
   late final Set<String> _selectedWeekDays;
   late bool _showAdvanced;
+  String? _validationError;
 
   @override
   void initState() {
@@ -2646,6 +2733,7 @@ class _UpsertCalendarEventDialogState
 
     if (_isAllDay) {
       setState(() {
+        _validationError = null;
         if (isStart) {
           _startsAt = DateTime(
             pickedDate.year,
@@ -2664,13 +2752,18 @@ class _UpsertCalendarEventDialogState
             );
           }
         } else {
-          _endsAt = DateTime(
+          final candidateEnd = DateTime(
             pickedDate.year,
             pickedDate.month,
             pickedDate.day,
             23,
             59,
           );
+          if (candidateEnd.isBefore(_startsAt)) {
+            _validationError = 'Ngày kết thúc không được trước ngày bắt đầu.';
+          } else {
+            _endsAt = candidateEnd;
+          }
         }
       });
       return;
@@ -2690,12 +2783,17 @@ class _UpsertCalendarEventDialogState
       pickedTime.minute,
     );
     setState(() {
+      _validationError = null;
       if (isStart) {
         _startsAt = combined;
         if (!_endsAt.isAfter(_startsAt)) {
           _endsAt = _startsAt.add(const Duration(hours: 1));
         }
       } else {
+        if (combined.isBefore(_startsAt)) {
+          _validationError =
+              'Thời gian kết thúc không được trước thời gian bắt đầu.';
+        }
         _endsAt = combined;
       }
     });
@@ -2779,6 +2877,19 @@ class _UpsertCalendarEventDialogState
                 ),
               ],
             ),
+            if (_validationError != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _validationError!,
+                key: const Key('event_dialog_validation_error'),
+                softWrap: true,
+                style: TextStyle(
+                  fontSize: 12.2,
+                  fontWeight: FontWeight.w700,
+                  color: Theme.of(context).colorScheme.error,
+                ),
+              ),
+            ],
             const SizedBox(height: AppSpacing.sm),
             Text(
               'Nhắc trước giờ hẹn',
@@ -3083,6 +3194,20 @@ class _UpsertCalendarEventDialogState
         FilledButton.icon(
           key: const Key('submit_event_dialog_button'),
           onPressed: () {
+            if (_titleCtrl.text.trim().length < 2) {
+              setState(
+                () => _validationError =
+                    'Tiêu đề sự kiện phải có ít nhất 2 ký tự.',
+              );
+              return;
+            }
+            if (_endsAt.isBefore(_startsAt)) {
+              setState(
+                () => _validationError =
+                    'Thời gian kết thúc không được trước thời gian bắt đầu.',
+              );
+              return;
+            }
             final parsedInterval = int.tryParse(_intervalCtrl.text.trim()) ?? 1;
             final parsedCount = int.tryParse(_countCtrl.text.trim());
             final rule = CalendarRecurrenceRule(

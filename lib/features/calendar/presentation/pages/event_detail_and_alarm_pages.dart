@@ -16,6 +16,7 @@ import '../../../authentication/presentation/bloc/auth_bloc.dart';
 import '../../../authentication/presentation/bloc/auth_state.dart';
 import '../../../family/presentation/bloc/family_bloc.dart';
 import '../../domain/entities/calendar_entities.dart';
+import '../../domain/services/calendar_domain_policies.dart';
 import '../bloc/calendar_bloc.dart';
 import 'planning_page.dart';
 
@@ -60,12 +61,33 @@ class _EventDetailPageState extends State<EventDetailPage> {
   ScheduledEventAlarmInfo? _scheduledAlarm;
   String? _loadedEventId;
 
-  Future<void> _loadExistingAlarm(String eventId) async {
-    if (_loadedEventId == eventId) return;
-    _loadedEventId = eventId;
-    final info = await NativeAlarmSchedulerBridge.instance.getScheduledAlarm(
-      eventId,
+  static String _scopedAlarmIdForEvent(
+    CalendarEventEntity ev, {
+    String? authUid,
+  }) {
+    final uid = (authUid != null && authUid.trim().isNotEmpty)
+        ? authUid.trim()
+        : (ev.ownerId.trim().isNotEmpty ? ev.ownerId.trim() : 'local');
+    return CalendarAlarmId.forEvent(
+      uid: uid,
+      eventId: ev.id,
+      occurrenceStart: ev.startsAt,
+      kind: CalendarReminderKind.eventReminder,
     );
+  }
+
+  Future<void> _loadExistingAlarm(
+    CalendarEventEntity event, {
+    String? authUid,
+  }) async {
+    final scopedId = _scopedAlarmIdForEvent(event, authUid: authUid);
+    if (_loadedEventId == scopedId) return;
+    _loadedEventId = scopedId;
+    final info =
+        await NativeAlarmSchedulerBridge.instance.getScheduledAlarm(scopedId) ??
+        await NativeAlarmSchedulerBridge.instance.getScheduledAlarm(
+          CalendarAlarmId.legacyId(event.id),
+        );
     if (!mounted) return;
     if (info != null) {
       setState(() {
@@ -226,7 +248,7 @@ class _EventDetailPageState extends State<EventDetailPage> {
       DateTime.saturday: 'Thứ Bảy',
       DateTime.sunday: 'Chủ Nhật',
     };
-    _loadExistingAlarm(event.id);
+    _loadExistingAlarm(event, authUid: authInfo?.id);
     final dateLabel =
         '${weekdayNames[event.startsAt.weekday]}, ${_dateLabelFmt.format(event.startsAt)}';
     final timeLabel = event.isAllDay
@@ -686,8 +708,16 @@ class _EventDetailPageState extends State<EventDetailPage> {
                                 TextButton(
                                   key: const Key('cancel_event_alarm_button'),
                                   onPressed: () async {
+                                    final scopedId = _scopedAlarmIdForEvent(
+                                      event,
+                                      authUid: authInfo?.id,
+                                    );
                                     await NativeAlarmSchedulerBridge.instance
-                                        .cancelEventAlarm(event.id);
+                                        .cancelEventAlarm(scopedId);
+                                    await NativeAlarmSchedulerBridge.instance
+                                        .cancelEventAlarm(
+                                          CalendarAlarmId.legacyId(event.id),
+                                        );
                                     if (!context.mounted) return;
                                     setState(() => _scheduledAlarm = null);
                                     LifeOsTopToast.show(
@@ -719,10 +749,18 @@ class _EventDetailPageState extends State<EventDetailPage> {
                               );
                               return;
                             }
+                            final scopedId = _scopedAlarmIdForEvent(
+                              event,
+                              authUid: authInfo?.id,
+                            );
+                            await NativeAlarmSchedulerBridge.instance
+                                .cancelEventAlarm(
+                                  CalendarAlarmId.legacyId(event.id),
+                                );
                             final info = await NativeAlarmSchedulerBridge
                                 .instance
                                 .scheduleEventAlarm(
-                                  eventId: event.id,
+                                  eventId: scopedId,
                                   title: event.title,
                                   subtitle:
                                       '$timeLabel · ${event.location ?? "Lịch trình LifeOS"}',
@@ -1567,7 +1605,22 @@ class _AlarmClockStudioHubViewState extends State<_AlarmClockStudioHubView> {
                                   tone: LifeOsAccentTone.blue,
                                 ),
                                 ...upcomingEvents.take(8).map((ev) {
-                                  final scheduled = _osAlarmsById[ev.id];
+                                  final uidForEvent =
+                                      (effectiveUid != null &&
+                                          effectiveUid.trim().isNotEmpty)
+                                      ? effectiveUid.trim()
+                                      : (ev.ownerId.trim().isNotEmpty
+                                            ? ev.ownerId.trim()
+                                            : 'local');
+                                  final scopedId = CalendarAlarmId.forEvent(
+                                    uid: uidForEvent,
+                                    eventId: ev.id,
+                                    occurrenceStart: ev.startsAt,
+                                    kind: CalendarReminderKind.eventReminder,
+                                  );
+                                  final scheduled =
+                                      _osAlarmsById[scopedId] ??
+                                      _osAlarmsById[ev.id];
                                   final isArmed =
                                       scheduled != null && scheduled.fullScreen;
                                   final leadMins = ev.reminderMinutesBefore > 0
@@ -1642,8 +1695,15 @@ class _AlarmClockStudioHubViewState extends State<_AlarmClockStudioHubView> {
                                               if (val) {
                                                 await NativeAlarmSchedulerBridge
                                                     .instance
+                                                    .cancelEventAlarm(
+                                                      CalendarAlarmId.legacyId(
+                                                        ev.id,
+                                                      ),
+                                                    );
+                                                await NativeAlarmSchedulerBridge
+                                                    .instance
                                                     .scheduleEventAlarm(
-                                                      eventId: ev.id,
+                                                      eventId: scopedId,
                                                       title: ev.title,
                                                       subtitle:
                                                           ev.location ??
@@ -1654,6 +1714,9 @@ class _AlarmClockStudioHubViewState extends State<_AlarmClockStudioHubView> {
                                                       fullScreen: true,
                                                     );
                                               } else {
+                                                await NativeAlarmSchedulerBridge
+                                                    .instance
+                                                    .cancelEventAlarm(scopedId);
                                                 await NativeAlarmSchedulerBridge
                                                     .instance
                                                     .cancelEventAlarm(ev.id);

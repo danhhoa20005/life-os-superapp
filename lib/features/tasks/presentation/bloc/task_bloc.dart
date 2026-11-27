@@ -4,8 +4,10 @@ import 'package:equatable/equatable.dart';
 
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
+import '../../../../core/services/native_alarm_scheduler_bridge.dart';
 import '../../domain/entities/task_entities.dart';
 import '../../domain/repositories/task_repository.dart';
+import '../../domain/services/task_domain_policies.dart';
 
 sealed class TaskEvent extends Equatable {
   const TaskEvent();
@@ -99,6 +101,41 @@ final class TaskDeleted extends TaskEvent {
   List<Object?> get props => [actorUserId, task];
 }
 
+final class TaskReordered extends TaskEvent {
+  final String actorUserId;
+  final List<TaskEntity> reorderedTasks;
+
+  const TaskReordered({
+    required this.actorUserId,
+    required this.reorderedTasks,
+  });
+
+  @override
+  List<Object?> get props => [actorUserId, reorderedTasks];
+}
+
+final class TaskDepartedMemberReassigned extends TaskEvent {
+  final String actorUserId;
+  final String familyId;
+  final String departedUserId;
+  final String? preferredFallbackAssigneeId;
+
+  const TaskDepartedMemberReassigned({
+    required this.actorUserId,
+    required this.familyId,
+    required this.departedUserId,
+    this.preferredFallbackAssigneeId,
+  });
+
+  @override
+  List<Object?> get props => [
+    actorUserId,
+    familyId,
+    departedUserId,
+    preferredFallbackAssigneeId,
+  ];
+}
+
 final class TaskState extends Equatable {
   final bool isLoading;
   final List<TaskEntity> tasks;
@@ -136,6 +173,7 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
   final TaskRepository _repository;
   final CreateTaskUseCase _createTask;
   final RespondToTaskUseCase _respondToTask;
+  final Set<String> _handledCreateOperationIds = <String>{};
 
   TaskBloc({
     required TaskRepository repository,
@@ -151,6 +189,11 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
     on<TaskStatusChanged>(_onStatusChanged, transformer: sequential());
     on<TaskUpdated>(_onTaskUpdated, transformer: sequential());
     on<TaskDeleted>(_onTaskDeleted, transformer: sequential());
+    on<TaskReordered>(_onTaskReordered, transformer: sequential());
+    on<TaskDepartedMemberReassigned>(
+      _onDepartedMemberReassigned,
+      transformer: sequential(),
+    );
   }
 
   Future<void> _onWatchStarted(
@@ -174,16 +217,81 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
     );
   }
 
+  Future<void> _syncTaskReminderAlarm(
+    TaskEntity task, {
+    DateTime? previousDueAt,
+  }) async {
+    try {
+      final ownerUid = task.assigneeId.trim().isNotEmpty
+          ? task.assigneeId.trim()
+          : task.createdBy.trim();
+      if (ownerUid.isEmpty) return;
+
+      if (previousDueAt != null && previousDueAt != task.dueAt) {
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+          TaskReminderSyncPolicy.osAlarmId(
+            ownerUid: ownerUid,
+            taskId: task.id,
+            dueAt: previousDueAt,
+          ),
+        );
+      }
+
+      final currentAlarmId = TaskReminderSyncPolicy.osAlarmId(
+        ownerUid: ownerUid,
+        taskId: task.id,
+        dueAt: task.dueAt,
+      );
+      if (task.isClosed || task.dueAt == null) {
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+          currentAlarmId,
+        );
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(task.id);
+        return;
+      }
+
+      final now = DateTime.now();
+      if (task.dueAt!.isAfter(now.add(const Duration(seconds: 30)))) {
+        await NativeAlarmSchedulerBridge.instance.scheduleEventAlarm(
+          eventId: currentAlarmId,
+          title: task.title,
+          subtitle: 'Nhắc hạn công việc',
+          eventStartsAt: task.dueAt!,
+          minutesBefore: 15,
+          fullScreen: false,
+        );
+      }
+    } catch (_) {}
+  }
+
   Future<void> _onCreateTask(
     TaskCreateSubmitted event,
     Emitter<TaskState> emit,
   ) async {
+    final opId = event.params.operationId?.trim();
+    if (opId != null &&
+        opId.isNotEmpty &&
+        !_handledCreateOperationIds.add(opId)) {
+      return;
+    }
     emit(state.copyWith(clearFailure: true, clearMessage: true));
     final res = await _createTask(event.params);
+    TaskEntity? created;
     res.fold(
-      (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-      (_) => emit(state.copyWith(message: 'Đã tạo công việc mới.')),
+      (f) {
+        if (opId != null && opId.isNotEmpty) {
+          _handledCreateOperationIds.remove(opId);
+        }
+        emit(state.copyWith(failure: f, clearMessage: true));
+      },
+      (task) {
+        created = task;
+        emit(state.copyWith(message: 'Đã tạo công việc mới.'));
+      },
     );
+    if (created != null) {
+      await _syncTaskReminderAlarm(created!);
+    }
   }
 
   Future<void> _onRespondTask(
@@ -192,16 +300,22 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
   ) async {
     emit(state.copyWith(clearFailure: true, clearMessage: true));
     final res = await _respondToTask(event.params);
-    res.fold(
-      (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-      (_) => emit(
+    var ok = false;
+    res.fold((f) => emit(state.copyWith(failure: f, clearMessage: true)), (_) {
+      ok = true;
+      emit(
         state.copyWith(
           message: event.params.accept
               ? 'Đã nhận nhiệm vụ.'
               : 'Đã từ chối nhiệm vụ.',
         ),
-      ),
-    );
+      );
+    });
+    if (ok && !event.params.accept) {
+      await _syncTaskReminderAlarm(
+        event.params.task.copyWith(status: TaskWorkflowStatus.declined),
+      );
+    }
   }
 
   Future<void> _onStatusChanged(
@@ -214,9 +328,10 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
       task: event.task,
       nextStatus: event.nextStatus,
     );
-    res.fold(
-      (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-      (_) => emit(
+    var ok = false;
+    res.fold((f) => emit(state.copyWith(failure: f, clearMessage: true)), (_) {
+      ok = true;
+      emit(
         state.copyWith(
           message:
               event.nextStatus == TaskWorkflowStatus.done &&
@@ -224,8 +339,13 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
               ? 'Đã hoàn thành và tự động tạo kỳ lặp tiếp theo.'
               : 'Đã cập nhật tiến độ công việc.',
         ),
-      ),
-    );
+      );
+    });
+    if (ok) {
+      await _syncTaskReminderAlarm(
+        event.task.copyWith(status: event.nextStatus),
+      );
+    }
   }
 
   Future<void> _onTaskUpdated(
@@ -243,10 +363,23 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
       priority: event.priority,
       recurrence: event.recurrence,
     );
-    res.fold(
-      (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-      (_) => emit(state.copyWith(message: 'Đã cập nhật công việc.')),
-    );
+    var ok = false;
+    res.fold((f) => emit(state.copyWith(failure: f, clearMessage: true)), (_) {
+      ok = true;
+      emit(state.copyWith(message: 'Đã cập nhật công việc.'));
+    });
+    if (ok) {
+      await _syncTaskReminderAlarm(
+        event.task.copyWith(
+          title: event.title,
+          dueAt: event.dueAt,
+          clearDueAt: event.clearDueAt,
+          priority: event.priority,
+          recurrence: event.recurrence,
+        ),
+        previousDueAt: event.task.dueAt,
+      );
+    }
   }
 
   Future<void> _onTaskDeleted(
@@ -258,10 +391,52 @@ class TaskBloc extends Bloc<TaskEvent, TaskState> {
       actorUserId: event.actorUserId,
       task: event.task,
     );
+    var ok = false;
+    res.fold((f) => emit(state.copyWith(failure: f, clearMessage: true)), (_) {
+      ok = true;
+      emit(state.copyWith(message: 'Đã xóa công việc "${event.task.title}".'));
+    });
+    if (ok) {
+      await _syncTaskReminderAlarm(
+        event.task.copyWith(status: TaskWorkflowStatus.declined),
+      );
+    }
+  }
+
+  Future<void> _onTaskReordered(
+    TaskReordered event,
+    Emitter<TaskState> emit,
+  ) async {
+    emit(state.copyWith(clearFailure: true, clearMessage: true));
+    final res = await _repository.reorderTasks(
+      actorUserId: event.actorUserId,
+      reorderedTasks: event.reorderedTasks,
+    );
     res.fold(
       (f) => emit(state.copyWith(failure: f, clearMessage: true)),
-      (_) => emit(
-        state.copyWith(message: 'Đã xóa công việc "${event.task.title}".'),
+      (_) => emit(state.copyWith(message: 'Đã lưu thứ tự công việc.')),
+    );
+  }
+
+  Future<void> _onDepartedMemberReassigned(
+    TaskDepartedMemberReassigned event,
+    Emitter<TaskState> emit,
+  ) async {
+    emit(state.copyWith(clearFailure: true, clearMessage: true));
+    final res = await _repository.reassignTasksForDepartedMember(
+      actorUserId: event.actorUserId,
+      familyId: event.familyId,
+      departedUserId: event.departedUserId,
+      preferredFallbackAssigneeId: event.preferredFallbackAssigneeId,
+    );
+    res.fold(
+      (f) => emit(state.copyWith(failure: f, clearMessage: true)),
+      (count) => emit(
+        state.copyWith(
+          message: count > 0
+              ? 'Đã chuyển giao $count công việc sang thành viên còn lại.'
+              : 'Không có công việc mở cần chuyển giao.',
+        ),
       ),
     );
   }

@@ -1,5 +1,8 @@
 import 'package:equatable/equatable.dart';
 
+import '../entities/calendar_entities.dart';
+import 'calendar_domain_policies.dart';
+
 enum PlannerCalendarSpace {
   privateSpace('private', 'Riêng tư'),
   workSpace('work', 'Công việc'),
@@ -233,7 +236,41 @@ abstract final class DailyPlannerTimeblockEngine {
     return null;
   }
 
-  /// Expands recurring instances while honoring `excludedDayKeys` (`EXDATE`) and `overridesByDayKey`.
+  /// Detects pairwise timed event conflicts on the same day or overlapping windows.
+  static List<ScheduleConflictPair> detectCalendarEventConflicts(
+    List<CalendarEventEntity> events,
+  ) {
+    final timed = events.where((e) => !e.isAllDay).toList()
+      ..sort((a, b) => a.startsAt.compareTo(b.startsAt));
+    final conflicts = <ScheduleConflictPair>[];
+    for (var i = 0; i < timed.length; i++) {
+      for (var j = i + 1; j < timed.length; j++) {
+        final a = timed[i];
+        final b = timed[j];
+        if (!b.startsAt.isBefore(a.endsAt)) {
+          break;
+        }
+        final overlapStart = a.startsAt.isAfter(b.startsAt)
+            ? a.startsAt
+            : b.startsAt;
+        final overlapEnd = a.endsAt.isBefore(b.endsAt) ? a.endsAt : b.endsAt;
+        final mins = overlapEnd.difference(overlapStart).inMinutes;
+        if (mins > 0) {
+          conflicts.add(
+            ScheduleConflictPair(
+              firstEventId: a.id,
+              secondEventId: b.id,
+              overlapMinutes: mins,
+            ),
+          );
+        }
+      }
+    }
+    return conflicts;
+  }
+
+  /// Expands recurring instances while honoring `excludedDayKeys` (`EXDATE`),
+  /// `overridesByDayKey`, and IANA wall-clock invariance across DST transitions.
   static List<TimeBlockSlot> expandRecurringWithExceptions({
     required TimeBlockSlot master,
     required int intervalDays,
@@ -243,17 +280,63 @@ abstract final class DailyPlannerTimeblockEngine {
         const <String, TimeBlockSlot>{},
   }) {
     final duration = master.endsAt.difference(master.startsAt);
+    final safeInterval = intervalDays < 1 ? 1 : intervalDays;
+    final useZone = CalendarTimezoneEngine.supportsKnownOffsetCalculation(
+      master.timeZoneId,
+    );
+    final anchorWall = useZone
+        ? CalendarTimezoneEngine.wallClockViewInZone(
+            master.startsAt,
+            master.timeZoneId,
+          )
+        : master.startsAt;
+    final anchorDate = CalendarDateOnly(
+      anchorWall.year,
+      anchorWall.month,
+      anchorWall.day,
+    );
+
     final results = <TimeBlockSlot>[];
     for (var i = 0; i < maxOccurrences; i++) {
-      final occStart = master.startsAt.add(Duration(days: i * intervalDays));
-      final dayKey =
-          '${occStart.year}-${occStart.month.toString().padLeft(2, '0')}-${occStart.day.toString().padLeft(2, '0')}';
+      final occDate = anchorDate.addDays(i * safeInterval);
+      final dayKey = occDate.toIsoDateString();
       if (excludedDayKeys.contains(dayKey)) {
         continue;
       }
       if (overridesByDayKey.containsKey(dayKey)) {
         results.add(overridesByDayKey[dayKey]!);
         continue;
+      }
+      final DateTime occStart;
+      if (useZone) {
+        final utc = CalendarTimezoneEngine.utcInstantFromWallClock(
+          ianaTimeZone: master.timeZoneId,
+          year: occDate.year,
+          month: occDate.month,
+          day: occDate.day,
+          hour: anchorWall.hour,
+          minute: anchorWall.minute,
+          second: anchorWall.second,
+        );
+        occStart = master.startsAt.isUtc ? utc : utc.toLocal();
+      } else {
+        occStart = master.startsAt.isUtc
+            ? DateTime.utc(
+                occDate.year,
+                occDate.month,
+                occDate.day,
+                master.startsAt.hour,
+                master.startsAt.minute,
+                master.startsAt.second,
+              )
+            : DateTime(
+                occDate.year,
+                occDate.month,
+                occDate.day,
+                master.startsAt.hour,
+                master.startsAt.minute,
+                master.startsAt.second,
+              );
       }
       results.add(
         TimeBlockSlot(
