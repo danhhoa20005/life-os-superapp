@@ -61,16 +61,20 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
   Future<Result<GeminiConnectionConfig>> saveConnectionSettings({
     String? newApiKey,
     bool? enabled,
+    bool? cloudAiConsentGranted,
     String? modelId,
     bool? maskSensitiveInfo,
+    bool? strictOfflineMode,
   }) async {
     try {
       final updated = await _remote.writeConfig(
         userId: _resolveUserId(),
         newApiKey: newApiKey,
         enabled: enabled,
+        cloudAiConsentGranted: cloudAiConsentGranted,
         modelId: modelId,
         maskSensitiveInfo: maskSensitiveInfo,
+        strictOfflineMode: strictOfflineMode,
       );
       return Success(updated);
     } on AppException catch (e) {
@@ -110,6 +114,7 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
       return Success(msg);
     } on AppException catch (e) {
       if (e.code == 'GEMINI_KEY_MISSING' ||
+          e.code == 'GEMINI_STRICT_OFFLINE' ||
           e.code.startsWith('GEMINI_HTTP_4')) {
         return Err(ValidationFailure(message: e.message, code: e.code));
       }
@@ -139,21 +144,39 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
 
     final sw = Stopwatch()..start();
     final refNow = referenceTime ?? DateTime.now();
+    final injectionDetected = GeminiRemoteDataSource.detectPromptInjection(
+      trimmed,
+    );
 
     // Tier 1: Instant `< 2ms` Offline Omni-Intent Parser
-    final rawOfflineDrafts = SmartOmniIntentParser.parseMulti(
+    final parsedOfflineDrafts = SmartOmniIntentParser.parseMulti(
       trimmed,
       now: refNow,
     );
+    final rawOfflineDrafts = injectionDetected
+        ? parsedOfflineDrafts
+              .where(
+                (d) =>
+                    d.kind != OmniActionKind.transaction &&
+                    d.kind != OmniActionKind.groupSplit,
+              )
+              .toList(growable: false)
+        : parsedOfflineDrafts;
 
     final config = await _remote.readConfig(userId: _resolveUserId());
+    final consentGranted = await _remote.readCloudAiConsent(
+      userId: _resolveUserId(),
+    );
     final gateDecision = SmartHybridGate.evaluate(
       rawInput: trimmed,
       localDrafts: rawOfflineDrafts,
       config: config,
-      allowCloudIfConfigured: forceGeminiIfConfigured,
+      allowCloudIfConfigured: forceGeminiIfConfigured && consentGranted,
     );
-    if (gateDecision.shouldUseCloud && config.isReadyForCloud) {
+    if (!config.strictOfflineMode &&
+        consentGranted &&
+        gateDecision.shouldUseCloud &&
+        config.isReadyForCloud) {
       try {
         final cloudRes = await _remote.generateMultiDomainPlan(
           userId: _resolveUserId(),
@@ -164,9 +187,11 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
         );
 
         // Preserve any non-financial offline drafts if cloud returned empty on an actionable command
-        final resolvedDrafts = cloudRes.drafts.isNotEmpty
-            ? cloudRes.drafts
-            : await _enrichOfflineDrafts(rawOfflineDrafts);
+        final resolvedDrafts = injectionDetected
+            ? rawOfflineDrafts
+            : (cloudRes.drafts.isNotEmpty
+                  ? cloudRes.drafts
+                  : await _enrichOfflineDrafts(rawOfflineDrafts));
         sw.stop();
 
         return Success(
@@ -178,6 +203,8 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
             assistantInsightVi: cloudRes.assistantInsightVi,
             actionDrafts: resolvedDrafts,
             latencyMs: sw.elapsedMilliseconds,
+            requiresUserConfirmation: true,
+            promptInjectionDetected: injectionDetected,
           ),
         );
       } on AppException catch (e) {
@@ -189,12 +216,13 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
             usedGeminiCloud: false,
             usedOfflineFallback: true,
             fallbackNoticeVi: e.message,
-            assistantInsightVi: _buildOfflineCoachingVi(
-              enrichedOffline,
-              contextSnapshot,
-            ),
+            assistantInsightVi: injectionDetected
+                ? 'Phát hiện mẫu chỉ dẫn bất thường — đã khóa hoàn toàn thao tác tạo giao dịch tự động.'
+                : _buildOfflineCoachingVi(enrichedOffline, contextSnapshot),
             actionDrafts: enrichedOffline,
             latencyMs: sw.elapsedMilliseconds,
+            requiresUserConfirmation: true,
+            promptInjectionDetected: injectionDetected,
           ),
         );
       } catch (_) {
@@ -207,12 +235,13 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
             usedOfflineFallback: true,
             fallbackNoticeVi:
                 'Tạm gián đoạn kết nối mạng; hệ thống đã xử lý an toàn trên máy.',
-            assistantInsightVi: _buildOfflineCoachingVi(
-              enrichedOffline,
-              contextSnapshot,
-            ),
+            assistantInsightVi: injectionDetected
+                ? 'Phát hiện mẫu chỉ dẫn bất thường — đã khóa hoàn toàn thao tác tạo giao dịch tự động.'
+                : _buildOfflineCoachingVi(enrichedOffline, contextSnapshot),
             actionDrafts: enrichedOffline,
             latencyMs: sw.elapsedMilliseconds,
+            requiresUserConfirmation: true,
+            promptInjectionDetected: injectionDetected,
           ),
         );
       }
@@ -225,12 +254,13 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
         originalInput: trimmed,
         usedGeminiCloud: false,
         usedOfflineFallback: false,
-        assistantInsightVi: _buildOfflineCoachingVi(
-          enrichedOffline,
-          contextSnapshot,
-        ),
+        assistantInsightVi: injectionDetected
+            ? 'Phát hiện mẫu chỉ dẫn bất thường — hệ thống chặn tạo giao dịch tự động và luôn chờ bạn xác nhận.'
+            : _buildOfflineCoachingVi(enrichedOffline, contextSnapshot),
         actionDrafts: enrichedOffline,
         latencyMs: sw.elapsedMilliseconds,
+        requiresUserConfirmation: true,
+        promptInjectionDetected: injectionDetected,
       ),
     );
   }
@@ -245,7 +275,7 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
 
     UserAiClassificationPreferences? prefs;
     List<PersonalizationRule> rules = const <PersonalizationRule>[];
-    final userId = _firebaseAuth?.currentUser?.uid;
+    final userId = _resolveUserId();
     final localSync = _localSync;
     if (localSync != null && userId != null && userId.isNotEmpty) {
       try {

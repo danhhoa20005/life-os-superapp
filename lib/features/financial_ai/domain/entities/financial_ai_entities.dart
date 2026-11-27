@@ -127,6 +127,14 @@ enum ConfidenceTier {
     ConfidenceTier.lowConfidence => 'Độ tin cậy thấp · Cần chọn lại',
     ConfidenceTier.unknown => 'Chưa xác định · Chờ phân loại',
   };
+
+  /// Mô tả độ tin cậy bằng ngôn ngữ tự nhiên tiếng Việt cho phần giải thích gợi ý.
+  String get naturalConfidenceVi => switch (this) {
+    ConfidenceTier.highConfidence => 'Rất chắc chắn',
+    ConfidenceTier.mediumConfidence => 'Khá chắc chắn, nên kiểm tra lại',
+    ConfidenceTier.lowConfidence => 'Chưa chắc chắn, cần bạn xác nhận',
+    ConfidenceTier.unknown => 'Chưa đủ dữ kiện hoặc ngoài phạm vi tài chính',
+  };
 }
 
 enum AmbiguityFlag {
@@ -284,6 +292,9 @@ class FinancialModelMetadata extends Equatable {
   final bool isLoaded;
   final bool isNativeFfiActive;
   final bool usingRuleFallback;
+  final bool integrityVerified;
+  final String degradedReasonVi;
+  final List<String> supportedLabels;
 
   const FinancialModelMetadata({
     required this.modelId,
@@ -302,6 +313,9 @@ class FinancialModelMetadata extends Equatable {
     this.isLoaded = false,
     this.isNativeFfiActive = false,
     this.usingRuleFallback = false,
+    this.integrityVerified = false,
+    this.degradedReasonVi = '',
+    this.supportedLabels = const [],
   });
 
   static const FinancialModelMetadata fallbackMetadata = FinancialModelMetadata(
@@ -315,7 +329,30 @@ class FinancialModelMetadata extends Equatable {
     isLoaded: true,
     isNativeFfiActive: false,
     usingRuleFallback: true,
+    integrityVerified: false,
+    degradedReasonVi:
+        'Chưa tải hoặc không xác thực được mô hình FastText — đang dùng bộ quy tắc an toàn và luôn yêu cầu xác nhận.',
   );
+
+  factory FinancialModelMetadata.degradedFallback({
+    String reasonVi =
+        'Mô hình AI cục bộ thiếu hoặc lỗi toàn vẹn — chuyển sang chế độ gợi ý thận trọng.',
+  }) {
+    return FinancialModelMetadata(
+      modelId: 'rule_fallback_v1',
+      modelVersion: '1.0.0-fallback',
+      architecture: 'Deterministic Vietnamese Rule Classifier (Degraded)',
+      sizeBytes: 0,
+      sha256: '',
+      numClasses: 30,
+      totalOutputClasses: 30,
+      isLoaded: true,
+      isNativeFfiActive: false,
+      usingRuleFallback: true,
+      integrityVerified: false,
+      degradedReasonVi: reasonVi,
+    );
+  }
 
   @override
   List<Object?> get props => [
@@ -334,6 +371,9 @@ class FinancialModelMetadata extends Equatable {
     isLoaded,
     isNativeFfiActive,
     usingRuleFallback,
+    integrityVerified,
+    degradedReasonVi,
+    supportedLabels,
   ];
 }
 
@@ -508,6 +548,7 @@ class TransactionCandidate extends Equatable {
   final String? duplicateOfTransactionId;
   final String transactionFingerprint;
   final String? appliedPersonalizationRuleId;
+  final String explainWhyVi;
 
   const TransactionCandidate({
     required this.draftId,
@@ -536,7 +577,13 @@ class TransactionCandidate extends Equatable {
     this.duplicateOfTransactionId,
     required this.transactionFingerprint,
     this.appliedPersonalizationRuleId,
+    this.explainWhyVi = '',
   });
+
+  String get naturalConfidenceLabelVi =>
+      topPrediction.isOutOfDomain || confidence.tier == ConfidenceTier.unknown
+      ? ConfidenceTier.unknown.naturalConfidenceVi
+      : confidence.tier.naturalConfidenceVi;
 
   bool get isReadyToConfirm =>
       amountMinor > 0 &&
@@ -563,6 +610,7 @@ class TransactionCandidate extends Equatable {
     DateTime? occurredAt,
     bool? requiresConfirmation,
     List<AmbiguityFlag>? ambiguityFlags,
+    String? explainWhyVi,
   }) {
     return TransactionCandidate(
       draftId: draftId,
@@ -596,6 +644,7 @@ class TransactionCandidate extends Equatable {
       duplicateOfTransactionId: duplicateOfTransactionId,
       transactionFingerprint: transactionFingerprint,
       appliedPersonalizationRuleId: appliedPersonalizationRuleId,
+      explainWhyVi: explainWhyVi ?? this.explainWhyVi,
     );
   }
 
@@ -622,6 +671,7 @@ class TransactionCandidate extends Equatable {
     isDuplicateCandidate,
     transactionFingerprint,
     appliedPersonalizationRuleId,
+    explainWhyVi,
   ];
 }
 
@@ -643,6 +693,9 @@ class FinancialAnalysisResult extends Equatable {
   });
 
   bool get hasActionableCandidates => candidates.isNotEmpty;
+
+  bool get isModelIntegrityVerified =>
+      modelMetadata.integrityVerified && !modelMetadata.usingRuleFallback;
 
   @override
   List<Object?> get props => [

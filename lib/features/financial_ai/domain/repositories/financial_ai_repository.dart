@@ -89,6 +89,12 @@ abstract interface class FinancialAiRepository {
     required String ruleId,
   });
 
+  Future<Result<PersonalizationRule?>> undoLastCategoryCorrection(
+    String userId,
+  );
+
+  void resetInMemorySessionCaches({String? activeUserId});
+
   Future<Result<void>> clearAllPersonalizationData(String userId);
 
   Stream<Result<UserAiClassificationPreferences>> watchPreferences(

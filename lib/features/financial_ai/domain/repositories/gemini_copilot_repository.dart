@@ -7,8 +7,10 @@ abstract interface class GeminiCopilotRepository {
   Future<Result<GeminiConnectionConfig>> saveConnectionSettings({
     String? newApiKey,
     bool? enabled,
+    bool? cloudAiConsentGranted,
     String? modelId,
     bool? maskSensitiveInfo,
+    bool? strictOfflineMode,
   });
 
   Future<Result<GeminiConnectionConfig>> disconnectAndClearKey();

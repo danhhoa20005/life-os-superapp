@@ -272,6 +272,14 @@ class RuleBasedClassifier implements FinancialClassifier {
     'income.other': ['nhan 200k', 'nhan tien', 'thanh ly do cu'],
   };
 
+  static final Map<String, List<RegExp>> _compiledKeywordPatterns = {
+    for (final entry in _keywordRules.entries)
+      entry.key: [
+        for (final kw in entry.value)
+          RegExp('(?:^|[^a-z0-9])${RegExp.escape(kw)}(?:\$|[^a-z0-9])'),
+      ],
+  };
+
   @override
   FinancialModelMetadata get metadata => FinancialModelMetadata(
     modelId: 'rule_fallback_v1',
@@ -283,6 +291,9 @@ class RuleBasedClassifier implements FinancialClassifier {
     isLoaded: _initialized,
     isNativeFfiActive: false,
     usingRuleFallback: true,
+    integrityVerified: false,
+    degradedReasonVi:
+        'Đang dùng bộ phân loại theo quy tắc từ khóa nội bộ — luôn thận trọng và yêu cầu xác nhận.',
   );
 
   @override
@@ -296,15 +307,18 @@ class RuleBasedClassifier implements FinancialClassifier {
     final ascii = FinancialTextNormalizer.stripVnAccents(normalizedText);
     final scores = <String, double>{};
 
-    for (final entry in _keywordRules.entries) {
+    for (final entry in _compiledKeywordPatterns.entries) {
       var hits = 0;
-      for (final kw in entry.value) {
-        if (ascii.contains(kw)) {
+      for (var i = 0; i < entry.value.length; i++) {
+        if (entry.value[i].hasMatch(ascii)) {
+          final kw = _keywordRules[entry.key]![i];
           hits += kw.contains(' ') ? 2 : 1;
         }
       }
       if (hits > 0) {
-        scores[entry.key] = (0.58 + (hits * 0.14)).clamp(0.58, 0.92);
+        // Giữ trần xác suất fallback <= 0.78 (< ngưỡng highConfidence 0.87)
+        // để bộ quy tắc dự phòng không bao giờ giả lập độ tin cậy cao của mô hình ML.
+        scores[entry.key] = (0.54 + (hits * 0.10)).clamp(0.54, 0.78);
       }
     }
 
@@ -323,6 +337,7 @@ class RuleBasedClassifier implements FinancialClassifier {
         modelVersion: metadata.modelVersion,
         origin: ClassifierInferenceOrigin.deterministicRuleFallback,
         usedFallback: true,
+        isOutOfDomain: true,
       );
     }
 

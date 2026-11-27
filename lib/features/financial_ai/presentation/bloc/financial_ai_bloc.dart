@@ -185,6 +185,14 @@ final class FinancialPersonalizationCleared extends FinancialAiEvent {
   List<Object?> get props => [userId];
 }
 
+final class FinancialCategoryCorrectionUndone extends FinancialAiEvent {
+  final String userId;
+  const FinancialCategoryCorrectionUndone(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
 final class FinancialAiReset extends FinancialAiEvent {
   const FinancialAiReset();
 }
@@ -231,6 +239,7 @@ final class FinancialAiState extends Equatable {
     List<TransactionCandidate>? activeCandidates,
     List<TransactionCandidate>? pendingDrafts,
     List<PersonalizationRule>? personalizationRules,
+    bool? clearPreferences,
     UserAiClassificationPreferences? preferences,
     bool? isConfirming,
     Failure? failure,
@@ -253,7 +262,9 @@ final class FinancialAiState extends Equatable {
       personalizationRules: personalizationRules != null
           ? List.unmodifiable(personalizationRules)
           : this.personalizationRules,
-      preferences: preferences ?? this.preferences,
+      preferences: clearPreferences == true
+          ? null
+          : (preferences ?? this.preferences),
       isConfirming: isConfirming ?? this.isConfirming,
       failure: clearFailure ? null : (failure ?? this.failure),
       feedbackMessage: clearFeedback
@@ -286,6 +297,7 @@ class FinancialAiBloc extends Bloc<FinancialAiEvent, FinancialAiState> {
   final ConfirmTransactionDraftUseCase _confirmDraft;
   final SaveCategoryCorrectionUseCase _saveCorrection;
   final GetPendingTransactionsUseCase _getPendingDrafts;
+  String? _boundUserId;
 
   FinancialAiBloc({
     required FinancialAiRepository repository,
@@ -327,13 +339,40 @@ class FinancialAiBloc extends Bloc<FinancialAiEvent, FinancialAiState> {
       _onPersonalizationCleared,
       transformer: sequential(),
     );
+    on<FinancialCategoryCorrectionUndone>(
+      _onCategoryCorrectionUndone,
+      transformer: sequential(),
+    );
     on<FinancialAiReset>(_onReset, transformer: sequential());
+  }
+
+  void _isolateSessionOnUidSwitch(
+    String userId,
+    Emitter<FinancialAiState> emit,
+  ) {
+    final cleanUid = userId.trim();
+    if (_boundUserId != null && _boundUserId != cleanUid) {
+      _repository.resetInMemorySessionCaches(activeUserId: cleanUid);
+      emit(
+        state.copyWith(
+          clearAnalysis: true,
+          activeCandidates: const [],
+          pendingDrafts: const [],
+          personalizationRules: const [],
+          clearPreferences: true,
+          clearFailure: true,
+          clearFeedback: true,
+        ),
+      );
+    }
+    _boundUserId = cleanUid;
   }
 
   Future<void> _onInitialized(
     FinancialAiInitialized event,
     Emitter<FinancialAiState> emit,
   ) async {
+    _isolateSessionOnUidSwitch(event.userId, emit);
     emit(state.copyWith(status: FinancialAiStatus.loading, clearFailure: true));
     final initRes = await _repository.initializeEngine();
     initRes.fold(
@@ -378,6 +417,7 @@ class FinancialAiBloc extends Bloc<FinancialAiEvent, FinancialAiState> {
     FinancialTextSubmitted event,
     Emitter<FinancialAiState> emit,
   ) async {
+    _isolateSessionOnUidSwitch(event.userId, emit);
     emit(
       state.copyWith(
         status: FinancialAiStatus.analyzing,
@@ -679,6 +719,24 @@ class FinancialAiBloc extends Bloc<FinancialAiEvent, FinancialAiState> {
           personalizationRules: const [],
           feedbackMessage:
               'Đã xóa toàn bộ dữ liệu cá nhân hóa AI trên thiết bị.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _onCategoryCorrectionUndone(
+    FinancialCategoryCorrectionUndone event,
+    Emitter<FinancialAiState> emit,
+  ) async {
+    final res = await _repository.undoLastCategoryCorrection(event.userId);
+    res.fold(
+      (f) => emit(state.copyWith(failure: f)),
+      (restored) => emit(
+        state.copyWith(
+          clearFailure: true,
+          feedbackMessage: restored == null
+              ? 'Đã hoàn tác quy tắc vừa chỉnh sửa gần nhất.'
+              : 'Đã khôi phục quy tắc trước đó cho "${restored.merchantDisplay}".',
         ),
       ),
     );

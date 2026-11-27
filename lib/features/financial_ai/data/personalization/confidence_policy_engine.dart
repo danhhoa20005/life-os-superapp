@@ -14,6 +14,11 @@ abstract final class ConfidencePolicyEngine {
     };
   }
 
+  static double _safeUnit(double value, {double fallback = 0.0}) {
+    if (!value.isFinite) return fallback;
+    return value.clamp(0.0, 1.0).toDouble();
+  }
+
   static ClassificationConfidence evaluate({
     required ExtractedFinancialEntity extracted,
     required CategoryPrediction topPrediction,
@@ -27,11 +32,14 @@ abstract final class ConfidencePolicyEngine {
     double? mediumConfidenceThresholdOverride,
     double? oodProbability,
   }) {
-    final amountConf = extracted.amountConfidence.clamp(0.0, 1.0);
-    final typeConf = extracted.typeConfidence.clamp(0.0, 1.0);
-    final catConf = topPrediction.probability.clamp(0.0, 1.0);
-    final merchConf = extracted.merchantConfidence.clamp(0.0, 1.0);
+    final amountConf = _safeUnit(extracted.amountConfidence);
+    final typeConf = _safeUnit(extracted.typeConfidence);
+    final catConf = _safeUnit(topPrediction.probability);
+    final merchConf = _safeUnit(extracted.merchantConfidence);
     final srcConf = sourceReliability(source);
+    final safeOodProb = oodProbability == null
+        ? null
+        : (oodProbability.isFinite ? oodProbability : 1.0);
 
     final isTransferType =
         extracted.transactionType ==
@@ -40,12 +48,16 @@ abstract final class ConfidencePolicyEngine {
             FinancialTransactionType.investmentTransfer;
     final isPersonalized =
         topPrediction.origin == ClassifierInferenceOrigin.personalizationRule;
+    final isDegradedFallback =
+        modelMeta.usingRuleFallback ||
+        topPrediction.origin ==
+            ClassifierInferenceOrigin.deterministicRuleFallback;
     final isRejectedOod =
         !isTransferType &&
         !isPersonalized &&
         (topPrediction.isOutOfDomain ||
-            (oodProbability != null &&
-                oodProbability >= modelMeta.oodRejectThreshold) ||
+            (safeOodProb != null &&
+                safeOodProb >= modelMeta.oodRejectThreshold) ||
             catConf < modelMeta.lowConfidenceThreshold);
 
     // Critical bottleneck: if amount/type missing or OOD rejected, tier drops to unknown!
@@ -86,15 +98,19 @@ abstract final class ConfidencePolicyEngine {
         allFlags.contains(AmbiguityFlag.unmappedUserCategory) ||
         allFlags.contains(AmbiguityFlag.missingDestinationWalletForTransfer);
 
-    final mediumThreshold =
-        (mediumConfidenceThresholdOverride ??
-                modelMeta.mediumConfidenceThreshold)
-            .clamp(0.35, 0.85);
-    final highThreshold = mediumThreshold > modelMeta.highConfidenceThreshold
+    final medOverride = mediumConfidenceThresholdOverride;
+    final rawMed = (medOverride != null && medOverride.isFinite)
+        ? medOverride
+        : modelMeta.mediumConfidenceThreshold;
+    final mediumThreshold = _safeUnit(rawMed, fallback: 0.52).clamp(0.35, 0.85);
+    final rawHigh = modelMeta.highConfidenceThreshold.isFinite
+        ? modelMeta.highConfidenceThreshold
+        : 0.87;
+    final highThreshold = mediumThreshold > rawHigh
         ? (mediumThreshold + 0.08).clamp(0.60, 0.95)
-        : modelMeta.highConfidenceThreshold;
+        : rawHigh.clamp(mediumThreshold, 0.99);
 
-    final ConfidenceTier tier;
+    ConfidenceTier tier;
     if (criticalMin < modelMeta.lowConfidenceThreshold) {
       tier = ConfidenceTier.unknown;
     } else if (criticalMin < mediumThreshold || hasBlockingAmbiguity) {
@@ -105,11 +121,25 @@ abstract final class ConfidencePolicyEngine {
       tier = ConfidenceTier.highConfidence;
     }
 
+    // Fail-closed calibration guard: khi mô hình ML thiếu/hỏng và rơi về fallback,
+    // tuyệt đối không tự tin cao hay tự ghi sổ nếu không có quy tắc cá nhân hóa rõ ràng.
+    if (isDegradedFallback && !isPersonalized && !isTransferType) {
+      if (!modelMeta.integrityVerified &&
+          modelMeta.degradedReasonVi.isNotEmpty &&
+          tier == ConfidenceTier.highConfidence) {
+        tier = ConfidenceTier.mediumConfidence;
+      }
+      if (tier == ConfidenceTier.highConfidence) {
+        tier = ConfidenceTier.mediumConfidence;
+      }
+    }
+
     // Strict Auto-Post Gate (Phase 11 & Phase 17):
     // NEVER auto-post on category confidence alone! Requires highConfidence + zero ambiguity
-    // + verified wallet + verified category + non-duplicate + verified/notification source.
+    // + verified wallet + verified category + non-duplicate + verified model (unless personalization rule).
     final canAutoPost =
         tier == ConfidenceTier.highConfidence &&
+        (!isDegradedFallback || isPersonalized || isTransferType) &&
         allFlags.isEmpty &&
         !isDuplicateCandidate &&
         hasValidSourceWallet &&
