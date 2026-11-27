@@ -67,14 +67,30 @@ class _FamilyDocumentsPageState extends State<FamilyDocumentsPage> {
       buildWhen: (p, n) =>
           p.documents != n.documents ||
           p.selectedFolder != n.selectedFolder ||
-          p.searchQuery != n.searchQuery,
+          p.searchQuery != n.searchQuery ||
+          p.pendingLocalCleanup != n.pendingLocalCleanup ||
+          p.isPendingCleanupRetrying != n.isPendingCleanupRetrying ||
+          p.pendingLocalCleanupCount != n.pendingLocalCleanupCount,
       listenWhen: (p, n) =>
           p.searchQuery != n.searchQuery ||
           (n.failure != null && p.failure != n.failure) ||
-          (n.message != null && p.message != n.message),
+          (n.message != null && p.message != n.message) ||
+          (n.activePreview != null && p.activePreview != n.activePreview),
       listener: (context, state) {
         if (state.searchQuery.isEmpty && _searchCtrl.text.isNotEmpty) {
           _searchCtrl.clear();
+        }
+        if (state.activePreview != null) {
+          final preview = state.activePreview!;
+          final previewDoc = state.previewDocument;
+          context.read<DocumentVaultBloc>().add(
+            const DocumentVaultAttachmentPreviewCleared(),
+          );
+          _showAttachmentPreviewDialog(
+            context,
+            document: previewDoc,
+            preview: preview,
+          );
         }
         if (state.failure != null) {
           LifeOsTopToast.show(
@@ -369,6 +385,89 @@ class _FamilyDocumentsPageState extends State<FamilyDocumentsPage> {
                               ],
                             ),
                             const SizedBox(height: 8),
+                            if (state.pendingLocalCleanup ||
+                                state.pendingLocalCleanupCount > 0) ...[
+                              LifeOsSoftCard(
+                                key: const Key(
+                                  'documents_pending_cleanup_banner',
+                                ),
+                                backgroundColor: LifeOsAccentTone.amber
+                                    .resolve(context)
+                                    .$1,
+                                borderColor: LifeOsAccentTone.amber
+                                    .resolve(context)
+                                    .$2
+                                    .withValues(alpha: 0.35),
+                                padding: const EdgeInsets.all(12),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        Icon(
+                                          Icons.cleaning_services_outlined,
+                                          size: 18,
+                                          color: LifeOsAccentTone.amber
+                                              .resolve(context)
+                                              .$2,
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Còn ${state.pendingLocalCleanupCount > 0 ? state.pendingLocalCleanupCount : 1} tệp mã hóa cục bộ chờ xóa',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w800,
+                                              color: c.textPrimary,
+                                              fontFeatures: const [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      'Hồ sơ trên đám mây đã xóa, nhưng tệp vật lý trong kho thiết bị chưa xóa được ngay và đang lưu trong hàng đợi pending_cleanups.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: c.textSecondary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    SizedBox(
+                                      height: 48,
+                                      child: FilledButton.tonalIcon(
+                                        key: const Key(
+                                          'documents_retry_cleanup_btn',
+                                        ),
+                                        onPressed:
+                                            state.isPendingCleanupRetrying
+                                            ? null
+                                            : () => context
+                                                  .read<DocumentVaultBloc>()
+                                                  .add(
+                                                    DocumentVaultRetryPendingCleanupsRequested(
+                                                      user.id,
+                                                    ),
+                                                  ),
+                                        icon: const Icon(
+                                          Icons.refresh_rounded,
+                                          size: 18,
+                                        ),
+                                        label: Text(
+                                          state.isPendingCleanupRetrying
+                                              ? 'Đang dọn lại...'
+                                              : 'Thử dọn lại',
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                            ],
 
                             if (visible.isEmpty)
                               LifeOsMintHeroCard(
@@ -435,247 +534,427 @@ class _FamilyDocumentsPageState extends State<FamilyDocumentsPage> {
                                   padding: const EdgeInsets.only(bottom: 10),
                                   child: LifeOsSoftCard(
                                     padding: const EdgeInsets.all(14),
-                                    child: Row(
+                                    child: Column(
                                       crossAxisAlignment:
-                                          CrossAxisAlignment.start,
+                                          CrossAxisAlignment.stretch,
                                       children: [
-                                        LifeOsIconSquircle(
-                                          icon: doc.isFamilyShared
-                                              ? Icons.folder_shared_outlined
-                                              : Icons
-                                                    .insert_drive_file_outlined,
-                                          tone: expired
-                                              ? LifeOsAccentTone.coral
-                                              : soon
-                                              ? LifeOsAccentTone.amber
-                                              : LifeOsAccentTone.emerald,
+                                        Row(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            LifeOsIconSquircle(
+                                              icon: doc.isFamilyShared
+                                                  ? Icons.folder_shared_outlined
+                                                  : Icons
+                                                        .insert_drive_file_outlined,
+                                              tone: expired
+                                                  ? LifeOsAccentTone.coral
+                                                  : soon
+                                                  ? LifeOsAccentTone.amber
+                                                  : LifeOsAccentTone.emerald,
+                                            ),
+                                            const SizedBox(width: 12),
+                                            Expanded(
+                                              child: Column(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.start,
+                                                children: [
+                                                  Text(
+                                                    doc.title,
+                                                    style: TextStyle(
+                                                      fontSize: 15,
+                                                      fontWeight:
+                                                          FontWeight.w800,
+                                                      color: c.textPrimary,
+                                                    ),
+                                                  ),
+                                                  if (doc
+                                                      .referenceCode
+                                                      .isNotEmpty)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            top: 2,
+                                                          ),
+                                                      child: Text(
+                                                        isRevealed
+                                                            ? 'Mã tham chiếu: ${doc.referenceCode}'
+                                                            : 'Mã tham chiếu: ${PrivacyMaskFormatter.maskCode(doc.referenceCode)}',
+                                                        style: TextStyle(
+                                                          fontSize: 12.5,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color: c.primary,
+                                                          fontFeatures: const [
+                                                            FontFeature.tabularFigures(),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  if (doc.note.isNotEmpty)
+                                                    Padding(
+                                                      padding:
+                                                          const EdgeInsets.only(
+                                                            top: 3,
+                                                          ),
+                                                      child: Text(
+                                                        isRevealed
+                                                            ? doc.note
+                                                            : PrivacyMaskFormatter.maskNotePreview(
+                                                                doc.note,
+                                                              ),
+                                                        style: TextStyle(
+                                                          fontSize: 12.5,
+                                                          color:
+                                                              c.textSecondary,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  if (doc.expiryDate != null ||
+                                                      doc.hasAttachmentReference) ...[
+                                                    const SizedBox(height: 6),
+                                                    Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 6,
+                                                      children: [
+                                                        if (doc.expiryDate !=
+                                                            null)
+                                                          LifeOsStatusPill(
+                                                            label: expired
+                                                                ? 'Đã quá hạn: ${_dateFmt.format(doc.expiryDate!)}'
+                                                                : soon
+                                                                ? 'Sắp hết hạn: ${_dateFmt.format(doc.expiryDate!)}'
+                                                                : 'Hiệu lực đến: ${_dateFmt.format(doc.expiryDate!)}',
+                                                            tone: expired
+                                                                ? LifeOsAccentTone
+                                                                      .coral
+                                                                : soon
+                                                                ? LifeOsAccentTone
+                                                                      .amber
+                                                                : LifeOsAccentTone
+                                                                      .emerald,
+                                                          ),
+                                                        if (doc
+                                                            .hasAttachmentReference)
+                                                          LifeOsStatusPill(
+                                                            key: Key(
+                                                              'doc_local_availability_pill_${doc.id}',
+                                                            ),
+                                                            label:
+                                                                doc.localFileAvailable
+                                                                ? 'Tệp mã hóa trên máy'
+                                                                : 'Chỉ lưu trên thiết bị gốc',
+                                                            tone:
+                                                                doc.localFileAvailable
+                                                                ? LifeOsAccentTone
+                                                                      .blue
+                                                                : LifeOsAccentTone
+                                                                      .amber,
+                                                          ),
+                                                      ],
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                        const SizedBox(width: 12),
-                                        Expanded(
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                doc.title,
-                                                style: TextStyle(
-                                                  fontSize: 15,
-                                                  fontWeight: FontWeight.w800,
-                                                  color: c.textPrimary,
+                                        const SizedBox(height: 6),
+                                        Wrap(
+                                          alignment: WrapAlignment.end,
+                                          spacing: 2,
+                                          runSpacing: 2,
+                                          children: [
+                                            if (hasSensitive)
+                                              IconButton(
+                                                key: Key(
+                                                  'toggle_doc_sensitive_${doc.id}',
+                                                ),
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                tooltip: isRevealed
+                                                    ? 'Ẩn mã & ghi chú'
+                                                    : 'Hiện mã & ghi chú',
+                                                onPressed: () => setState(() {
+                                                  if (isRevealed) {
+                                                    _revealedDocIds.remove(
+                                                      doc.id,
+                                                    );
+                                                  } else {
+                                                    _revealedDocIds.add(doc.id);
+                                                  }
+                                                }),
+                                                icon: Icon(
+                                                  isRevealed
+                                                      ? Icons
+                                                            .visibility_off_outlined
+                                                      : Icons
+                                                            .visibility_outlined,
+                                                  size: 19,
+                                                  color: c.textSecondary,
                                                 ),
                                               ),
-                                              if (doc.referenceCode.isNotEmpty)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                        top: 2,
+                                            if (doc.isFamilyShared)
+                                              IconButton(
+                                                key: Key(
+                                                  'report_family_doc_btn_${doc.id}',
+                                                ),
+                                                constraints:
+                                                    const BoxConstraints(
+                                                      minWidth: 48,
+                                                      minHeight: 48,
+                                                    ),
+                                                tooltip:
+                                                    'Báo cáo nội dung hoặc chặn thành viên',
+                                                onPressed: () async {
+                                                  final action = await showDialog<String>(
+                                                    context: context,
+                                                    builder: (dialogCtx) => AlertDialog(
+                                                      key: const Key(
+                                                        'family_ugc_report_block_dialog',
                                                       ),
-                                                  child: Text(
-                                                    isRevealed
-                                                        ? 'Mã tham chiếu: ${doc.referenceCode}'
-                                                        : 'Mã tham chiếu: ${PrivacyMaskFormatter.maskCode(doc.referenceCode)}',
+                                                      title: const Text(
+                                                        'Báo cáo nội dung hoặc Chặn thành viên',
+                                                      ),
+                                                      content: Text(
+                                                        'Bạn muốn báo cáo tài liệu chia sẻ "${doc.title}" hay ẩn toàn bộ nội dung từ thành viên đăng tài liệu này?',
+                                                      ),
+                                                      actions: [
+                                                        TextButton(
+                                                          onPressed: () =>
+                                                              Navigator.of(
+                                                                dialogCtx,
+                                                              ).pop(),
+                                                          child: const Text(
+                                                            'Hủy',
+                                                          ),
+                                                        ),
+                                                        OutlinedButton(
+                                                          key: const Key(
+                                                            'family_ugc_block_author_btn',
+                                                          ),
+                                                          onPressed: () =>
+                                                              Navigator.of(
+                                                                dialogCtx,
+                                                              ).pop(
+                                                                'block_author',
+                                                              ),
+                                                          child: const Text(
+                                                            'Chặn thành viên này',
+                                                          ),
+                                                        ),
+                                                        FilledButton(
+                                                          key: const Key(
+                                                            'family_ugc_report_content_btn',
+                                                          ),
+                                                          onPressed: () =>
+                                                              Navigator.of(
+                                                                dialogCtx,
+                                                              ).pop(
+                                                                'report_doc',
+                                                              ),
+                                                          child: const Text(
+                                                            'Báo cáo & Ẩn tài liệu',
+                                                          ),
+                                                        ),
+                                                      ],
+                                                    ),
+                                                  );
+                                                  if (!context.mounted ||
+                                                      action == null) {
+                                                    return;
+                                                  }
+                                                  setState(() {
+                                                    if (action ==
+                                                            'block_author' &&
+                                                        doc.ownerId !=
+                                                            user.id) {
+                                                      _blockedOwnerIds.add(
+                                                        doc.ownerId,
+                                                      );
+                                                    }
+                                                    _reportedDocIds.add(doc.id);
+                                                  });
+                                                  LifeOsTopToast.show(
+                                                    context,
+                                                    action == 'block_author'
+                                                        ? 'Đã chặn thành viên và ẩn toàn bộ tài liệu chia sẻ từ người này.'
+                                                        : 'Đã ghi nhận báo cáo và ẩn tài liệu chia sẻ.',
+                                                  );
+                                                },
+                                                icon: Icon(
+                                                  Icons.flag_outlined,
+                                                  size: 19,
+                                                  color: c.textSecondary,
+                                                ),
+                                              ),
+                                            IconButton(
+                                              key: Key(
+                                                'edit_doc_btn_${doc.id}',
+                                              ),
+                                              constraints: const BoxConstraints(
+                                                minWidth: 48,
+                                                minHeight: 48,
+                                              ),
+                                              tooltip: 'Sửa / Gia hạn tài liệu',
+                                              onPressed: () =>
+                                                  _showAddDocumentDialog(
+                                                    context,
+                                                    userId: user.id,
+                                                    userName: user.fullName,
+                                                    familyId:
+                                                        user.activeFamilyId,
+                                                    existingDocument: doc,
+                                                  ),
+                                              icon: Icon(
+                                                Icons.edit_outlined,
+                                                size: 19,
+                                                color: c.textSecondary,
+                                              ),
+                                            ),
+                                            IconButton(
+                                              key: Key(
+                                                'delete_doc_btn_${doc.id}',
+                                              ),
+                                              constraints: const BoxConstraints(
+                                                minWidth: 48,
+                                                minHeight: 48,
+                                              ),
+                                              tooltip: 'Xóa tài liệu',
+                                              onPressed: () async {
+                                                final ok = await showDestructiveConfirmDialog(
+                                                  context: context,
+                                                  title: 'Xóa tài liệu này?',
+                                                  message: doc.isFamilyShared
+                                                      ? 'Tài liệu "${doc.title}" đang chia sẻ chung sẽ bị xóa khỏi Kho tài liệu gia đình.'
+                                                      : 'Tài liệu "${doc.title}" sẽ bị xóa khỏi kho lưu trữ.',
+                                                  confirmLabel: 'Xóa tài liệu',
+                                                );
+                                                if (ok && context.mounted) {
+                                                  context
+                                                      .read<DocumentVaultBloc>()
+                                                      .add(
+                                                        DocumentVaultDeleteRequested(
+                                                          userId: user.id,
+                                                          document: doc,
+                                                        ),
+                                                      );
+                                                }
+                                              },
+                                              icon: Icon(
+                                                Icons.delete_outline_rounded,
+                                                size: 20,
+                                                color: c.textSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        LifeOsDetailsDiscloseSection(
+                                          toggleKey: Key(
+                                            'doc_details_toggle_${doc.id}',
+                                          ),
+                                          label: 'Chi tiết',
+                                          child: Container(
+                                            padding: const EdgeInsets.all(10),
+                                            decoration: BoxDecoration(
+                                              color: c.surfaceRaised,
+                                              borderRadius:
+                                                  BorderRadius.circular(12),
+                                              border: Border.all(
+                                                color: c.separator,
+                                              ),
+                                            ),
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  'Đồng bộ: ${doc.syncStatusLabelVi}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: c.textSecondary,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 4),
+                                                Text(
+                                                  'Tệp cục bộ: ${doc.localAvailabilityLabelVi}',
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: c.textPrimary,
+                                                  ),
+                                                ),
+                                                if (doc.attachmentId != null &&
+                                                    doc
+                                                        .attachmentId!
+                                                        .isNotEmpty) ...[
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    'Mã tệp: ${PrivacyMaskFormatter.maskCode(doc.attachmentId!)}',
                                                     style: TextStyle(
-                                                      fontSize: 12.5,
-                                                      fontWeight:
-                                                          FontWeight.w700,
-                                                      color: c.primary,
+                                                      fontSize: 11.5,
+                                                      color: c.textSecondary,
                                                       fontFeatures: const [
                                                         FontFeature.tabularFigures(),
                                                       ],
                                                     ),
                                                   ),
-                                                ),
-                                              if (doc.note.isNotEmpty)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                        top: 3,
-                                                      ),
-                                                  child: Text(
-                                                    isRevealed
-                                                        ? doc.note
-                                                        : PrivacyMaskFormatter.maskNotePreview(
-                                                            doc.note,
-                                                          ),
+                                                ],
+                                                if (doc.encryptedSizeBytes !=
+                                                    null) ...[
+                                                  const SizedBox(height: 4),
+                                                  Text(
+                                                    'Kích thước mã hóa: ${doc.encryptedSizeBytes} bytes',
                                                     style: TextStyle(
-                                                      fontSize: 12.5,
+                                                      fontSize: 11.5,
                                                       color: c.textSecondary,
+                                                      fontFeatures: const [
+                                                        FontFeature.tabularFigures(),
+                                                      ],
                                                     ),
                                                   ),
-                                                ),
-                                              if (doc.expiryDate != null) ...[
-                                                const SizedBox(height: 6),
-                                                LifeOsStatusPill(
-                                                  label: expired
-                                                      ? 'Đã quá hạn: ${_dateFmt.format(doc.expiryDate!)}'
-                                                      : soon
-                                                      ? 'Sắp hết hạn: ${_dateFmt.format(doc.expiryDate!)}'
-                                                      : 'Hiệu lực đến: ${_dateFmt.format(doc.expiryDate!)}',
-                                                  tone: expired
-                                                      ? LifeOsAccentTone.coral
-                                                      : soon
-                                                      ? LifeOsAccentTone.amber
-                                                      : LifeOsAccentTone
-                                                            .emerald,
-                                                ),
+                                                ],
+                                                if (doc
+                                                    .hasAttachmentReference) ...[
+                                                  const SizedBox(height: 8),
+                                                  SizedBox(
+                                                    height: 48,
+                                                    child: OutlinedButton.icon(
+                                                      key: Key(
+                                                        'preview_doc_attachment_${doc.id}',
+                                                      ),
+                                                      onPressed: () => context
+                                                          .read<
+                                                            DocumentVaultBloc
+                                                          >()
+                                                          .add(
+                                                            DocumentVaultAttachmentPreviewRequested(
+                                                              userId: user.id,
+                                                              document: doc,
+                                                            ),
+                                                          ),
+                                                      icon: Icon(
+                                                        doc.localFileAvailable
+                                                            ? Icons
+                                                                  .verified_user_outlined
+                                                            : Icons
+                                                                  .devices_outlined,
+                                                        size: 18,
+                                                      ),
+                                                      label: Text(
+                                                        doc.localFileAvailable
+                                                            ? 'Kiểm tra & xem tệp mã hóa'
+                                                            : 'Kiểm tra trạng thái tệp',
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ],
                                               ],
-                                            ],
-                                          ),
-                                        ),
-                                        if (hasSensitive)
-                                          IconButton(
-                                            key: Key(
-                                              'toggle_doc_sensitive_${doc.id}',
                                             ),
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            tooltip: isRevealed
-                                                ? 'Ẩn mã & ghi chú'
-                                                : 'Hiện mã & ghi chú',
-                                            onPressed: () => setState(() {
-                                              if (isRevealed) {
-                                                _revealedDocIds.remove(doc.id);
-                                              } else {
-                                                _revealedDocIds.add(doc.id);
-                                              }
-                                            }),
-                                            icon: Icon(
-                                              isRevealed
-                                                  ? Icons
-                                                        .visibility_off_outlined
-                                                  : Icons.visibility_outlined,
-                                              size: 19,
-                                              color: c.textSecondary,
-                                            ),
-                                          ),
-                                        if (doc.isFamilyShared)
-                                          IconButton(
-                                            key: Key(
-                                              'report_family_doc_btn_${doc.id}',
-                                            ),
-                                            visualDensity:
-                                                VisualDensity.compact,
-                                            tooltip:
-                                                'Báo cáo nội dung hoặc chặn thành viên',
-                                            onPressed: () async {
-                                              final action = await showDialog<String>(
-                                                context: context,
-                                                builder: (dialogCtx) => AlertDialog(
-                                                  key: const Key(
-                                                    'family_ugc_report_block_dialog',
-                                                  ),
-                                                  title: const Text(
-                                                    'Báo cáo nội dung hoặc Chặn thành viên',
-                                                  ),
-                                                  content: Text(
-                                                    'Bạn muốn báo cáo tài liệu chia sẻ "${doc.title}" hay ẩn toàn bộ nội dung từ thành viên đăng tài liệu này?',
-                                                  ),
-                                                  actions: [
-                                                    TextButton(
-                                                      onPressed: () =>
-                                                          Navigator.of(
-                                                            dialogCtx,
-                                                          ).pop(),
-                                                      child: const Text('Hủy'),
-                                                    ),
-                                                    OutlinedButton(
-                                                      key: const Key(
-                                                        'family_ugc_block_author_btn',
-                                                      ),
-                                                      onPressed: () =>
-                                                          Navigator.of(
-                                                            dialogCtx,
-                                                          ).pop('block_author'),
-                                                      child: const Text(
-                                                        'Chặn thành viên này',
-                                                      ),
-                                                    ),
-                                                    FilledButton(
-                                                      key: const Key(
-                                                        'family_ugc_report_content_btn',
-                                                      ),
-                                                      onPressed: () =>
-                                                          Navigator.of(
-                                                            dialogCtx,
-                                                          ).pop('report_doc'),
-                                                      child: const Text(
-                                                        'Báo cáo & Ẩn tài liệu',
-                                                      ),
-                                                    ),
-                                                  ],
-                                                ),
-                                              );
-                                              if (!context.mounted ||
-                                                  action == null) {
-                                                return;
-                                              }
-                                              setState(() {
-                                                if (action == 'block_author' &&
-                                                    doc.ownerId != user.id) {
-                                                  _blockedOwnerIds.add(
-                                                    doc.ownerId,
-                                                  );
-                                                }
-                                                _reportedDocIds.add(doc.id);
-                                              });
-                                              LifeOsTopToast.show(
-                                                context,
-                                                action == 'block_author'
-                                                    ? 'Đã chặn thành viên và ẩn toàn bộ tài liệu chia sẻ từ người này.'
-                                                    : 'Đã ghi nhận báo cáo và ẩn tài liệu chia sẻ.',
-                                              );
-                                            },
-                                            icon: Icon(
-                                              Icons.flag_outlined,
-                                              size: 19,
-                                              color: c.textSecondary,
-                                            ),
-                                          ),
-                                        IconButton(
-                                          key: Key('edit_doc_btn_${doc.id}'),
-                                          visualDensity: VisualDensity.compact,
-                                          tooltip: 'Sửa / Gia hạn tài liệu',
-                                          onPressed: () =>
-                                              _showAddDocumentDialog(
-                                                context,
-                                                userId: user.id,
-                                                userName: user.fullName,
-                                                familyId: user.activeFamilyId,
-                                                existingDocument: doc,
-                                              ),
-                                          icon: Icon(
-                                            Icons.edit_outlined,
-                                            size: 19,
-                                            color: c.textSecondary,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          visualDensity: VisualDensity.compact,
-                                          tooltip: 'Xóa tài liệu',
-                                          onPressed: () async {
-                                            final ok = await showDestructiveConfirmDialog(
-                                              context: context,
-                                              title: 'Xóa tài liệu này?',
-                                              message: doc.isFamilyShared
-                                                  ? 'Tài liệu "${doc.title}" đang chia sẻ chung sẽ bị xóa khỏi Kho tài liệu gia đình.'
-                                                  : 'Tài liệu "${doc.title}" sẽ bị xóa khỏi kho lưu trữ.',
-                                              confirmLabel: 'Xóa tài liệu',
-                                            );
-                                            if (ok && context.mounted) {
-                                              context
-                                                  .read<DocumentVaultBloc>()
-                                                  .add(
-                                                    DocumentVaultDeleteRequested(
-                                                      userId: user.id,
-                                                      document: doc,
-                                                    ),
-                                                  );
-                                            }
-                                          },
-                                          icon: Icon(
-                                            Icons.delete_outline_rounded,
-                                            size: 20,
-                                            color: c.textSecondary,
                                           ),
                                         ),
                                       ],
@@ -707,6 +986,91 @@ class _FamilyDocumentsPageState extends State<FamilyDocumentsPage> {
           ),
         );
       },
+    );
+  }
+
+  Future<void> _showAttachmentPreviewDialog(
+    BuildContext context, {
+    DocumentVaultEntity? document,
+    required DocumentAttachmentPreviewResult preview,
+  }) async {
+    final bytes = preview.bytes;
+    final isPngOrJpeg =
+        bytes != null &&
+        bytes.length >= 4 &&
+        ((bytes[0] == 0x89 &&
+                bytes[1] == 0x50 &&
+                bytes[2] == 0x4E &&
+                bytes[3] == 0x47) ||
+            (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF));
+
+    final statusTitle = switch (preview.status) {
+      DocumentAttachmentPreviewStatus.available => 'Tệp mã hóa hợp lệ',
+      DocumentAttachmentPreviewStatus.noAttachment => 'Chưa có tệp đính kèm',
+      DocumentAttachmentPreviewStatus.missingOnCurrentDevice ||
+      DocumentAttachmentPreviewStatus.unauthorizedOwner =>
+        'Chỉ lưu trên thiết bị gốc',
+      DocumentAttachmentPreviewStatus.vaultKeyInvalidated =>
+        'Khóa bảo mật thiết bị đã vô hiệu hóa',
+      DocumentAttachmentPreviewStatus.corrupted =>
+        'Tệp đính kèm không toàn vẹn',
+    };
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => AlertDialog(
+        key: const Key('document_attachment_preview_dialog'),
+        title: Text(document?.title ?? statusTitle),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                statusTitle,
+                style: const TextStyle(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 6),
+              Text(preview.messageVi),
+              if (bytes != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  'Dung lượng giải mã trong RAM: ${bytes.lengthInBytes} bytes',
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (preview.sha256 != null && preview.sha256!.isNotEmpty)
+                  Text(
+                    'SHA-256: ${PrivacyMaskFormatter.maskCode(preview.sha256!)}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                if (isPngOrJpeg) ...[
+                  const SizedBox(height: 10),
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.contain,
+                      height: 180,
+                    ),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(dialogCtx).pop(),
+            child: const Text('Đóng'),
+          ),
+        ],
+      ),
     );
   }
 

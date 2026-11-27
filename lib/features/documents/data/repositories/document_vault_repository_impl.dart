@@ -7,6 +7,7 @@ import 'package:uuid/uuid.dart';
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../../../../core/services/file_storage_service.dart';
+import '../../../../core/services/native_secure_vault_bridge.dart';
 import '../../domain/entities/document_vault_entity.dart';
 import '../../domain/repositories/document_vault_repository.dart';
 
@@ -130,6 +131,64 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
     );
   }
 
+  Future<bool> _hasLocalAttachmentOnThisDevice({
+    required String userId,
+    required DocumentVaultEntity document,
+  }) async {
+    if (!document.hasAttachmentReference) return false;
+    if (document.ownerId.isNotEmpty && document.ownerId != userId) {
+      return false;
+    }
+    final validAttachmentId =
+        SparkSafeFileStorageService.isValidAttachmentId(document.attachmentId)
+        ? document.attachmentId
+        : null;
+    final legacyKey =
+        document.localAttachmentStorageKey ??
+        _extractSafeFileName(document.localAttachmentPath);
+    if (validAttachmentId == null && (legacyKey == null || legacyKey.isEmpty)) {
+      return false;
+    }
+    final storage = _fileStorage;
+    if (storage is SparkSafeFileStorageService) {
+      return storage.hasLocalAttachment(
+        userId: userId,
+        attachmentId: validAttachmentId,
+        storageKey: legacyKey,
+      );
+    }
+    try {
+      final res = await storage.readLocalAttachmentBytes(
+        userId: userId,
+        attachmentId: validAttachmentId,
+        storageKey: legacyKey,
+        expectedPlaintextSha256: document.attachmentSha256,
+      );
+      return res is Success<Uint8List?> && res.value != null;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<DocumentVaultEntity>> _enrichLocalAvailability({
+    required String userId,
+    required List<DocumentVaultEntity> docs,
+  }) async {
+    final out = <DocumentVaultEntity>[];
+    for (final doc in docs) {
+      if (!doc.hasAttachmentReference) {
+        out.add(doc);
+        continue;
+      }
+      final available = await _hasLocalAttachmentOnThisDevice(
+        userId: userId,
+        document: doc,
+      );
+      out.add(doc.copyWith(localFileAvailable: available));
+    }
+    return out;
+  }
+
   @override
   Stream<List<DocumentVaultEntity>> watchDocuments({
     required String userId,
@@ -138,14 +197,22 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
     return Stream<List<DocumentVaultEntity>>.multi((controller) {
       var personalDocs = <DocumentVaultEntity>[];
       var familyDocs = <DocumentVaultEntity>[];
+      var emitEpoch = 0;
 
-      void emitMerged() {
+      Future<void> emitMerged() async {
+        final myEpoch = ++emitEpoch;
         if (controller.isClosed) return;
         final merged = <String, DocumentVaultEntity>{
           for (final doc in personalDocs) doc.id: doc,
           for (final doc in familyDocs) doc.id: doc,
         }.values.toList()..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-        controller.add(merged);
+
+        final needsProbe = merged.any((d) => d.hasAttachmentReference);
+        final resolved = needsProbe
+            ? await _enrichLocalAvailability(userId: userId, docs: merged)
+            : merged;
+        if (controller.isClosed || myEpoch != emitEpoch) return;
+        controller.add(resolved);
       }
 
       final subPersonal = _firestore
@@ -157,8 +224,8 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
             personalDocs = snap.docs
                 .map((d) => _fromDoc(d, shared: false))
                 .toList();
-            emitMerged();
-          }, onError: (_) => emitMerged());
+            unawaited(emitMerged());
+          }, onError: (_) => unawaited(emitMerged()));
 
       StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? subFamily;
       if (familyId != null && familyId.isNotEmpty) {
@@ -171,8 +238,8 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
               familyDocs = snap.docs
                   .map((d) => _fromDoc(d, shared: true))
                   .toList();
-              emitMerged();
-            }, onError: (_) => emitMerged());
+              unawaited(emitMerged());
+            }, onError: (_) => unawaited(emitMerged()));
       }
 
       controller.onCancel = () async {
@@ -313,6 +380,7 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
         localAttachmentStorageKey: stored.storageKey,
         attachmentSha256: stored.plaintextSha256,
         encryptedSizeBytes: stored.encryptedSizeBytes,
+        localFileAvailable: true,
       );
 
       await _docRef(
@@ -334,12 +402,25 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
 
       return Success(updated);
     } catch (_) {
-      await _fileStorage.deleteAttachmentForUser(
-        userId: userId,
-        attachmentId: opaqueAttachmentId,
-        legacyLocalPath: stored.localFilePath,
-        legacyStorageKey: stored.storageKey,
-      );
+      var rollbackDeleted = false;
+      try {
+        rollbackDeleted = await _fileStorage.deleteAttachmentForUser(
+          userId: userId,
+          attachmentId: opaqueAttachmentId,
+          legacyLocalPath: stored.localFilePath,
+          legacyStorageKey: stored.storageKey,
+        );
+      } catch (_) {
+        rollbackDeleted = false;
+      }
+      if (!rollbackDeleted) {
+        await _pendingVaultHelper.recordPendingCleanup(
+          userId: userId,
+          attachmentId: opaqueAttachmentId,
+          legacyLocalPath: stored.localFilePath,
+          legacyStorageKey: stored.storageKey,
+        );
+      }
       return const Err(
         UnexpectedFailure(
           message:
@@ -376,6 +457,83 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
     );
   }
 
+  /// Truthful local preview loader (`M09.04`):
+  /// Explicitly distinguishes missing-on-current-device (`'Chỉ lưu trên thiết bị gốc'`),
+  /// cross-user shared metadata, invalidated Keystore key, and integrity corruption.
+  @override
+  Future<Result<DocumentAttachmentPreviewResult>> loadAttachmentPreview({
+    required String userId,
+    required DocumentVaultEntity document,
+  }) async {
+    if (!document.hasAttachmentReference) {
+      return const Success(
+        DocumentAttachmentPreviewResult(
+          status: DocumentAttachmentPreviewStatus.noAttachment,
+          messageVi: 'Hồ sơ này chỉ lưu thông tin văn bản trên đám mây.',
+        ),
+      );
+    }
+    if (document.ownerId.isNotEmpty && document.ownerId != userId) {
+      return Success(
+        DocumentAttachmentPreviewResult(
+          status: DocumentAttachmentPreviewStatus.unauthorizedOwner,
+          messageVi:
+              'Chỉ lưu trên thiết bị gốc của ${document.uploadedByName}. Thiết bị này không giữ khóa giải mã của thành viên khác.',
+        ),
+      );
+    }
+    try {
+      final readRes = await readEncryptedLocalFile(
+        userId: userId,
+        document: document,
+      );
+      if (readRes is Err<Uint8List?>) {
+        return Err(readRes.failure);
+      }
+      final bytes = (readRes as Success<Uint8List?>).value;
+      if (bytes == null) {
+        return const Success(
+          DocumentAttachmentPreviewResult(
+            status: DocumentAttachmentPreviewStatus.missingOnCurrentDevice,
+            messageVi:
+                'Chỉ lưu trên thiết bị gốc — tệp mã hóa không tồn tại trên thiết bị hiện tại.',
+          ),
+        );
+      }
+      return Success(
+        DocumentAttachmentPreviewResult(
+          status: DocumentAttachmentPreviewStatus.available,
+          bytes: bytes,
+          sha256: document.attachmentSha256,
+          messageVi: 'Đã xác thực chữ ký AEAD và SHA-256 trên thiết bị.',
+        ),
+      );
+    } on VaultSecurityException catch (e) {
+      if (e.isKeyInvalidated) {
+        return Success(
+          DocumentAttachmentPreviewResult(
+            status: DocumentAttachmentPreviewStatus.vaultKeyInvalidated,
+            recoveryRequired: true,
+            messageVi:
+                'Khóa phần cứng Keystore đã bị vô hiệu hóa (${e.code}). Cần khôi phục hoặc đính kèm lại tệp từ bản gốc.',
+          ),
+        );
+      }
+      return Success(
+        DocumentAttachmentPreviewResult(
+          status: DocumentAttachmentPreviewStatus.corrupted,
+          messageVi: 'Tệp mã hóa bị hỏng hoặc sai chữ ký toàn vẹn (${e.code}).',
+        ),
+      );
+    } catch (e) {
+      return Err(
+        UnexpectedFailure(
+          message: 'Không thể kiểm tra tệp đính kèm cục bộ: $e',
+        ),
+      );
+    }
+  }
+
   static String? _extractSafeFileName(String? path) {
     if (path == null || path.isEmpty) return null;
     final parts = path.split(RegExp(r'[\\/]'));
@@ -398,25 +556,12 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
     }
     try {
       final doc = params.existing;
-      final updated = DocumentVaultEntity(
-        id: doc.id,
-        ownerId: doc.ownerId,
-        familyId: doc.familyId,
-        isFamilyShared: doc.isFamilyShared,
+      final updated = doc.copyWith(
         folder: params.folder,
         title: title,
         referenceCode: params.referenceCode.trim(),
         note: params.note.trim(),
-        uploadedByName: doc.uploadedByName,
         expiryDate: params.expiryDate,
-        createdAt: doc.createdAt,
-        storageLifecycle: doc.storageLifecycle,
-        storageScope: doc.storageScope,
-        attachmentId: doc.attachmentId,
-        localAttachmentPath: doc.localAttachmentPath,
-        localAttachmentStorageKey: doc.localAttachmentStorageKey,
-        attachmentSha256: doc.attachmentSha256,
-        encryptedSizeBytes: doc.encryptedSizeBytes,
       );
 
       final updates = <String, dynamic>{
@@ -470,14 +615,16 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
     }
 
     // ONLY AFTER Firestore confirms deletion succeeded, delete local attachment
-    // strictly inside the current user's own local vault directory.
+    // strictly inside the current owner's own local vault directory.
+    final isOwnedByCurrentUser =
+        document.ownerId.isEmpty || document.ownerId == userId;
     final hasAttachmentRef =
         (document.attachmentId != null && document.attachmentId!.isNotEmpty) ||
         (document.localEncryptedPath != null &&
             document.localEncryptedPath!.isNotEmpty) ||
         (document.localAttachmentStorageKey != null &&
             document.localAttachmentStorageKey!.isNotEmpty);
-    if (hasAttachmentRef) {
+    if (isOwnedByCurrentUser && hasAttachmentRef) {
       var localDeleted = false;
       try {
         localDeleted = await _fileStorage.deleteAttachmentForUser(
@@ -510,6 +657,7 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
   ) => _pendingVaultHelper.loadPendingCleanups(userId);
 
   /// True when [userId] has local attachment erasures queued in `pending_cleanups.json`.
+  @override
   Future<bool> hasPendingLocalCleanups(String userId) async {
     final pending = await loadPendingLocalCleanups(userId);
     return pending.isNotEmpty;
@@ -517,10 +665,15 @@ class DocumentVaultRepositoryImpl implements DocumentVaultRepository {
 
   /// Retries all durable pending local cleanups for [userId], returning the
   /// remaining pending count (`0` when all local attachments are cleanly erased).
+  @override
   Future<int> retryPendingLocalCleanups(String userId) {
     return _pendingVaultHelper.retryPendingCleanups(
       userId,
       deleteDelegate: _fileStorage.deleteAttachmentForUser,
     );
   }
+
+  /// Reconciles local vault files & sidecar metadata for [userId] (`M09.03`).
+  Future<VaultReconciliationReport> reconcileLocalVault(String userId) =>
+      _pendingVaultHelper.reconcileOrphanVaultFiles(userId);
 }

@@ -113,18 +113,124 @@ final class PendingVaultCleanupRecord {
   }
 }
 
+/// Deterministic I/O checkpoint stages exposed for fault-injection and race
+/// barrier tests (`X06.03` / `M09.01` / `M09.03`).
+enum VaultIoStep {
+  beforeEncTempWrite,
+  afterEncTempWriteBeforeRename,
+  beforeEncRename,
+  afterEncRenameBeforeMetaRename,
+  beforeIndexCommit,
+  beforeDeleteLock,
+  beforePhysicalDelete,
+}
+
+typedef VaultIoCheckpointHook = FutureOr<void> Function(VaultIoStep step);
+
+/// Truthful local attachment inspection state on the current device (`M09.04`).
+enum VaultLocalAttachmentStatus {
+  available,
+  missingOnCurrentDevice,
+  corrupted,
+  pathViolation,
+}
+
+/// Classification of anomalies discovered during [SparkSafeFileStorageService.reconcileOrphanVaultFiles].
+enum VaultReconciledItemKind {
+  orphanEncryptedFile,
+  orphanMetadataFile,
+  corruptedMetadataFile,
+  corruptedEncryptedFile,
+  staleTempFile,
+  recoveredIndexMapping,
+  danglingIndexEntry,
+  corruptedIndexRecovered,
+}
+
+/// Single reconciliation finding or quarantined artifact entry (`M09.03`).
+final class VaultReconciledItem {
+  final VaultReconciledItemKind kind;
+  final String fileName;
+  final String? attachmentId;
+  final String? quarantinedPath;
+  final String reason;
+
+  const VaultReconciledItem({
+    required this.kind,
+    required this.fileName,
+    this.attachmentId,
+    this.quarantinedPath,
+    required this.reason,
+  });
+}
+
+/// Structured report returned by [SparkSafeFileStorageService.reconcileOrphanVaultFiles].
+final class VaultReconciliationReport {
+  final String userId;
+  final int verifiedAttachmentCount;
+  final List<VaultReconciledItem> items;
+  final List<String> quarantinedPaths;
+  final List<String> recoveredAttachmentIds;
+  final List<String> danglingAttachmentIds;
+
+  const VaultReconciliationReport({
+    required this.userId,
+    required this.verifiedAttachmentCount,
+    this.items = const <VaultReconciledItem>[],
+    this.quarantinedPaths = const <String>[],
+    this.recoveredAttachmentIds = const <String>[],
+    this.danglingAttachmentIds = const <String>[],
+  });
+
+  bool get hasIssues => items.isNotEmpty;
+  int get quarantinedCount => quarantinedPaths.length;
+}
+
 /// Spark-safe Private On-Device Encrypted Document Vault (`SparkSafeFileStorageService`):
 /// - Keeps Cloud Firebase strictly on Spark $0/month (NEVER writes binary blobs into Firestore).
 /// - Encrypts every attachment with authenticated AES-256-GCM (Android Keystore) / AEAD ("LOSV")
-///   before writing to persistent device vault (`noBackupFilesDir/secure_doc_vault`), NEVER temp dirs.
-/// - Verifies AEAD tag and SHA-256 checksum fail-closed on every read.
+///   before writing to persistent device vault (`noBackupFilesDir/secure_doc_vault`), NEVER ephemeral dirs.
+/// - Performs atomic staged writes (`.tmp` -> SHA-256/byte verify -> `flush: true` -> `renameSync`),
+///   transactional index updates (`.tmp` + `.bak` + `renameSync`), and fail-closed reads.
 class SparkSafeFileStorageService implements FileStorageService {
   static const int maxAttachmentBytes = 15 * 1024 * 1024; // 15 MB safety cap
   static const String attachmentIndexFileName = 'attachment_index.json';
   static const String attachmentIndexBackupFileName =
       'attachment_index.json.bak';
   static const String pendingCleanupsFileName = 'pending_cleanups.json';
+  static const String quarantineDirName = 'quarantine';
   static final RegExp validAttachmentIdRegex = RegExp(r'^[A-Za-z0-9_-]{8,96}$');
+  static final RegExp _controlAndBidiCharsRegex = RegExp(
+    r'[\x00-\x1F\x7F\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]',
+  );
+  static final RegExp _unsafeFsCharsRegex = RegExp(r'[<>:"/\\|?*]');
+  static final RegExp _validMimeRegex = RegExp(
+    r'^[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+$',
+  );
+  static const Set<String> _blockedExecutableMimeTypes = <String>{
+    'application/x-msdownload',
+    'application/x-dosexec',
+    'application/x-executable',
+    'application/x-sh',
+    'application/x-shellscript',
+    'application/javascript',
+    'text/javascript',
+    'text/html',
+    'application/vnd.android.package-archive',
+  };
+  static const Set<String> _blockedExecutableExtensions = <String>{
+    '.exe',
+    '.bat',
+    '.cmd',
+    '.com',
+    '.msi',
+    '.sh',
+    '.vbs',
+    '.js',
+    '.apk',
+    '.html',
+    '.htm',
+  };
   static const Uuid _uuid = Uuid();
 
   static final Map<String, Future<void>> _indexLocks = <String, Future<void>>{};
@@ -142,14 +248,29 @@ class SparkSafeFileStorageService implements FileStorageService {
 
   final String? customVaultRootPath;
   final NativeSecureVaultBridge? _vaultBridgeOverride;
+  final VaultIoCheckpointHook? _debugIoHook;
+  final int? maxAttachmentBytesOverride;
 
   const SparkSafeFileStorageService({
     this.customVaultRootPath,
     NativeSecureVaultBridge? vaultBridge,
-  }) : _vaultBridgeOverride = vaultBridge;
+    VaultIoCheckpointHook? debugIoHook,
+    this.maxAttachmentBytesOverride,
+  }) : _vaultBridgeOverride = vaultBridge,
+       _debugIoHook = debugIoHook;
 
   NativeSecureVaultBridge get _bridge =>
       _vaultBridgeOverride ?? NativeSecureVaultBridge.instance;
+
+  int get _effectiveMaxAttachmentBytes =>
+      maxAttachmentBytesOverride ?? maxAttachmentBytes;
+
+  Future<void> _invokeIoHook(VaultIoStep step) async {
+    final hook = _debugIoHook;
+    if (hook != null) {
+      await hook(step);
+    }
+  }
 
   @override
   bool get isCloudObjectStorageEnabled => false;
@@ -189,6 +310,45 @@ class SparkSafeFileStorageService implements FileStorageService {
     return validAttachmentIdRegex.hasMatch(value);
   }
 
+  static bool containsControlOrBidiCharacters(String value) =>
+      _controlAndBidiCharsRegex.hasMatch(value);
+
+  /// Sanitizes a user-supplied attachment filename for safe Unicode display
+  /// (`M09.01`), stripping directory components, control chars, BiDi overrides,
+  /// `..` traversal, and unsafe filesystem characters while preserving valid
+  /// Vietnamese / Unicode letters and digits.
+  static String sanitizeDisplayFileName(String rawFileName) {
+    if (rawFileName.contains('\x00')) return '';
+    final segments = rawFileName
+        .split(RegExp(r'[\\/]'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    if (segments.isEmpty) return '';
+    var base = segments.last;
+    base = base.replaceAll(_controlAndBidiCharsRegex, '');
+    base = base.replaceAll(_unsafeFsCharsRegex, '_');
+    while (base.contains('..')) {
+      base = base.replaceAll('..', '_');
+    }
+    base = base.replaceAll(RegExp(r'\s+'), ' ').trim();
+    base = base.replaceAll(RegExp(r'^[.\s]+|[.\s]+$'), '');
+    if (base.isEmpty || base == '.' || base == '..') return '';
+    if (!RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(base)) {
+      return '';
+    }
+    if (base.length > 120) {
+      final dotIdx = base.lastIndexOf('.');
+      if (dotIdx > 0 && base.length - dotIdx <= 12) {
+        final ext = base.substring(dotIdx);
+        base = '${base.substring(0, 120 - ext.length)}$ext';
+      } else {
+        base = base.substring(0, 120);
+      }
+    }
+    return base;
+  }
+
   static bool isSingleSafeFileName(String? value) {
     if (value == null) return false;
     final trimmed = value.trim();
@@ -198,7 +358,8 @@ class SparkSafeFileStorageService implements FileStorageService {
         trimmed == '..' ||
         trimmed == attachmentIndexFileName ||
         trimmed == attachmentIndexBackupFileName ||
-        trimmed == pendingCleanupsFileName) {
+        trimmed == pendingCleanupsFileName ||
+        trimmed == quarantineDirName) {
       return false;
     }
     if (trimmed.contains('/') ||
@@ -206,7 +367,8 @@ class SparkSafeFileStorageService implements FileStorageService {
         trimmed.contains('\x00') ||
         trimmed.contains('..') ||
         trimmed.contains(':') ||
-        trimmed.contains('.tmp.')) {
+        trimmed.contains('.tmp.') ||
+        containsControlOrBidiCharacters(trimmed)) {
       return false;
     }
     return true;
@@ -269,12 +431,20 @@ class SparkSafeFileStorageService implements FileStorageService {
   /// symlinks along the path. Returns `null` if a dangling/cyclic symlink or
   /// invalid path is encountered.
   static String? _resolveCanonicalPath(String rawPath) {
-    if (rawPath.trim().isEmpty || rawPath.contains('\x00')) return null;
+    if (rawPath.trim().isEmpty ||
+        rawPath.contains('\x00') ||
+        containsControlOrBidiCharacters(rawPath)) {
+      return null;
+    }
     try {
       final osRaw = Platform.isWindows
           ? rawPath.replaceAll('/', r'\')
           : rawPath;
       final split = _splitAbsolutePath(File(osRaw).absolute.path);
+      if (Platform.isWindows &&
+          split.segments.any((segment) => segment.contains(':'))) {
+        return null;
+      }
       var currentRoot = split.root;
       var resolvedSegments = <String>[];
       var linkHops = 0;
@@ -614,6 +784,13 @@ class SparkSafeFileStorageService implements FileStorageService {
               encFile.lengthSync() != expectedEncSize) {
             continue;
           }
+          final expectedEncSha = decoded['encryptedSha256']?.toString();
+          if (expectedEncSha != null &&
+              expectedEncSha.isNotEmpty &&
+              sha256.convert(encFile.readAsBytesSync()).toString() !=
+                  expectedEncSha) {
+            continue;
+          }
 
           recovered[attId!] = storageKey!;
         } catch (_) {
@@ -732,6 +909,57 @@ class SparkSafeFileStorageService implements FileStorageService {
     }
   }
 
+  static Map<String, dynamic>? _tryParseMetaFileUnlocked(
+    File metaFile,
+    Directory userVaultDir,
+  ) {
+    if (!metaFile.existsSync() || FileSystemEntity.isLinkSync(metaFile.path)) {
+      return null;
+    }
+    if (!isCanonicalPathStrictlyInsideDirectory(
+      userVaultDir: userVaultDir,
+      candidateFile: metaFile,
+    )) {
+      return null;
+    }
+    try {
+      final raw = metaFile.readAsStringSync();
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return Map<String, dynamic>.from(decoded);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static void _writeStringAtomicUnlocked(
+    Directory userVaultDir,
+    File targetFile,
+    String contents,
+  ) {
+    if (!isCanonicalPathStrictlyInsideDirectory(
+      userVaultDir: userVaultDir,
+      candidateFile: targetFile,
+    )) {
+      throw const VaultSecurityException(
+        'Target file path escapes user vault directory.',
+      );
+    }
+    final nonce = _nextAtomicNonce();
+    final tmpFile = File('${targetFile.path}.tmp.$nonce');
+    try {
+      tmpFile.writeAsStringSync(contents, flush: true);
+      tmpFile.renameSync(targetFile.path);
+    } finally {
+      if (tmpFile.existsSync()) {
+        try {
+          tmpFile.deleteSync();
+        } catch (_) {}
+      }
+    }
+  }
+
   @override
   Future<Result<StoredFileReference>> uploadUserAttachment({
     required String userId,
@@ -748,20 +976,74 @@ class SparkSafeFileStorageService implements FileStorageService {
         ),
       );
     }
-    if (bytes.lengthInBytes > maxAttachmentBytes) {
-      return const Err(
+    if (bytes.lengthInBytes > _effectiveMaxAttachmentBytes) {
+      final limitMb = (_effectiveMaxAttachmentBytes / (1024 * 1024)).round();
+      return Err(
         ValidationFailure(
           code: 'ATTACHMENT_TOO_LARGE',
           message:
-              'Tệp vượt quá giới hạn an toàn 15 MB cho kho lưu trữ cục bộ.',
+              'Tệp vượt quá giới hạn an toàn $limitMb MB cho kho lưu trữ cục bộ.',
         ),
       );
     }
 
-    final safeUid = _sanitizeUid(userId);
-    final safeName = fileName
-        .replaceAll(RegExp(r'[^a-zA-Z0-9._\-]'), '_')
-        .replaceAll('..', '_');
+    final safeUid = _sanitizeUidOrNull(userId);
+    if (safeUid == null) {
+      return const Err(
+        ValidationFailure(
+          code: 'INVALID_USER_ID',
+          message: 'Mã người dùng không hợp lệ cho kho lưu trữ cục bộ.',
+        ),
+      );
+    }
+
+    if (fileName.contains('\x00') ||
+        containsControlOrBidiCharacters(fileName)) {
+      return const Err(
+        ValidationFailure(
+          code: 'INVALID_ATTACHMENT_NAME',
+          message: 'Tên tệp đính kèm chứa ký tự điều khiển không hợp lệ.',
+        ),
+      );
+    }
+
+    final displayFileName = sanitizeDisplayFileName(fileName);
+    if (displayFileName.isEmpty) {
+      return const Err(
+        ValidationFailure(
+          code: 'INVALID_ATTACHMENT_NAME',
+          message: 'Tên tệp đính kèm không hợp lệ.',
+        ),
+      );
+    }
+
+    final lowerDisplay = displayFileName.toLowerCase();
+    for (final badExt in _blockedExecutableExtensions) {
+      if (lowerDisplay.endsWith(badExt)) {
+        return const Err(
+          ValidationFailure(
+            code: 'UNSUPPORTED_ATTACHMENT_TYPE',
+            message: 'Loại tệp thực thi không được phép lưu vào kho tài liệu.',
+          ),
+        );
+      }
+    }
+
+    final normalizedMime = mimeType.trim().toLowerCase();
+    if (!_validMimeRegex.hasMatch(normalizedMime) ||
+        _blockedExecutableMimeTypes.contains(normalizedMime)) {
+      return const Err(
+        ValidationFailure(
+          code: 'UNSUPPORTED_ATTACHMENT_TYPE',
+          message: 'Định dạng MIME của tệp đính kèm không hợp lệ.',
+        ),
+      );
+    }
+
+    final safeFolder = folder.trim().replaceAll(
+      RegExp(r'[^a-zA-Z0-9_\-]'),
+      '_',
+    );
     final digest = sha256.convert(bytes).toString();
     final attachmentId =
         'att_${digest.substring(0, 12)}_${_uuid.v4().replaceAll('-', '').substring(0, 12)}';
@@ -793,8 +1075,8 @@ class SparkSafeFileStorageService implements FileStorageService {
         StoredFileReference(
           storageKey: key,
           attachmentId: attachmentId,
-          fileName: fileName,
-          mimeType: mimeType,
+          fileName: displayFileName,
+          mimeType: normalizedMime,
           sizeBytes: bytes.lengthInBytes,
           sha256Checksum: digest,
           plaintextSha256: digest,
@@ -803,9 +1085,18 @@ class SparkSafeFileStorageService implements FileStorageService {
       );
     }
 
+    Directory? dir;
+    File? targetFile;
+    File? metaFile;
+    File? encTmpFile;
+    File? metaTmpFile;
+    var encFinalized = false;
+    var metaFinalized = false;
+    var indexCommitted = false;
+
     try {
-      final dir = await _resolveVaultDir(userId);
-      final targetFile = File('${dir!.path}${Platform.pathSeparator}$key');
+      dir = await _resolveVaultDir(userId);
+      targetFile = File('${dir!.path}${Platform.pathSeparator}$key');
       if (!isCanonicalPathStrictlyInsideDirectory(
         userVaultDir: dir,
         candidateFile: targetFile,
@@ -817,47 +1108,165 @@ class SparkSafeFileStorageService implements FileStorageService {
           ),
         );
       }
+      metaFile = _metaJsonFileFor(targetFile);
+      if (!isCanonicalPathStrictlyInsideDirectory(
+        userVaultDir: dir,
+        candidateFile: metaFile,
+      )) {
+        return const Err(
+          ValidationFailure(
+            code: 'INVALID_ATTACHMENT_PATH',
+            message: 'Đường dẫn metadata vượt khỏi phạm vi kho an toàn.',
+          ),
+        );
+      }
+
       final cipherPack = await _bridge.encryptBytes(
         plainBytes: bytes,
         aad: aad,
       );
-      await targetFile.writeAsBytes(cipherPack, flush: true);
-      final metaFile = _metaJsonFileFor(targetFile);
-      await metaFile.writeAsString(
-        jsonEncode(<String, dynamic>{
-          'ownerId': userId,
-          'attachmentId': attachmentId,
-          'storageKey': key,
-          'folder': folder,
-          'originalFileName': safeName,
-          'mimeType': mimeType,
-          'plaintextSha256': digest,
-          'plaintextSizeBytes': bytes.lengthInBytes,
-          'encryptedSizeBytes': cipherPack.lengthInBytes,
-        }),
-        flush: true,
-      );
+      final encryptedDigest = sha256.convert(cipherPack).toString();
+      final encryptedLen = cipherPack.lengthInBytes;
+      final nonce = _nextAtomicNonce();
+      encTmpFile = File('${targetFile.path}.tmp.$nonce');
+      metaTmpFile = File('${metaFile.path}.tmp.$nonce');
 
+      if (!isCanonicalPathStrictlyInsideDirectory(
+            userVaultDir: dir,
+            candidateFile: encTmpFile,
+          ) ||
+          !isCanonicalPathStrictlyInsideDirectory(
+            userVaultDir: dir,
+            candidateFile: metaTmpFile,
+          )) {
+        return const Err(
+          ValidationFailure(
+            code: 'INVALID_ATTACHMENT_PATH',
+            message: 'Đường dẫn tạm vượt khỏi phạm vi kho an toàn.',
+          ),
+        );
+      }
+
+      await _invokeIoHook(VaultIoStep.beforeEncTempWrite);
+      encTmpFile.writeAsBytesSync(cipherPack, flush: true);
+
+      // Verify length, LOSV header, and ciphertext SHA-256 on disk BEFORE rename.
+      final stagedBytes = encTmpFile.readAsBytesSync();
+      if (stagedBytes.lengthInBytes != encryptedLen ||
+          !_hasLosvMagicHeader(encTmpFile) ||
+          sha256.convert(stagedBytes).toString() != encryptedDigest) {
+        throw const VaultSecurityException(
+          'Atomic staging verification failed (ciphertext SHA-256 or length mismatch).',
+          code: VaultExceptionCodes.ioError,
+        );
+      }
+
+      await _invokeIoHook(VaultIoStep.afterEncTempWriteBeforeRename);
+
+      final metaPayload = jsonEncode(<String, dynamic>{
+        'ownerId': userId,
+        'attachmentId': attachmentId,
+        'storageKey': key,
+        'folder': safeFolder,
+        'originalFileName': displayFileName,
+        'mimeType': normalizedMime,
+        'plaintextSha256': digest,
+        'plaintextSizeBytes': bytes.lengthInBytes,
+        'encryptedSha256': encryptedDigest,
+        'encryptedSizeBytes': encryptedLen,
+        'createdAtUtc': DateTime.now().toUtc().toIso8601String(),
+      });
+      metaTmpFile.writeAsStringSync(metaPayload, flush: true);
+      if (_tryParseMetaFileUnlocked(metaTmpFile, dir) == null) {
+        throw const VaultSecurityException(
+          'Atomic metadata staging verification failed.',
+          code: VaultExceptionCodes.ioError,
+        );
+      }
+
+      await _invokeIoHook(VaultIoStep.beforeEncRename);
+      encTmpFile.renameSync(targetFile.path);
+      encFinalized = true;
+
+      await _invokeIoHook(VaultIoStep.afterEncRenameBeforeMetaRename);
+      metaTmpFile.renameSync(metaFile.path);
+      metaFinalized = true;
+
+      await _invokeIoHook(VaultIoStep.beforeIndexCommit);
+      final nonNullDir = dir;
       await _withIndexLock(safeUid, () async {
-        final index = await _loadAttachmentIndexUnlocked(dir, safeUid: safeUid);
+        final index = await _loadAttachmentIndexUnlocked(
+          nonNullDir,
+          safeUid: safeUid,
+        );
         index[attachmentId] = key;
-        await _saveAttachmentIndexAtomicUnlocked(dir, index);
+        await _saveAttachmentIndexAtomicUnlocked(nonNullDir, index);
+        indexCommitted = true;
       });
 
       return Success(
         StoredFileReference(
           storageKey: key,
           attachmentId: attachmentId,
-          fileName: fileName,
-          mimeType: mimeType,
+          fileName: displayFileName,
+          mimeType: normalizedMime,
           sizeBytes: bytes.lengthInBytes,
           sha256Checksum: digest,
           plaintextSha256: digest,
-          encryptedSizeBytes: cipherPack.lengthInBytes,
+          encryptedSizeBytes: encryptedLen,
           localFilePath: targetFile.path,
         ),
       );
     } catch (e) {
+      // Rollback any uncommitted temp/staged artifacts cleanly so no silent
+      // orphans survive failed imports.
+      for (final temp in <File?>[encTmpFile, metaTmpFile]) {
+        if (temp != null && temp.existsSync()) {
+          try {
+            temp.deleteSync();
+          } catch (_) {}
+        }
+      }
+      var orphanRemains = false;
+      if (!indexCommitted) {
+        if (metaFinalized &&
+            metaFile != null &&
+            metaFile.existsSync() &&
+            dir != null &&
+            isCanonicalPathStrictlyInsideDirectory(
+              userVaultDir: dir,
+              candidateFile: metaFile,
+            )) {
+          try {
+            metaFile.deleteSync();
+          } catch (_) {
+            orphanRemains = true;
+          }
+        }
+        if (encFinalized &&
+            targetFile != null &&
+            targetFile.existsSync() &&
+            dir != null &&
+            isCanonicalPathStrictlyInsideDirectory(
+              userVaultDir: dir,
+              candidateFile: targetFile,
+            )) {
+          try {
+            targetFile.deleteSync();
+          } catch (_) {
+            orphanRemains = true;
+          }
+        }
+        if (orphanRemains) {
+          try {
+            await recordPendingCleanup(
+              userId: userId,
+              attachmentId: attachmentId,
+              legacyStorageKey: key,
+            );
+          } catch (_) {}
+        }
+      }
       return Err(
         UnexpectedFailure(
           code: 'LOCAL_VAULT_WRITE_FAILED',
@@ -865,6 +1274,198 @@ class SparkSafeFileStorageService implements FileStorageService {
               'Không thể mã hóa và lưu tệp vào kho an toàn trên thiết bị: $e',
         ),
       );
+    }
+  }
+
+  /// Resolves the canonical local encrypted file for [attachmentId]/[storageKey]
+  /// strictly inside `<vaultRoot>/<safeUid>/` (or legacy user dir), or returns `null`
+  /// if not present. Throws [VaultSecurityException] on traversal or symlink escape.
+  Future<({Directory vaultDir, File encFile, String storageKey})?>
+  _resolveExistingAttachmentFile({
+    required String userId,
+    required String safeUid,
+    String? attachmentId,
+    String? storageKey,
+  }) async {
+    final trimmedAttId = attachmentId?.trim();
+    if (trimmedAttId != null &&
+        trimmedAttId.isNotEmpty &&
+        !isValidAttachmentId(trimmedAttId)) {
+      throw const VaultSecurityException(
+        'Invalid opaque attachmentId (rejected path traversal).',
+      );
+    }
+
+    final trimmedStorageKey = storageKey?.trim();
+    if (trimmedStorageKey != null &&
+        trimmedStorageKey.isNotEmpty &&
+        !isSingleSafeFileName(trimmedStorageKey)) {
+      throw const VaultSecurityException(
+        'Invalid storageKey (rejected path traversal).',
+      );
+    }
+
+    final dir = await _resolveVaultDir(userId, createIfMissing: false);
+    final legacyDir = await _resolveLegacyVaultDir(userId);
+
+    String? resolvedFileName;
+    if (trimmedAttId != null && trimmedAttId.isNotEmpty) {
+      resolvedFileName = await _withIndexLock(safeUid, () async {
+        if (dir != null && dir.existsSync()) {
+          final idx = await _loadAttachmentIndexUnlocked(dir, safeUid: safeUid);
+          final found = idx[trimmedAttId];
+          if (found != null) return found;
+        }
+        if (legacyDir != null && legacyDir.existsSync()) {
+          final legacyIdx = await _loadAttachmentIndexUnlocked(
+            legacyDir,
+            safeUid: safeUid,
+          );
+          return legacyIdx[trimmedAttId];
+        }
+        return null;
+      });
+    }
+    resolvedFileName ??= trimmedStorageKey;
+
+    if (resolvedFileName == null || resolvedFileName.isEmpty) {
+      return null;
+    }
+    if (!isSingleSafeFileName(resolvedFileName)) {
+      throw const VaultSecurityException(
+        'Resolved attachment filename failed single-filename safety check.',
+      );
+    }
+
+    if (dir != null && dir.existsSync()) {
+      final candidate = File(
+        '${dir.path}${Platform.pathSeparator}$resolvedFileName',
+      );
+      if (!isCanonicalPathStrictlyInsideDirectory(
+        userVaultDir: dir,
+        candidateFile: candidate,
+      )) {
+        throw const VaultSecurityException(
+          'Attachment path escapes user vault directory.',
+        );
+      }
+      if (candidate.existsSync()) {
+        return (
+          vaultDir: dir,
+          encFile: candidate,
+          storageKey: resolvedFileName,
+        );
+      }
+    }
+    if (legacyDir != null && legacyDir.existsSync()) {
+      final legacyCandidate = File(
+        '${legacyDir.path}${Platform.pathSeparator}$resolvedFileName',
+      );
+      if (!isCanonicalPathStrictlyInsideDirectory(
+        userVaultDir: legacyDir,
+        candidateFile: legacyCandidate,
+      )) {
+        throw const VaultSecurityException(
+          'Legacy attachment path escapes user vault directory.',
+        );
+      }
+      if (legacyCandidate.existsSync()) {
+        return (
+          vaultDir: legacyDir,
+          encFile: legacyCandidate,
+          storageKey: resolvedFileName,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Checks truthfully whether the encrypted binary for [attachmentId]/[storageKey]
+  /// exists inside [userId]'s local vault directory and passes basic LOSV header checks.
+  Future<bool> hasLocalAttachment({
+    required String userId,
+    String? storageKey,
+    String? attachmentId,
+  }) async {
+    final safeUid = _sanitizeUidOrNull(userId);
+    if (safeUid == null) return false;
+    try {
+      if (kIsWeb) {
+        final trimmedAttId = attachmentId?.trim();
+        final trimmedKey = storageKey?.trim();
+        String? resolvedKey;
+        if (trimmedAttId != null &&
+            trimmedAttId.isNotEmpty &&
+            isValidAttachmentId(trimmedAttId)) {
+          resolvedKey = _ephemeralWebAttachmentIndex['$safeUid/$trimmedAttId'];
+        }
+        resolvedKey ??= (trimmedKey != null && isSingleSafeFileName(trimmedKey))
+            ? trimmedKey
+            : null;
+        if (resolvedKey == null || resolvedKey.isEmpty) return false;
+        return _ephemeralWebVault.containsKey('$safeUid/$resolvedKey') ||
+            _ephemeralWebVault.containsKey('$userId/$resolvedKey');
+      }
+      final located = await _resolveExistingAttachmentFile(
+        userId: userId,
+        safeUid: safeUid,
+        attachmentId: attachmentId,
+        storageKey: storageKey,
+      );
+      if (located == null) return false;
+      return _hasLosvMagicHeader(located.encFile);
+    } on VaultSecurityException {
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Inspects local availability and integrity status without decrypting.
+  Future<VaultLocalAttachmentStatus> inspectLocalAttachment({
+    required String userId,
+    String? storageKey,
+    String? attachmentId,
+  }) async {
+    final safeUid = _sanitizeUidOrNull(userId);
+    if (safeUid == null) return VaultLocalAttachmentStatus.pathViolation;
+    try {
+      if (kIsWeb) {
+        final exists = await hasLocalAttachment(
+          userId: userId,
+          storageKey: storageKey,
+          attachmentId: attachmentId,
+        );
+        return exists
+            ? VaultLocalAttachmentStatus.available
+            : VaultLocalAttachmentStatus.missingOnCurrentDevice;
+      }
+      final located = await _resolveExistingAttachmentFile(
+        userId: userId,
+        safeUid: safeUid,
+        attachmentId: attachmentId,
+        storageKey: storageKey,
+      );
+      if (located == null) {
+        return VaultLocalAttachmentStatus.missingOnCurrentDevice;
+      }
+      if (!_hasLosvMagicHeader(located.encFile)) {
+        return VaultLocalAttachmentStatus.corrupted;
+      }
+      final metaFile = _metaJsonFileFor(located.encFile);
+      if (metaFile.existsSync()) {
+        final parsed = _tryParseMetaFileUnlocked(metaFile, located.vaultDir);
+        if (parsed == null) {
+          final bakMetaFile = File('${metaFile.path}.bak');
+          if (_tryParseMetaFileUnlocked(bakMetaFile, located.vaultDir) ==
+              null) {
+            return VaultLocalAttachmentStatus.corrupted;
+          }
+        }
+      }
+      return VaultLocalAttachmentStatus.available;
+    } on VaultSecurityException {
+      return VaultLocalAttachmentStatus.pathViolation;
     }
   }
 
@@ -932,72 +1533,18 @@ class SparkSafeFileStorageService implements FileStorageService {
       return Success(plain);
     }
 
-    final dir = await _resolveVaultDir(userId, createIfMissing: false);
-    final legacyDir = await _resolveLegacyVaultDir(userId);
-
-    String? resolvedFileName;
-    if (trimmedAttId != null && trimmedAttId.isNotEmpty) {
-      resolvedFileName = await _withIndexLock(safeUid, () async {
-        if (dir != null && dir.existsSync()) {
-          final idx = await _loadAttachmentIndexUnlocked(dir, safeUid: safeUid);
-          final found = idx[trimmedAttId];
-          if (found != null) return found;
-        }
-        if (legacyDir != null && legacyDir.existsSync()) {
-          final legacyIdx = await _loadAttachmentIndexUnlocked(
-            legacyDir,
-            safeUid: safeUid,
-          );
-          return legacyIdx[trimmedAttId];
-        }
-        return null;
-      });
-    }
-    resolvedFileName ??= trimmedStorageKey;
-
-    if (resolvedFileName == null || resolvedFileName.isEmpty) {
+    final located = await _resolveExistingAttachmentFile(
+      userId: userId,
+      safeUid: safeUid,
+      attachmentId: trimmedAttId,
+      storageKey: trimmedStorageKey,
+    );
+    if (located == null || !located.encFile.existsSync()) {
       return const Success(null);
     }
-    if (!isSingleSafeFileName(resolvedFileName)) {
-      throw const VaultSecurityException(
-        'Resolved attachment filename failed single-filename safety check.',
-      );
-    }
-
-    File? f;
-    if (dir != null && dir.existsSync()) {
-      final candidate = File(
-        '${dir.path}${Platform.pathSeparator}$resolvedFileName',
-      );
-      if (!isCanonicalPathStrictlyInsideDirectory(
-        userVaultDir: dir,
-        candidateFile: candidate,
-      )) {
-        throw const VaultSecurityException(
-          'Attachment path escapes user vault directory.',
-        );
-      }
-      if (candidate.existsSync()) {
-        f = candidate;
-      }
-    }
-    if (f == null && legacyDir != null && legacyDir.existsSync()) {
-      final legacyCandidate = File(
-        '${legacyDir.path}${Platform.pathSeparator}$resolvedFileName',
-      );
-      if (!isCanonicalPathStrictlyInsideDirectory(
-        userVaultDir: legacyDir,
-        candidateFile: legacyCandidate,
-      )) {
-        throw const VaultSecurityException(
-          'Legacy attachment path escapes user vault directory.',
-        );
-      }
-      if (legacyCandidate.existsSync()) {
-        f = legacyCandidate;
-      }
-    }
-    if (f == null || !f.existsSync()) return const Success(null);
+    final f = located.encFile;
+    final vaultDir = located.vaultDir;
+    final resolvedFileName = located.storageKey;
 
     final cipherPack = await f.readAsBytes();
     if (cipherPack.length < NativeSecureVaultBridge.magicHeaderBytes.length) {
@@ -1014,28 +1561,69 @@ class SparkSafeFileStorageService implements FileStorageService {
     }
 
     String? metaPlainSha;
+    String? metaEncryptedSha;
     int? metaEncryptedSize;
     final jsonMetaFile = _metaJsonFileFor(f);
     final legacyMetaFile = _legacyMetaFileFor(f);
     final metaFile = jsonMetaFile.existsSync() ? jsonMetaFile : legacyMetaFile;
     if (metaFile.existsSync()) {
-      try {
-        final decoded = jsonDecode(await metaFile.readAsString());
-        if (decoded is Map) {
-          metaPlainSha = decoded['plaintextSha256'] as String?;
-          metaEncryptedSize = (decoded['encryptedSizeBytes'] as num?)?.toInt();
-        }
-      } catch (e) {
-        throw VaultSecurityException(
-          'Corrupted vault attachment integrity metadata: $e',
+      if (FileSystemEntity.isLinkSync(metaFile.path) ||
+          !isCanonicalPathStrictlyInsideDirectory(
+            userVaultDir: vaultDir,
+            candidateFile: metaFile,
+          )) {
+        throw const VaultSecurityException(
+          'Metadata sidecar path escapes user vault directory.',
         );
       }
+      Map<String, dynamic>? decodedMap = _tryParseMetaFileUnlocked(
+        metaFile,
+        vaultDir,
+      );
+      if (decodedMap == null && metaFile.path == jsonMetaFile.path) {
+        final bakMetaFile = File('${jsonMetaFile.path}.bak');
+        decodedMap = _tryParseMetaFileUnlocked(bakMetaFile, vaultDir);
+        if (decodedMap != null) {
+          try {
+            _writeStringAtomicUnlocked(
+              vaultDir,
+              jsonMetaFile,
+              jsonEncode(decodedMap),
+            );
+          } catch (_) {}
+        }
+      }
+      if (decodedMap == null) {
+        throw const VaultSecurityException(
+          'Corrupted vault attachment integrity metadata.',
+          code: VaultExceptionCodes.ioError,
+        );
+      }
+      final metaOwner = decodedMap['ownerId']?.toString();
+      if (metaOwner != null &&
+          metaOwner.trim().isNotEmpty &&
+          _sanitizeUidOrNull(metaOwner) != safeUid) {
+        throw const VaultSecurityException(
+          'Vault attachment metadata ownerId mismatch.',
+          code: VaultExceptionCodes.securityError,
+        );
+      }
+      metaPlainSha = decodedMap['plaintextSha256'] as String?;
+      metaEncryptedSha = decodedMap['encryptedSha256'] as String?;
+      metaEncryptedSize = (decodedMap['encryptedSizeBytes'] as num?)?.toInt();
     }
 
     if (metaEncryptedSize != null &&
         cipherPack.lengthInBytes != metaEncryptedSize) {
       throw const VaultSecurityException(
         'Encrypted vault file size does not match recorded encryptedSizeBytes.',
+      );
+    }
+    if (metaEncryptedSha != null &&
+        metaEncryptedSha.isNotEmpty &&
+        sha256.convert(cipherPack).toString() != metaEncryptedSha) {
+      throw const VaultSecurityException(
+        'Encrypted vault file SHA-256 does not match recorded encryptedSha256.',
       );
     }
 
@@ -1061,11 +1649,13 @@ class SparkSafeFileStorageService implements FileStorageService {
     return Success(plain);
   }
 
-  /// Path-contained per-user attachment deletion (H6):
+  /// Path-contained per-user attachment deletion (H6 + M09.05):
   /// 1. Looks up opaque [attachmentId] in `<vaultRoot>/<sanitizedUserId>/attachment_index.json` first.
-  /// 2. Falls back to [legacyStorageKey] or [legacyLocalPath] ONLY when the resolved file
+  /// 2. Removes physical `.enc` & `.meta` BEFORE committing index deletion so failed
+  ///    physical deletion keeps index/cleanup state durable for retry.
+  /// 3. Falls back to [legacyStorageKey] or [legacyLocalPath] ONLY when the resolved file
   ///    is strictly contained inside `<vaultRoot>/<sanitizedUserId>` (or legacy user vault dir).
-  /// 3. Rejects any `..`, symlink escape, or path outside the user's vault directory!
+  /// 4. Rejects any `..`, symlink escape, or path outside the user's vault directory!
   @override
   Future<bool> deleteAttachmentForUser({
     required String userId,
@@ -1142,7 +1732,17 @@ class SparkSafeFileStorageService implements FileStorageService {
       }
     }
 
+    Future<void> unlinkPhysicalSet(File target, Directory allowedDir) async {
+      await _invokeIoHook(VaultIoStep.beforePhysicalDelete);
+      await unlinkIfExists(target, allowedDir);
+      final metaJson = _metaJsonFileFor(target);
+      await unlinkIfExists(metaJson, allowedDir);
+      await unlinkIfExists(File('${metaJson.path}.bak'), allowedDir);
+      await unlinkIfExists(_legacyMetaFileFor(target), allowedDir);
+    }
+
     try {
+      await _invokeIoHook(VaultIoStep.beforeDeleteLock);
       return await _withIndexLock(safeUid, () async {
         final dir = await _resolveVaultDir(userId, createIfMissing: false);
         final legacyDir = await _resolveLegacyVaultDir(userId);
@@ -1158,27 +1758,58 @@ class SparkSafeFileStorageService implements FileStorageService {
               vaultDir,
               safeUid: safeUid,
             );
-            final indexedFileName = index.remove(trimmedAttId);
+            final indexedFileName = index[trimmedAttId];
             if (indexedFileName != null &&
                 isSingleSafeFileName(indexedFileName)) {
-              await _saveAttachmentIndexAtomicUnlocked(vaultDir, index);
-              final stillReferenced = index.values.any(
-                (name) => name == indexedFileName,
+              final stillReferenced = index.entries.any(
+                (e) => e.key != trimmedAttId && e.value == indexedFileName,
               );
               if (!stillReferenced) {
                 final target = File(
                   '${vaultDir.path}${Platform.pathSeparator}$indexedFileName',
                 );
-                await unlinkIfExists(target, vaultDir);
-                await unlinkIfExists(_metaJsonFileFor(target), vaultDir);
-                await unlinkIfExists(_legacyMetaFileFor(target), vaultDir);
+                await unlinkPhysicalSet(target, vaultDir);
               }
+              if (!allDeleted) {
+                // Keep index mapping intact so retryPendingLocalCleanups can
+                // resolve & delete this attachment on subsequent attempts.
+                return false;
+              }
+              index.remove(trimmedAttId);
+              await _saveAttachmentIndexAtomicUnlocked(vaultDir, index);
               deletedByIndex = true;
             }
           }
         }
 
         if (!deletedByIndex) {
+          if (trimmedAttId != null &&
+              trimmedAttId.isNotEmpty &&
+              (trimmedLegacyKey == null || trimmedLegacyKey.isEmpty)) {
+            final candidateKey = '$trimmedAttId.enc';
+            if (isSingleSafeFileName(candidateKey)) {
+              for (final vaultDir in allowedDirs) {
+                final index = await _loadAttachmentIndexUnlocked(
+                  vaultDir,
+                  safeUid: safeUid,
+                );
+                final stillReferenced = index.entries.any(
+                  (e) => e.key != trimmedAttId && e.value == candidateKey,
+                );
+                if (!stillReferenced) {
+                  final target = File(
+                    '${vaultDir.path}${Platform.pathSeparator}$candidateKey',
+                  );
+                  if (target.existsSync() ||
+                      _metaJsonFileFor(target).existsSync()) {
+                    await unlinkPhysicalSet(target, vaultDir);
+                    if (!allDeleted) return false;
+                  }
+                }
+              }
+            }
+          }
+
           if (trimmedLegacyKey != null && trimmedLegacyKey.isNotEmpty) {
             for (final vaultDir in allowedDirs) {
               final index = await _loadAttachmentIndexUnlocked(
@@ -1189,21 +1820,26 @@ class SparkSafeFileStorageService implements FileStorageService {
                   .where((e) => e.value == trimmedLegacyKey)
                   .map((e) => e.key)
                   .toList(growable: false);
-              if ((trimmedAttId == null || trimmedAttId.isEmpty) &&
-                  matchingKeys.length == 1) {
-                index.remove(matchingKeys.single);
-                await _saveAttachmentIndexAtomicUnlocked(vaultDir, index);
-              }
-              final stillReferenced = index.values.any(
-                (name) => name == trimmedLegacyKey,
+              final keyToRemove =
+                  ((trimmedAttId == null || trimmedAttId.isEmpty) &&
+                      matchingKeys.length == 1)
+                  ? matchingKeys.single
+                  : null;
+              final stillReferenced = index.entries.any(
+                (e) => e.key != keyToRemove && e.value == trimmedLegacyKey,
               );
               if (!stillReferenced) {
                 final target = File(
                   '${vaultDir.path}${Platform.pathSeparator}$trimmedLegacyKey',
                 );
-                await unlinkIfExists(target, vaultDir);
-                await unlinkIfExists(_metaJsonFileFor(target), vaultDir);
-                await unlinkIfExists(_legacyMetaFileFor(target), vaultDir);
+                await unlinkPhysicalSet(target, vaultDir);
+              }
+              if (!allDeleted) {
+                return false;
+              }
+              if (keyToRemove != null) {
+                index.remove(keyToRemove);
+                await _saveAttachmentIndexAtomicUnlocked(vaultDir, index);
               }
             }
           }
@@ -1232,6 +1868,7 @@ class SparkSafeFileStorageService implements FileStorageService {
                 fileName == attachmentIndexFileName ||
                 fileName == attachmentIndexBackupFileName ||
                 fileName == pendingCleanupsFileName ||
+                fileName == quarantineDirName ||
                 fileName.contains('.tmp.')) {
               return false;
             }
@@ -1243,18 +1880,23 @@ class SparkSafeFileStorageService implements FileStorageService {
                 .where((e) => e.value == fileName)
                 .map((e) => e.key)
                 .toList(growable: false);
-            if ((trimmedAttId == null || trimmedAttId.isEmpty) &&
-                matchingKeys.length == 1) {
-              index.remove(matchingKeys.single);
-              await _saveAttachmentIndexAtomicUnlocked(matchingBase, index);
-            }
-            final stillReferenced = index.values.any(
-              (name) => name == fileName,
+            final keyToRemove =
+                ((trimmedAttId == null || trimmedAttId.isEmpty) &&
+                    matchingKeys.length == 1)
+                ? matchingKeys.single
+                : null;
+            final stillReferenced = index.entries.any(
+              (e) => e.key != keyToRemove && e.value == fileName,
             );
             if (!stillReferenced) {
-              await unlinkIfExists(candidate, matchingBase);
-              await unlinkIfExists(_metaJsonFileFor(candidate), matchingBase);
-              await unlinkIfExists(_legacyMetaFileFor(candidate), matchingBase);
+              await unlinkPhysicalSet(candidate, matchingBase);
+            }
+            if (!allDeleted) {
+              return false;
+            }
+            if (keyToRemove != null) {
+              index.remove(keyToRemove);
+              await _saveAttachmentIndexAtomicUnlocked(matchingBase, index);
             }
           }
         }
@@ -1263,6 +1905,406 @@ class SparkSafeFileStorageService implements FileStorageService {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Reconciles `<vaultRoot>/<safeUid>/` files against `attachment_index.json`
+  /// and `*.meta.json` sidecars (`M09.03`).
+  ///
+  /// - Recovers valid `.enc` + `.meta.json` pairs missing from `attachment_index.json`.
+  /// - Quarantines corrupted `.meta.json`, orphan `.meta.json`, orphan/corrupted `.enc`,
+  ///   and stale `.tmp.` artifacts into `<vaultRoot>/<safeUid>/quarantine/` instead
+  ///   of silently deleting user files!
+  Future<VaultReconciliationReport> reconcileOrphanVaultFiles(
+    String userId, {
+    bool quarantineCorruptAndOrphans = true,
+  }) async {
+    final safeUid = _sanitizeUid(userId);
+    if (kIsWeb) {
+      return VaultReconciliationReport(
+        userId: userId,
+        verifiedAttachmentCount: _ephemeralWebAttachmentIndex.keys
+            .where((k) => k.startsWith('$safeUid/'))
+            .length,
+      );
+    }
+
+    return _withIndexLock(safeUid, () async {
+      final dir = await _resolveVaultDir(userId, createIfMissing: false);
+      if (dir == null || !dir.existsSync()) {
+        return VaultReconciliationReport(
+          userId: userId,
+          verifiedAttachmentCount: 0,
+        );
+      }
+
+      final items = <VaultReconciledItem>[];
+      final quarantinedPaths = <String>[];
+      final recoveredIds = <String>[];
+      final danglingIds = <String>[];
+
+      final quarantineDir = Directory(
+        '${dir.path}${Platform.pathSeparator}$quarantineDirName',
+      );
+      String? moveToQuarantine(File source, {String? overrideBaseName}) {
+        if (!quarantineCorruptAndOrphans) return null;
+        if (!source.existsSync() || FileSystemEntity.isLinkSync(source.path)) {
+          return null;
+        }
+        if (!isCanonicalPathStrictlyInsideDirectory(
+          userVaultDir: dir,
+          candidateFile: source,
+        )) {
+          return null;
+        }
+        if (!quarantineDir.existsSync()) {
+          quarantineDir.createSync(recursive: true);
+        }
+        final rawBase =
+            overrideBaseName ??
+            (source.uri.pathSegments.isNotEmpty
+                ? source.uri.pathSegments.last
+                : source.path.split(Platform.pathSeparator).last);
+        final safeBase = sanitizeDisplayFileName(rawBase).isNotEmpty
+            ? sanitizeDisplayFileName(rawBase)
+            : 'artifact_${_nextAtomicNonce()}';
+        final dest = File(
+          '${quarantineDir.path}${Platform.pathSeparator}${_nextAtomicNonce()}_$safeBase',
+        );
+        if (!isCanonicalPathStrictlyInsideDirectory(
+          userVaultDir: quarantineDir,
+          candidateFile: dest,
+        )) {
+          return null;
+        }
+        source.renameSync(dest.path);
+        quarantinedPaths.add(dest.path);
+        return dest.path;
+      }
+
+      String? copyCorruptIndexToQuarantine(File indexFile) {
+        if (!quarantineCorruptAndOrphans) return null;
+        if (!indexFile.existsSync() ||
+            FileSystemEntity.isLinkSync(indexFile.path) ||
+            !isCanonicalPathStrictlyInsideDirectory(
+              userVaultDir: dir,
+              candidateFile: indexFile,
+            )) {
+          return null;
+        }
+        if (!quarantineDir.existsSync()) {
+          quarantineDir.createSync(recursive: true);
+        }
+        final dest = File(
+          '${quarantineDir.path}${Platform.pathSeparator}${_nextAtomicNonce()}_corrupt_$attachmentIndexFileName',
+        );
+        if (!isCanonicalPathStrictlyInsideDirectory(
+          userVaultDir: quarantineDir,
+          candidateFile: dest,
+        )) {
+          return null;
+        }
+        indexFile.copySync(dest.path);
+        quarantinedPaths.add(dest.path);
+        return dest.path;
+      }
+
+      final indexFile = _indexFileFor(dir);
+      var indexDirty = false;
+      Map<String, String> index;
+      if (indexFile.existsSync()) {
+        final parsed = _tryParseValidIndexMap(indexFile, dir);
+        if (parsed != null) {
+          index = Map<String, String>.from(parsed);
+        } else {
+          final qPath = copyCorruptIndexToQuarantine(indexFile);
+          index = Map<String, String>.from(
+            _recoverIndexFromBackupAndMetaUnlocked(dir, safeUid: safeUid),
+          );
+          indexDirty = true;
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.corruptedIndexRecovered,
+              fileName: attachmentIndexFileName,
+              quarantinedPath: qPath,
+              reason:
+                  'File attachment_index.json bị hỏng/cắt cụt và đã được khôi phục từ .bak/.meta.json.',
+            ),
+          );
+        }
+      } else {
+        index = Map<String, String>.from(
+          _recoverIndexFromBackupAndMetaUnlocked(dir, safeUid: safeUid),
+        );
+        if (index.isNotEmpty) {
+          indexDirty = true;
+        }
+      }
+
+      final encFiles = <String, File>{};
+      final metaFiles = <String, File>{};
+      for (final entity in dir.listSync(followLinks: false)) {
+        if (entity is! File || FileSystemEntity.isLinkSync(entity.path)) {
+          continue;
+        }
+        if (!isCanonicalPathStrictlyInsideDirectory(
+          userVaultDir: dir,
+          candidateFile: entity,
+        )) {
+          continue;
+        }
+        final name = entity.uri.pathSegments.isNotEmpty
+            ? entity.uri.pathSegments.last
+            : entity.path.split(Platform.pathSeparator).last;
+        if (name == attachmentIndexFileName ||
+            name == attachmentIndexBackupFileName ||
+            name == pendingCleanupsFileName) {
+          continue;
+        }
+        if (name.contains('.tmp.')) {
+          final qPath = moveToQuarantine(entity, overrideBaseName: name);
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.staleTempFile,
+              fileName: name,
+              quarantinedPath: qPath,
+              reason:
+                  'Tệp ghi tạm chưa hoàn tất (.tmp) được đưa vào quarantine.',
+            ),
+          );
+          continue;
+        }
+        if (name.endsWith('.meta.json') || name.endsWith('.enc.meta')) {
+          metaFiles[name] = entity;
+        } else if (name.endsWith('.meta.json.bak')) {
+          // Keep `.meta.json.bak` alongside primary `.meta.json`
+          continue;
+        } else if (name.endsWith('.enc')) {
+          encFiles[name] = entity;
+        }
+      }
+
+      final verifiedEncNames = <String>{};
+
+      for (final entry in metaFiles.entries) {
+        final metaName = entry.key;
+        final metaFile = entry.value;
+        final isMetaJson = metaName.endsWith('.meta.json');
+        var decoded = _tryParseMetaFileUnlocked(metaFile, dir);
+        if (decoded == null && isMetaJson) {
+          final bakFile = File('${metaFile.path}.bak');
+          final bakDecoded = _tryParseMetaFileUnlocked(bakFile, dir);
+          if (bakDecoded != null) {
+            _writeStringAtomicUnlocked(dir, metaFile, jsonEncode(bakDecoded));
+            decoded = bakDecoded;
+          }
+        }
+        if (decoded == null) {
+          final qPath = moveToQuarantine(metaFile, overrideBaseName: metaName);
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.corruptedMetadataFile,
+              fileName: metaName,
+              quarantinedPath: qPath,
+              reason: 'Metadata .meta bị hỏng/cắt cụt không thể giải mã JSON.',
+            ),
+          );
+          continue;
+        }
+
+        final metaOwner = decoded['ownerId']?.toString();
+        if (metaOwner != null &&
+            metaOwner.trim().isNotEmpty &&
+            _sanitizeUidOrNull(metaOwner) != safeUid) {
+          final qPath = moveToQuarantine(metaFile, overrideBaseName: metaName);
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.corruptedMetadataFile,
+              fileName: metaName,
+              quarantinedPath: qPath,
+              reason: 'Metadata ownerId không khớp với tài khoản hiện tại.',
+            ),
+          );
+          continue;
+        }
+
+        final attId = decoded['attachmentId']?.toString();
+        String? storageKey = decoded['storageKey']?.toString();
+        if (!isSingleSafeFileName(storageKey)) {
+          storageKey = isMetaJson
+              ? '${metaName.substring(0, metaName.length - 10)}.enc'
+              : metaName.substring(0, metaName.length - 5);
+        }
+
+        final encFile = isSingleSafeFileName(storageKey)
+            ? encFiles[storageKey]
+            : null;
+        if (encFile == null || !encFile.existsSync()) {
+          final qPath = moveToQuarantine(metaFile, overrideBaseName: metaName);
+          if (attId != null && index.remove(attId) != null) {
+            indexDirty = true;
+            danglingIds.add(attId);
+          }
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.orphanMetadataFile,
+              fileName: metaName,
+              attachmentId: attId,
+              quarantinedPath: qPath,
+              reason:
+                  'Metadata mồ côi vì tệp .enc tương ứng không còn tồn tại.',
+            ),
+          );
+          continue;
+        }
+
+        final expectedEncSize = (decoded['encryptedSizeBytes'] as num?)
+            ?.toInt();
+        final expectedEncSha = decoded['encryptedSha256']?.toString();
+        final headerValid = _hasLosvMagicHeader(encFile);
+        final sizeValid =
+            expectedEncSize == null || encFile.lengthSync() == expectedEncSize;
+        final shaValid =
+            expectedEncSha == null ||
+            expectedEncSha.isEmpty ||
+            sha256.convert(encFile.readAsBytesSync()).toString() ==
+                expectedEncSha;
+
+        if (!headerValid || !sizeValid || !shaValid) {
+          final qEnc = moveToQuarantine(encFile, overrideBaseName: storageKey);
+          final qMeta = moveToQuarantine(metaFile, overrideBaseName: metaName);
+          final keysToDrop = index.entries
+              .where((e) => e.key == attId || e.value == storageKey)
+              .map((e) => e.key)
+              .toList(growable: false);
+          for (final k in keysToDrop) {
+            index.remove(k);
+            indexDirty = true;
+          }
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.corruptedEncryptedFile,
+              fileName: storageKey!,
+              attachmentId: attId,
+              quarantinedPath: qEnc ?? qMeta,
+              reason:
+                  'Tệp .enc không khớp header LOSV / kích thước / SHA-256 trong metadata.',
+            ),
+          );
+          continue;
+        }
+
+        verifiedEncNames.add(storageKey!);
+        if (isValidAttachmentId(attId) && index[attId] != storageKey) {
+          index[attId!] = storageKey;
+          indexDirty = true;
+          recoveredIds.add(attId);
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.recoveredIndexMapping,
+              fileName: storageKey,
+              attachmentId: attId,
+              reason:
+                  'Đã khôi phục ánh xạ attachment_index từ cặp .enc + .meta.json hợp lệ.',
+            ),
+          );
+        }
+      }
+
+      // Check remaining `.enc` files that lacked a valid `.meta.json` pair
+      for (final entry in encFiles.entries) {
+        final encName = entry.key;
+        final encFile = entry.value;
+        if (verifiedEncNames.contains(encName) || !encFile.existsSync()) {
+          continue;
+        }
+
+        final indexedIdsForEnc = index.entries
+            .where((e) => e.value == encName)
+            .map((e) => e.key)
+            .toList(growable: false);
+
+        if (!_hasLosvMagicHeader(encFile)) {
+          final qPath = moveToQuarantine(encFile, overrideBaseName: encName);
+          for (final k in indexedIdsForEnc) {
+            index.remove(k);
+            indexDirty = true;
+          }
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.corruptedEncryptedFile,
+              fileName: encName,
+              attachmentId: indexedIdsForEnc.isNotEmpty
+                  ? indexedIdsForEnc.first
+                  : null,
+              quarantinedPath: qPath,
+              reason: 'Tệp .enc thiếu header LOSV hợp lệ.',
+            ),
+          );
+          continue;
+        }
+
+        if (indexedIdsForEnc.isEmpty) {
+          final qPath = moveToQuarantine(encFile, overrideBaseName: encName);
+          items.add(
+            VaultReconciledItem(
+              kind: VaultReconciledItemKind.orphanEncryptedFile,
+              fileName: encName,
+              quarantinedPath: qPath,
+              reason:
+                  'Tệp .enc mồ côi không có trong attachment_index.json và không có .meta.json hợp lệ.',
+            ),
+          );
+        } else {
+          // Legacy indexed `.enc` with valid LOSV header but missing `.meta.json`
+          verifiedEncNames.add(encName);
+        }
+      }
+
+      // Prune dangling index entries whose `.enc` no longer exists on disk
+      final danglingKeys = index.entries
+          .where(
+            (e) =>
+                !encFiles.containsKey(e.value) ||
+                !File(
+                  '${dir.path}${Platform.pathSeparator}${e.value}',
+                ).existsSync(),
+          )
+          .map((e) => e.key)
+          .toList(growable: false);
+      for (final k in danglingKeys) {
+        final missingName = index.remove(k);
+        indexDirty = true;
+        if (!danglingIds.contains(k)) {
+          danglingIds.add(k);
+        }
+        items.add(
+          VaultReconciledItem(
+            kind: VaultReconciledItemKind.danglingIndexEntry,
+            fileName: missingName ?? '',
+            attachmentId: k,
+            reason:
+                'Mục trong attachment_index.json tham chiếu tệp .enc không còn trên thiết bị.',
+          ),
+        );
+      }
+
+      if (indexDirty) {
+        await _saveAttachmentIndexAtomicUnlocked(
+          dir,
+          index,
+          backupCurrent: true,
+        );
+      }
+
+      return VaultReconciliationReport(
+        userId: userId,
+        verifiedAttachmentCount: index.length,
+        items: List<VaultReconciledItem>.unmodifiable(items),
+        quarantinedPaths: List<String>.unmodifiable(quarantinedPaths),
+        recoveredAttachmentIds: List<String>.unmodifiable(recoveredIds),
+        danglingAttachmentIds: List<String>.unmodifiable(danglingIds),
+      );
+    });
   }
 
   /// Deletes an encrypted local attachment and its `.meta` sidecar, verifying

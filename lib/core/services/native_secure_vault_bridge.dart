@@ -6,33 +6,162 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Exception thrown when encrypted vault material fails AEAD authentication,
-/// envelope header validation, or SHA-256 integrity verification (fail-closed).
-class VaultSecurityException extends FormatException {
-  const VaultSecurityException(super.message);
+import '../error/app_exception.dart';
 
-  @override
-  String toString() => 'VaultSecurityException: $message';
+/// Canonical machine-readable exception codes for hardware vault & secret failures.
+abstract final class VaultExceptionCodes {
+  static const String keyInvalidated = 'VAULT_KEY_INVALIDATED';
+  static const String vaultUnavailable = 'VAULT_UNAVAILABLE';
+  static const String ioError = 'VAULT_IO_ERROR';
+  static const String writeFailed = 'VAULT_WRITE_FAILED';
+  static const String securityError = 'VAULT_SECURITY_ERROR';
 }
 
-/// Status of reading a secret from [NativeSecureVaultBridge], allowing callers
-/// to distinguish key invalidation (`KEY_INVALIDATED`) or native platform failure
-/// from a normal missing key.
+/// Exception thrown when encrypted vault material fails AEAD authentication,
+/// envelope header validation, SHA-256 integrity verification, or hardware
+/// Keystore persistence (fail-closed).
+class VaultSecurityException extends FormatException implements AppException {
+  @override
+  final String code;
+
+  @override
+  final String? correlationId;
+
+  @override
+  final bool? retryable;
+
+  /// True when the native Keystore key was permanently invalidated
+  /// (`KEY_PERMANENTLY_INVALIDATED` / `UnrecoverableKey`) and cannot decrypt
+  /// older ciphertexts without user recovery / re-linking.
+  final bool recoveryRequired;
+
+  const VaultSecurityException(
+    super.message, {
+    this.code = VaultExceptionCodes.securityError,
+    this.correlationId,
+    this.retryable = false,
+    this.recoveryRequired = false,
+  });
+
+  bool get isKeyInvalidated => code == VaultExceptionCodes.keyInvalidated;
+  bool get isVaultUnavailable => code == VaultExceptionCodes.vaultUnavailable;
+
+  @override
+  String toString() => 'VaultSecurityException($code): $message';
+}
+
+/// Backward-compatible status of reading a secret from [NativeSecureVaultBridge].
 enum VaultReadStatus { found, missing, keyInvalidated, platformError }
+
+/// Granular fail-closed secret read status distinguishing genuine absence
+/// (`notFound`) from key invalidation, locked/unavailable keystore, and I/O errors.
+enum VaultSecretReadStatus {
+  found,
+  notFound,
+  keyInvalidated,
+  vaultUnavailable,
+  ioError,
+}
+
+/// Explicit transparency classification for secure key/secret persistence on the
+/// current runtime platform (`X06.02` / `M09.02`).
+enum VaultStoragePersistenceKind {
+  androidKeystoreHardwareBacked,
+  ephemeralMemoryOnly,
+}
+
+/// Honest platform capability descriptor preventing Web/iOS ephemeral storage
+/// from ever being mislabeled as persistent hardware-backed protection.
+final class VaultPlatformCapability {
+  final VaultStoragePersistenceKind persistenceKind;
+  final bool isPersistentAcrossRestarts;
+  final bool isHardwareBacked;
+  final bool supportsIosKeychain;
+  final bool supportsWebPersistentCrypto;
+  final String summaryVi;
+
+  const VaultPlatformCapability({
+    required this.persistenceKind,
+    required this.isPersistentAcrossRestarts,
+    required this.isHardwareBacked,
+    required this.supportsIosKeychain,
+    required this.supportsWebPersistentCrypto,
+    required this.summaryVi,
+  });
+}
+
+/// Structured fail-closed result for [NativeSecureVaultBridge.readSecretResult].
+final class VaultSecretReadResult {
+  final String? value;
+  final VaultSecretReadStatus status;
+  final String? errorCode;
+  final String? errorMessage;
+  final bool recoveryRequired;
+  final bool isPersistentHardwareBacked;
+
+  const VaultSecretReadResult({
+    required this.value,
+    required this.status,
+    this.errorCode,
+    this.errorMessage,
+    this.recoveryRequired = false,
+    this.isPersistentHardwareBacked = false,
+  });
+
+  bool get isFound => status == VaultSecretReadStatus.found;
+  bool get isNotFound => status == VaultSecretReadStatus.notFound;
+  bool get isKeyInvalidated => status == VaultSecretReadStatus.keyInvalidated;
+  bool get isVaultUnavailable =>
+      status == VaultSecretReadStatus.vaultUnavailable;
+  bool get isIoError => status == VaultSecretReadStatus.ioError;
+
+  VaultReadOutcome toLegacyOutcome() {
+    final legacyStatus = switch (status) {
+      VaultSecretReadStatus.found => VaultReadStatus.found,
+      VaultSecretReadStatus.notFound => VaultReadStatus.missing,
+      VaultSecretReadStatus.keyInvalidated => VaultReadStatus.keyInvalidated,
+      VaultSecretReadStatus.vaultUnavailable ||
+      VaultSecretReadStatus.ioError => VaultReadStatus.platformError,
+    };
+    return VaultReadOutcome(
+      value: value,
+      status: legacyStatus,
+      errorCode: errorCode,
+      errorMessage: errorMessage,
+      detailedStatus: status,
+    );
+  }
+}
 
 /// Structured outcome of a fail-closed secret read.
 final class VaultReadOutcome {
   final String? value;
   final VaultReadStatus status;
   final String? errorCode;
+  final String? errorMessage;
+  final VaultSecretReadStatus? _detailedStatusOverride;
 
   const VaultReadOutcome({
     required this.value,
     required this.status,
     this.errorCode,
-  });
+    this.errorMessage,
+    VaultSecretReadStatus? detailedStatus,
+  }) : _detailedStatusOverride = detailedStatus;
 
   bool get isKeyInvalidated => status == VaultReadStatus.keyInvalidated;
+  bool get isMissing => status == VaultReadStatus.missing;
+  bool get isPlatformError => status == VaultReadStatus.platformError;
+  bool get recoveryRequired => status == VaultReadStatus.keyInvalidated;
+
+  VaultSecretReadStatus get detailedStatus =>
+      _detailedStatusOverride ??
+      switch (status) {
+        VaultReadStatus.found => VaultSecretReadStatus.found,
+        VaultReadStatus.missing => VaultSecretReadStatus.notFound,
+        VaultReadStatus.keyInvalidated => VaultSecretReadStatus.keyInvalidated,
+        VaultReadStatus.platformError => VaultSecretReadStatus.ioError,
+      };
 }
 
 /// Hardware-backed Android Keystore (AES-256-GCM) Secret & Document Vault Bridge.
@@ -76,14 +205,65 @@ class NativeSecureVaultBridge {
 
   /// Whether persistent hardware-backed Android Keystore storage is active on
   /// this runtime platform.
+  ///
+  /// Web and iOS currently do NOT have a persistent hardware Keychain/WebCrypto
+  /// bridge enabled in LifeOS and operate strictly as ephemeral RAM storage.
   bool get isPersistentHardwareStorageSupported =>
       !kIsWeb && Platform.isAndroid;
 
   bool get _useNativeAndroid =>
       _forceNativeAndroidOverride ?? isPersistentHardwareStorageSupported;
 
-  /// True when the most recent [readSecret] / [readSecretOutcome] observed a
-  /// native Keystore key invalidation (`KEY_INVALIDATED` / `UnrecoverableKey`).
+  /// Explicit platform storage boundary descriptor (`X06.02` / `M09.02`).
+  VaultPlatformCapability get platformCapability {
+    if (_useNativeAndroid) {
+      return const VaultPlatformCapability(
+        persistenceKind:
+            VaultStoragePersistenceKind.androidKeystoreHardwareBacked,
+        isPersistentAcrossRestarts: true,
+        isHardwareBacked: true,
+        supportsIosKeychain: false,
+        supportsWebPersistentCrypto: false,
+        summaryVi:
+            'Android Keystore AES-256-GCM bảo vệ phần cứng bền vững trên thiết bị.',
+      );
+    }
+    if (kIsWeb) {
+      return const VaultPlatformCapability(
+        persistenceKind: VaultStoragePersistenceKind.ephemeralMemoryOnly,
+        isPersistentAcrossRestarts: false,
+        isHardwareBacked: false,
+        supportsIosKeychain: false,
+        supportsWebPersistentCrypto: false,
+        summaryVi:
+            'Trình duyệt Web chỉ lưu tạm thời trên RAM (ephemeral); khóa và tệp mã hóa không tồn tại bền vững sau khi tải lại trang.',
+      );
+    }
+    if (Platform.isIOS) {
+      return const VaultPlatformCapability(
+        persistenceKind: VaultStoragePersistenceKind.ephemeralMemoryOnly,
+        isPersistentAcrossRestarts: false,
+        isHardwareBacked: false,
+        supportsIosKeychain: false,
+        supportsWebPersistentCrypto: false,
+        summaryVi:
+            'iOS chưa bật cầu nối Keychain bền vững; khóa phiên chỉ lưu tạm thời trên RAM (ephemeral).',
+      );
+    }
+    return const VaultPlatformCapability(
+      persistenceKind: VaultStoragePersistenceKind.ephemeralMemoryOnly,
+      isPersistentAcrossRestarts: false,
+      isHardwareBacked: false,
+      supportsIosKeychain: false,
+      supportsWebPersistentCrypto: false,
+      summaryVi:
+          'Môi trường host/kiểm thử chỉ dùng kho RAM tạm thời (ephemeral), không phải Android Keystore phần cứng.',
+    );
+  }
+
+  /// True when the most recent [readSecret] / [readSecretOutcome] /
+  /// [readSecretResult] observed a native Keystore key invalidation
+  /// (`KEY_INVALIDATED` / `KEY_PERMANENTLY_INVALIDATED` / `UnrecoverableKey`).
   bool get lastReadWasKeyInvalidated => _lastReadWasKeyInvalidated;
 
   String? get lastPlatformErrorCode => _lastPlatformErrorCode;
@@ -106,8 +286,58 @@ class NativeSecureVaultBridge {
     }
     final upperMsg = (message ?? '').toUpperCase();
     return upperMsg.contains('KEY_INVALIDATED') ||
+        upperMsg.contains('KEY_PERMANENTLY_INVALIDATED') ||
         upperMsg.contains('KEYPERMANENTLYINVALIDATED') ||
-        upperMsg.contains('UNRECOVERABLEKEY');
+        upperMsg.contains('UNRECOVERABLEKEY') ||
+        upperMsg.contains('UNRECOVERABLE_KEY') ||
+        upperMsg.contains('INVALIDATED BY OS SECURITY POLICY') ||
+        upperMsg.contains('NO LONGER RECOVERABLE');
+  }
+
+  static bool _isVaultUnavailableCode(String code, String? message) {
+    final upperCode = code.trim().toUpperCase();
+    if (upperCode == 'VAULT_UNAVAILABLE' ||
+        upperCode == 'DEVICE_LOCKED' ||
+        upperCode == 'USER_NOT_AUTHENTICATED' ||
+        upperCode == 'KEYSTORE_LOCKED' ||
+        upperCode == 'KEYSTORE_UNAVAILABLE' ||
+        upperCode == 'BRIDGE_UNAVAILABLE' ||
+        upperCode == 'NO_HARDWARE_KEYSTORE' ||
+        upperCode == 'MISSING_PLUGIN') {
+      return true;
+    }
+    final upperMsg = (message ?? '').toUpperCase();
+    return upperMsg.contains('DEVICE_LOCKED') ||
+        upperMsg.contains('USER_NOT_AUTHENTICATED') ||
+        upperMsg.contains('KEYSTORE LOCKED') ||
+        upperMsg.contains('KEYSTORE UNAVAILABLE') ||
+        upperMsg.contains('VAULT_UNAVAILABLE');
+  }
+
+  VaultSecurityException _mapPlatformException(
+    PlatformException e, {
+    required String contextLabel,
+    String fallbackCode = VaultExceptionCodes.ioError,
+  }) {
+    _lastPlatformErrorCode = e.code;
+    if (_isKeyInvalidatedCode(e.code, e.message)) {
+      _lastReadWasKeyInvalidated = true;
+      return VaultSecurityException(
+        '$contextLabel: Hardware Keystore key invalidated (${e.code}): ${e.message ?? e.code}',
+        code: VaultExceptionCodes.keyInvalidated,
+        recoveryRequired: true,
+      );
+    }
+    if (_isVaultUnavailableCode(e.code, e.message)) {
+      return VaultSecurityException(
+        '$contextLabel: Hardware vault unavailable (${e.code}): ${e.message ?? e.code}',
+        code: VaultExceptionCodes.vaultUnavailable,
+      );
+    }
+    return VaultSecurityException(
+      '$contextLabel (${e.code}): ${e.message ?? e.code}',
+      code: fallbackCode,
+    );
   }
 
   Future<void> writeSecret({required String key, required String value}) async {
@@ -118,18 +348,33 @@ class NativeSecureVaultBridge {
     }
     if (_useNativeAndroid) {
       try {
-        await _channel.invokeMethod<bool>('writeSecret', <String, dynamic>{
-          'key': key,
-          'value': trimmed,
-        });
+        final wrote = await _channel.invokeMethod<bool>(
+          'writeSecret',
+          <String, dynamic>{'key': key, 'value': trimmed},
+        );
+        if (wrote != true) {
+          _memoryFallback.remove(key);
+          _lastPlatformErrorCode = VaultExceptionCodes.writeFailed;
+          throw const VaultSecurityException(
+            'Native hardware vault rejected secret persistence (returned false/null).',
+            code: VaultExceptionCodes.writeFailed,
+          );
+        }
         _memoryFallback[key] = trimmed;
       } on MissingPluginException {
-        // Running inside unit/widget test harness without Android Activity
-        _memoryFallback[key] = trimmed;
+        // Fail-closed: on Android / native mode, NEVER silently pretend RAM is persistent!
+        _memoryFallback.remove(key);
+        _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+        throw const VaultSecurityException(
+          'Native hardware vault channel unavailable; refusing insecure RAM fallback.',
+          code: VaultExceptionCodes.vaultUnavailable,
+        );
       } on PlatformException catch (e) {
         _memoryFallback.remove(key);
-        throw VaultSecurityException(
-          'Native hardware vault write failed (${e.code}): ${e.message ?? e.code}',
+        throw _mapPlatformException(
+          e,
+          contextLabel: 'Native hardware vault write failed',
+          fallbackCode: VaultExceptionCodes.writeFailed,
         );
       }
       return;
@@ -137,50 +382,122 @@ class NativeSecureVaultBridge {
     _memoryFallback[key] = trimmed;
   }
 
-  Future<VaultReadOutcome> readSecretOutcome(String key) async {
+  /// Fail-closed secret read distinguishing `notFound`, `keyInvalidated`,
+  /// `vaultUnavailable`, and `ioError`. Never falls back to stale RAM cache when
+  /// native Android fails or returns empty.
+  Future<VaultSecretReadResult> readSecretResult(String key) async {
     _lastReadWasKeyInvalidated = false;
     _lastPlatformErrorCode = null;
     if (_useNativeAndroid) {
       try {
-        final res = await _channel.invokeMethod<String>(
+        final dynamic res = await _channel.invokeMethod<dynamic>(
           'readSecret',
           <String, dynamic>{'key': key},
         );
-        if (res != null && res.isNotEmpty) {
-          _memoryFallback[key] = res;
-          return VaultReadOutcome(value: res, status: VaultReadStatus.found);
+        if (res is String) {
+          if (res.isNotEmpty) {
+            _memoryFallback[key] = res;
+            return VaultSecretReadResult(
+              value: res,
+              status: VaultSecretReadStatus.found,
+              isPersistentHardwareBacked: true,
+            );
+          }
+          _memoryFallback.remove(key);
+          return const VaultSecretReadResult(
+            value: null,
+            status: VaultSecretReadStatus.notFound,
+            isPersistentHardwareBacked: true,
+          );
         }
-        // Fail-closed: NEVER fall back to stale RAM cache when native Android
-        // returns null/empty (missing or invalidated key)!
+        if (res == null) {
+          // Fail-closed: NEVER fall back to stale RAM cache when native Android
+          // returns null (missing or previously purged invalidated secret)!
+          _memoryFallback.remove(key);
+          return const VaultSecretReadResult(
+            value: null,
+            status: VaultSecretReadStatus.notFound,
+            isPersistentHardwareBacked: true,
+          );
+        }
+        if (res == false) {
+          _memoryFallback.remove(key);
+          _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+          return const VaultSecretReadResult(
+            value: null,
+            status: VaultSecretReadStatus.vaultUnavailable,
+            errorCode: VaultExceptionCodes.vaultUnavailable,
+            errorMessage: 'Native vault returned false on read.',
+            isPersistentHardwareBacked: true,
+          );
+        }
         _memoryFallback.remove(key);
-        return const VaultReadOutcome(
+        _lastPlatformErrorCode = VaultExceptionCodes.ioError;
+        return VaultSecretReadResult(
           value: null,
-          status: VaultReadStatus.missing,
+          status: VaultSecretReadStatus.ioError,
+          errorCode: VaultExceptionCodes.ioError,
+          errorMessage:
+              'Unexpected native vault read response type: ${res.runtimeType}.',
+          isPersistentHardwareBacked: true,
         );
       } on PlatformException catch (e) {
-        // Fail-closed: purge any stale RAM entry and surface invalidation status.
+        // Fail-closed: purge any stale RAM entry and surface exact failure class.
         _memoryFallback.remove(key);
         _lastPlatformErrorCode = e.code;
-        final invalidated = _isKeyInvalidatedCode(e.code, e.message);
-        _lastReadWasKeyInvalidated = invalidated;
-        return VaultReadOutcome(
+        if (_isKeyInvalidatedCode(e.code, e.message)) {
+          _lastReadWasKeyInvalidated = true;
+          return VaultSecretReadResult(
+            value: null,
+            status: VaultSecretReadStatus.keyInvalidated,
+            errorCode: e.code,
+            errorMessage: e.message,
+            recoveryRequired: true,
+            isPersistentHardwareBacked: true,
+          );
+        }
+        if (_isVaultUnavailableCode(e.code, e.message)) {
+          return VaultSecretReadResult(
+            value: null,
+            status: VaultSecretReadStatus.vaultUnavailable,
+            errorCode: e.code,
+            errorMessage: e.message,
+            isPersistentHardwareBacked: true,
+          );
+        }
+        return VaultSecretReadResult(
           value: null,
-          status: invalidated
-              ? VaultReadStatus.keyInvalidated
-              : VaultReadStatus.platformError,
+          status: VaultSecretReadStatus.ioError,
           errorCode: e.code,
+          errorMessage: e.message,
+          isPersistentHardwareBacked: true,
         );
       } on MissingPluginException {
-        // Fallback to ephemeral in-memory test store ONLY in unbridged test harness
+        _memoryFallback.remove(key);
+        _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+        return const VaultSecretReadResult(
+          value: null,
+          status: VaultSecretReadStatus.vaultUnavailable,
+          errorCode: VaultExceptionCodes.vaultUnavailable,
+          errorMessage: 'Native hardware vault bridge is unavailable.',
+          isPersistentHardwareBacked: true,
+        );
       }
     }
+
     final mem = _memoryFallback[key];
-    return VaultReadOutcome(
+    return VaultSecretReadResult(
       value: mem,
       status: (mem != null && mem.isNotEmpty)
-          ? VaultReadStatus.found
-          : VaultReadStatus.missing,
+          ? VaultSecretReadStatus.found
+          : VaultSecretReadStatus.notFound,
+      isPersistentHardwareBacked: false,
     );
+  }
+
+  Future<VaultReadOutcome> readSecretOutcome(String key) async {
+    final result = await readSecretResult(key);
+    return result.toLegacyOutcome();
   }
 
   Future<String?> readSecret(String key) async {
@@ -188,15 +505,55 @@ class NativeSecureVaultBridge {
     return outcome.value;
   }
 
+  /// Strict read that returns `null` ONLY on genuine `notFound` and throws a
+  /// typed [VaultSecurityException] (`implements AppException`) for
+  /// `VAULT_KEY_INVALIDATED`, `VAULT_UNAVAILABLE`, or `VAULT_IO_ERROR`.
+  Future<String?> readSecretOrThrow(String key) async {
+    final res = await readSecretResult(key);
+    return switch (res.status) {
+      VaultSecretReadStatus.found => res.value,
+      VaultSecretReadStatus.notFound => null,
+      VaultSecretReadStatus.keyInvalidated => throw VaultSecurityException(
+        'Hardware vault key invalidated (${res.errorCode ?? VaultExceptionCodes.keyInvalidated}).',
+        code: VaultExceptionCodes.keyInvalidated,
+        recoveryRequired: true,
+      ),
+      VaultSecretReadStatus.vaultUnavailable => throw VaultSecurityException(
+        'Hardware vault unavailable (${res.errorCode ?? VaultExceptionCodes.vaultUnavailable}).',
+        code: VaultExceptionCodes.vaultUnavailable,
+      ),
+      VaultSecretReadStatus.ioError => throw VaultSecurityException(
+        'Hardware vault I/O error (${res.errorCode ?? VaultExceptionCodes.ioError}).',
+        code: VaultExceptionCodes.ioError,
+      ),
+    };
+  }
+
   Future<void> deleteSecret(String key) async {
     _memoryFallback.remove(key);
     if (_useNativeAndroid) {
       try {
-        await _channel.invokeMethod<bool>('deleteSecret', <String, dynamic>{
-          'key': key,
-        });
+        final deleted = await _channel.invokeMethod<bool>(
+          'deleteSecret',
+          <String, dynamic>{'key': key},
+        );
+        if (deleted != true) {
+          throw const VaultSecurityException(
+            'Native hardware vault failed to confirm secret deletion.',
+            code: VaultExceptionCodes.ioError,
+          );
+        }
       } on MissingPluginException {
-        // Ignore in test harness
+        throw const VaultSecurityException(
+          'Native hardware vault channel unavailable during deleteSecret.',
+          code: VaultExceptionCodes.vaultUnavailable,
+        );
+      } on PlatformException catch (e) {
+        throw _mapPlatformException(
+          e,
+          contextLabel: 'Native hardware vault delete failed',
+          fallbackCode: VaultExceptionCodes.ioError,
+        );
       }
     }
   }
@@ -219,9 +576,24 @@ class NativeSecureVaultBridge {
     _lastPlatformErrorCode = null;
     if (_useNativeAndroid) {
       try {
-        await _channel.invokeMethod<bool>('clearAllSecrets');
+        final cleared = await _channel.invokeMethod<bool>('clearAllSecrets');
+        if (cleared != true) {
+          throw const VaultSecurityException(
+            'Native hardware vault failed to confirm clearAllSecrets.',
+            code: VaultExceptionCodes.ioError,
+          );
+        }
       } on MissingPluginException {
-        // Ignore in test harness
+        throw const VaultSecurityException(
+          'Native hardware vault channel unavailable during clearAllSecrets.',
+          code: VaultExceptionCodes.vaultUnavailable,
+        );
+      } on PlatformException catch (e) {
+        throw _mapPlatformException(
+          e,
+          contextLabel: 'Native hardware vault clearAllSecrets failed',
+          fallbackCode: VaultExceptionCodes.ioError,
+        );
       }
     }
   }
@@ -292,8 +664,7 @@ class NativeSecureVaultBridge {
         );
         return cleared ?? false;
       } on MissingPluginException {
-        // Ignore in test harness
-        return true;
+        return false;
       } on PlatformException {
         return false;
       }
@@ -306,6 +677,8 @@ class NativeSecureVaultBridge {
       try {
         return await _channel.invokeMethod<String>('getVaultDirectoryPath');
       } on MissingPluginException {
+        return null;
+      } on PlatformException {
         return null;
       }
     }
@@ -321,6 +694,8 @@ class NativeSecureVaultBridge {
           'getLegacyVaultDirectoryPath',
         );
       } on MissingPluginException {
+        return null;
+      } on PlatformException {
         return null;
       }
     }
@@ -340,14 +715,25 @@ class NativeSecureVaultBridge {
           'encryptBytes',
           <String, dynamic>{'plainBytes': plainBytes, 'aad': aad},
         );
-        if (encrypted != null && encrypted.isNotEmpty) {
-          return encrypted;
+        if (encrypted == null || encrypted.isEmpty) {
+          _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+          throw const VaultSecurityException(
+            'Native hardware vault returned empty ciphertext.',
+            code: VaultExceptionCodes.vaultUnavailable,
+          );
         }
+        return encrypted;
       } on MissingPluginException {
-        // Fallback to pure-Dart AEAD in test harness or unbridged host
+        _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+        throw const VaultSecurityException(
+          'Native hardware vault channel unavailable during encryptBytes; refusing insecure RAM key fallback.',
+          code: VaultExceptionCodes.vaultUnavailable,
+        );
       } on PlatformException catch (e) {
-        throw VaultSecurityException(
-          'Native hardware vault encryption failed: ${e.message ?? e.code}',
+        throw _mapPlatformException(
+          e,
+          contextLabel: 'Native hardware vault encryption failed',
+          fallbackCode: VaultExceptionCodes.securityError,
         );
       }
     }
@@ -355,7 +741,8 @@ class NativeSecureVaultBridge {
   }
 
   /// Decrypts and authenticates [cipherPack] bound to [aad]. Fails closed with
-  /// [VaultSecurityException] (`is FormatException`) on any tag/AAD/header mismatch.
+  /// [VaultSecurityException] (`is FormatException`, `implements AppException`)
+  /// on any tag/AAD/header mismatch or Keystore key invalidation.
   Future<Uint8List> decryptBytes({
     required Uint8List cipherPack,
     String aad = '',
@@ -366,27 +753,47 @@ class NativeSecureVaultBridge {
           'decryptBytes',
           <String, dynamic>{'cipherPack': cipherPack, 'aad': aad},
         );
-        if (decrypted != null) {
-          return decrypted;
+        if (decrypted == null) {
+          _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+          throw const VaultSecurityException(
+            'Native hardware vault returned null plaintext on decryption.',
+            code: VaultExceptionCodes.vaultUnavailable,
+          );
         }
+        return decrypted;
       } on MissingPluginException {
-        // Fallback to pure-Dart AEAD in test harness or unbridged host
+        _lastPlatformErrorCode = VaultExceptionCodes.vaultUnavailable;
+        throw const VaultSecurityException(
+          'Native hardware vault channel unavailable during decryptBytes.',
+          code: VaultExceptionCodes.vaultUnavailable,
+        );
       } on PlatformException catch (e) {
-        throw VaultSecurityException(
-          'Native hardware vault decryption rejected payload: ${e.message ?? e.code}',
+        throw _mapPlatformException(
+          e,
+          contextLabel: 'Native hardware vault decryption rejected payload',
+          fallbackCode: VaultExceptionCodes.securityError,
         );
       }
     }
     return _decryptDartAead(cipherPack, aad: aad);
   }
 
-  Uint8List _getOrCreateDartMasterKey() {
+  Uint8List? _readExistingDartMasterKeyOrNull() {
     final existingB64 = _memoryFallback[_dartAeadMasterKeySlot];
-    if (existingB64 != null && existingB64.isNotEmpty) {
+    if (existingB64 == null || existingB64.isEmpty) return null;
+    try {
       final decoded = base64Decode(existingB64);
       if (decoded.length == 32) {
         return decoded;
       }
+    } catch (_) {}
+    return null;
+  }
+
+  Uint8List _getOrCreateDartMasterKey() {
+    final existing = _readExistingDartMasterKeyOrNull();
+    if (existing != null) {
+      return existing;
     }
     final key = Uint8List(32);
     for (var i = 0; i < key.length; i++) {
@@ -469,7 +876,7 @@ class NativeSecureVaultBridge {
       iv[i] = _secureRandom.nextInt(256);
     }
 
-    final headerLen = 6;
+    const headerLen = 6;
     final headerAndIv = Uint8List(headerLen + ivLengthBytes)
       ..setRange(0, 4, magicHeaderBytes)
       ..[4] = packetVersion
@@ -535,7 +942,16 @@ class NativeSecureVaultBridge {
     final ciphertext = Uint8List.sublistView(cipherPack, headerAndIvLen, ctEnd);
     final actualTag = Uint8List.sublistView(cipherPack, ctEnd);
 
-    final masterKey = _getOrCreateDartMasterKey();
+    // Fail-closed: NEVER create a fresh master key during decryption!
+    final masterKey = _readExistingDartMasterKeyOrNull();
+    if (masterKey == null) {
+      _lastReadWasKeyInvalidated = true;
+      throw const VaultSecurityException(
+        'Ephemeral vault key unavailable; cannot decrypt existing ciphertext.',
+        code: VaultExceptionCodes.keyInvalidated,
+        recoveryRequired: true,
+      );
+    }
     final subkeys = _deriveSubkeys(masterKey);
     final expectedTag = _computeAuthTag(
       macKey: subkeys.macKey,

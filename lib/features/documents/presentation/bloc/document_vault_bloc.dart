@@ -78,6 +78,42 @@ final class DocumentVaultDeleteRequested extends DocumentVaultEvent {
   List<Object?> get props => [userId, document];
 }
 
+final class DocumentVaultPendingCleanupsChecked extends DocumentVaultEvent {
+  final String userId;
+
+  const DocumentVaultPendingCleanupsChecked(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
+final class DocumentVaultRetryPendingCleanupsRequested
+    extends DocumentVaultEvent {
+  final String userId;
+
+  const DocumentVaultRetryPendingCleanupsRequested(this.userId);
+
+  @override
+  List<Object?> get props => [userId];
+}
+
+final class DocumentVaultAttachmentPreviewRequested extends DocumentVaultEvent {
+  final String userId;
+  final DocumentVaultEntity document;
+
+  const DocumentVaultAttachmentPreviewRequested({
+    required this.userId,
+    required this.document,
+  });
+
+  @override
+  List<Object?> get props => [userId, document];
+}
+
+final class DocumentVaultAttachmentPreviewCleared extends DocumentVaultEvent {
+  const DocumentVaultAttachmentPreviewCleared();
+}
+
 final class DocumentVaultState extends Equatable {
   final bool isLoading;
   final List<DocumentVaultEntity> documents;
@@ -86,6 +122,10 @@ final class DocumentVaultState extends Equatable {
   final Failure? failure;
   final String? message;
   final bool pendingLocalCleanup;
+  final bool isPendingCleanupRetrying;
+  final int pendingLocalCleanupCount;
+  final DocumentAttachmentPreviewResult? activePreview;
+  final DocumentVaultEntity? previewDocument;
 
   const DocumentVaultState({
     this.isLoading = false,
@@ -95,6 +135,10 @@ final class DocumentVaultState extends Equatable {
     this.failure,
     this.message,
     this.pendingLocalCleanup = false,
+    this.isPendingCleanupRetrying = false,
+    this.pendingLocalCleanupCount = 0,
+    this.activePreview,
+    this.previewDocument,
   });
 
   bool get hasActiveFilters =>
@@ -132,6 +176,11 @@ final class DocumentVaultState extends Equatable {
     String? message,
     bool clearMessage = false,
     bool? pendingLocalCleanup,
+    bool? isPendingCleanupRetrying,
+    int? pendingLocalCleanupCount,
+    DocumentAttachmentPreviewResult? activePreview,
+    DocumentVaultEntity? previewDocument,
+    bool clearActivePreview = false,
   }) {
     return DocumentVaultState(
       isLoading: isLoading ?? this.isLoading,
@@ -143,6 +192,16 @@ final class DocumentVaultState extends Equatable {
       failure: clearFailure ? null : (failure ?? this.failure),
       message: clearMessage ? null : (message ?? this.message),
       pendingLocalCleanup: pendingLocalCleanup ?? this.pendingLocalCleanup,
+      isPendingCleanupRetrying:
+          isPendingCleanupRetrying ?? this.isPendingCleanupRetrying,
+      pendingLocalCleanupCount:
+          pendingLocalCleanupCount ?? this.pendingLocalCleanupCount,
+      activePreview: clearActivePreview
+          ? null
+          : (activePreview ?? this.activePreview),
+      previewDocument: clearActivePreview
+          ? null
+          : (previewDocument ?? this.previewDocument),
     );
   }
 
@@ -155,6 +214,10 @@ final class DocumentVaultState extends Equatable {
     failure,
     message,
     pendingLocalCleanup,
+    isPendingCleanupRetrying,
+    pendingLocalCleanupCount,
+    activePreview,
+    previewDocument,
   ];
 }
 
@@ -180,6 +243,19 @@ class DocumentVaultBloc extends Bloc<DocumentVaultEvent, DocumentVaultState> {
       _onDeleteRequested,
       transformer: sequential(),
     );
+    on<DocumentVaultPendingCleanupsChecked>(
+      _onPendingCleanupsChecked,
+      transformer: sequential(),
+    );
+    on<DocumentVaultRetryPendingCleanupsRequested>(
+      _onRetryPendingCleanupsRequested,
+      transformer: droppable(),
+    );
+    on<DocumentVaultAttachmentPreviewRequested>(
+      _onAttachmentPreviewRequested,
+      transformer: restartable(),
+    );
+    on<DocumentVaultAttachmentPreviewCleared>(_onAttachmentPreviewCleared);
   }
 
   Future<void> _onWatchStarted(
@@ -189,6 +265,7 @@ class DocumentVaultBloc extends Bloc<DocumentVaultEvent, DocumentVaultState> {
     emit(
       state.copyWith(isLoading: true, clearFailure: true, clearMessage: true),
     );
+    add(DocumentVaultPendingCleanupsChecked(event.userId));
     await emit.forEach<List<DocumentVaultEntity>>(
       _repository.watchDocuments(
         userId: event.userId,
@@ -277,21 +354,143 @@ class DocumentVaultBloc extends Bloc<DocumentVaultEvent, DocumentVaultState> {
       userId: event.userId,
       document: event.document,
     );
+    var hasPending = false;
+    try {
+      hasPending = await _repository.hasPendingLocalCleanups(event.userId);
+    } catch (_) {}
+
     res.fold(
-      (f) => emit(
-        state.copyWith(
-          failure: f,
-          pendingLocalCleanup:
-              DocumentCleanupFailureCodes.isPendingLocalCleanup(f),
-          clearMessage: true,
-        ),
-      ),
+      (f) {
+        final isPending = DocumentCleanupFailureCodes.isPendingLocalCleanup(f);
+        emit(
+          state.copyWith(
+            failure: f,
+            pendingLocalCleanup: isPending || hasPending,
+            pendingLocalCleanupCount: isPending
+                ? (state.pendingLocalCleanupCount > 0
+                      ? state.pendingLocalCleanupCount
+                      : 1)
+                : state.pendingLocalCleanupCount,
+            clearMessage: true,
+          ),
+        );
+      },
       (_) => emit(
         state.copyWith(
-          pendingLocalCleanup: false,
+          pendingLocalCleanup: hasPending,
+          pendingLocalCleanupCount: hasPending
+              ? state.pendingLocalCleanupCount
+              : 0,
           message: 'Đã xóa "${event.document.title}".',
         ),
       ),
     );
+  }
+
+  Future<void> _onPendingCleanupsChecked(
+    DocumentVaultPendingCleanupsChecked event,
+    Emitter<DocumentVaultState> emit,
+  ) async {
+    try {
+      final hasPending = await _repository.hasPendingLocalCleanups(
+        event.userId,
+      );
+      if (hasPending) {
+        emit(
+          state.copyWith(
+            pendingLocalCleanup: true,
+            pendingLocalCleanupCount: state.pendingLocalCleanupCount > 0
+                ? state.pendingLocalCleanupCount
+                : 1,
+          ),
+        );
+      } else if (state.pendingLocalCleanup ||
+          state.pendingLocalCleanupCount != 0) {
+        emit(
+          state.copyWith(
+            pendingLocalCleanup: false,
+            pendingLocalCleanupCount: 0,
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _onRetryPendingCleanupsRequested(
+    DocumentVaultRetryPendingCleanupsRequested event,
+    Emitter<DocumentVaultState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        isPendingCleanupRetrying: true,
+        clearFailure: true,
+        clearMessage: true,
+      ),
+    );
+    try {
+      final remaining = await _repository.retryPendingLocalCleanups(
+        event.userId,
+      );
+      if (remaining == 0) {
+        emit(
+          state.copyWith(
+            isPendingCleanupRetrying: false,
+            pendingLocalCleanup: false,
+            pendingLocalCleanupCount: 0,
+            message: 'Đã dọn sạch hoàn toàn tệp mã hóa cục bộ đang chờ xóa.',
+          ),
+        );
+      } else {
+        emit(
+          state.copyWith(
+            isPendingCleanupRetrying: false,
+            pendingLocalCleanup: true,
+            pendingLocalCleanupCount: remaining,
+            failure:
+                DocumentCleanupFailureCodes.createPendingLocalCleanupFailure(),
+          ),
+        );
+      }
+    } catch (e) {
+      emit(
+        state.copyWith(
+          isPendingCleanupRetrying: false,
+          pendingLocalCleanup: true,
+          failure: UnexpectedFailure(
+            message: 'Chưa thể thử dọn lại tệp cục bộ lúc này: $e',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _onAttachmentPreviewRequested(
+    DocumentVaultAttachmentPreviewRequested event,
+    Emitter<DocumentVaultState> emit,
+  ) async {
+    emit(
+      state.copyWith(
+        clearFailure: true,
+        clearMessage: true,
+        clearActivePreview: true,
+      ),
+    );
+    final res = await _repository.loadAttachmentPreview(
+      userId: event.userId,
+      document: event.document,
+    );
+    res.fold(
+      (f) => emit(state.copyWith(failure: f, clearActivePreview: true)),
+      (preview) => emit(
+        state.copyWith(activePreview: preview, previewDocument: event.document),
+      ),
+    );
+  }
+
+  void _onAttachmentPreviewCleared(
+    DocumentVaultAttachmentPreviewCleared event,
+    Emitter<DocumentVaultState> emit,
+  ) {
+    emit(state.copyWith(clearActivePreview: true));
   }
 }

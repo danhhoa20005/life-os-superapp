@@ -1,6 +1,48 @@
+import 'dart:typed_data';
+
+import 'package:equatable/equatable.dart';
+
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/failure.dart';
 import '../entities/document_vault_entity.dart';
+
+/// Truthful preview status for local encrypted attachments (`M09.04`).
+enum DocumentAttachmentPreviewStatus {
+  available,
+  noAttachment,
+  missingOnCurrentDevice,
+  unauthorizedOwner,
+  vaultKeyInvalidated,
+  corrupted,
+}
+
+/// Pure domain result of attempting to inspect/decrypt a document attachment.
+final class DocumentAttachmentPreviewResult extends Equatable {
+  final DocumentAttachmentPreviewStatus status;
+  final Uint8List? bytes;
+  final String? sha256;
+  final bool recoveryRequired;
+  final String messageVi;
+
+  const DocumentAttachmentPreviewResult({
+    required this.status,
+    this.bytes,
+    this.sha256,
+    this.recoveryRequired = false,
+    required this.messageVi,
+  });
+
+  bool get isAvailable => status == DocumentAttachmentPreviewStatus.available;
+
+  @override
+  List<Object?> get props => [
+    status,
+    bytes?.lengthInBytes,
+    sha256,
+    recoveryRequired,
+    messageVi,
+  ];
+}
 
 /// Shared failure code and factory for non-silent pending local attachment cleanup.
 abstract final class DocumentCleanupFailureCodes {
@@ -78,4 +120,13 @@ abstract interface class DocumentVaultRepository {
     required String userId,
     required DocumentVaultEntity document,
   });
+
+  Future<Result<DocumentAttachmentPreviewResult>> loadAttachmentPreview({
+    required String userId,
+    required DocumentVaultEntity document,
+  });
+
+  Future<bool> hasPendingLocalCleanups(String userId);
+
+  Future<int> retryPendingLocalCleanups(String userId);
 }
