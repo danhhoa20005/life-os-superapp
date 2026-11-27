@@ -59,15 +59,16 @@ final class LifeOsMotionPreferences {
       context,
     )?.platformDispatcher.accessibilityFeatures;
     final globalFeatures = PlatformDispatcher.instance.accessibilityFeatures;
-    final osReduceMotion =
-        (viewFeatures?.reduceMotion ?? false) ||
+    final osDisableAnimations =
+        mqDisable ||
         (viewFeatures?.disableAnimations ?? false) ||
-        globalFeatures.reduceMotion ||
         globalFeatures.disableAnimations;
+    final osReduceMotion =
+        (viewFeatures?.reduceMotion ?? false) || globalFeatures.reduceMotion;
 
     return LifeOsMotionPreferences(
       userMode: userMode,
-      platformDisableAnimations: mqDisable,
+      platformDisableAnimations: osDisableAnimations,
       platformReduceMotion: osReduceMotion,
       hapticsEnabled: hapticsEnabled,
     );
@@ -86,12 +87,12 @@ final class LifeOsMotionPreferences {
         ? mqWidget.data.disableAnimations
         : false;
     final globalFeatures = PlatformDispatcher.instance.accessibilityFeatures;
-    final osReduceMotion =
-        globalFeatures.reduceMotion || globalFeatures.disableAnimations;
+    final osDisableAnimations = mqDisable || globalFeatures.disableAnimations;
+    final osReduceMotion = globalFeatures.reduceMotion;
 
     return LifeOsMotionPreferences(
       userMode: userMode,
-      platformDisableAnimations: mqDisable,
+      platformDisableAnimations: osDisableAnimations,
       platformReduceMotion: osReduceMotion,
       hapticsEnabled: hapticsEnabled,
     );

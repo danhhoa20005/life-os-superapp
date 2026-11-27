@@ -94,8 +94,8 @@ class ProHeroGradientCard extends StatelessWidget {
     final colors =
         gradientColors ??
         (isDark
-            ? const [Color(0xFF166B33), Color(0xFF1C8540), Color(0xFF135C2B)]
-            : const [Color(0xFF0F7F36), Color(0xFF159943), Color(0xFF1CB04F)]);
+            ? const [Color(0xFF125A2B), Color(0xFF166D34), Color(0xFF125A2B)]
+            : const [Color(0xFF075722), Color(0xFF0B6E29), Color(0xFF0B7A2A)]);
 
     return RepaintBoundary(
       child: CustomPaint(
@@ -199,8 +199,8 @@ class ProGlassStatPill extends StatelessWidget {
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
           colors: [
-            Colors.white.withValues(alpha: 0.20),
-            Colors.white.withValues(alpha: 0.10),
+            Colors.white.withValues(alpha: 0.12),
+            Colors.white.withValues(alpha: 0.06),
           ],
         ),
         borderRadius: BorderRadius.circular(15),
@@ -287,22 +287,28 @@ class ProHeroQuickAction extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(AppSpacing.radiusPill),
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: Colors.white),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.white,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 8),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(icon, size: 16, color: Colors.white),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      label,
+                      softWrap: true,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
         ),
@@ -975,68 +981,78 @@ class _ProDonutChartState extends State<ProDonutChart> {
                   },
                 ),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 28),
-                  child: AnimatedSwitcher(
-                    duration: motion.resolveDuration(
-                      LifeOsMotionTokens.standard,
-                    ),
-                    switchInCurve: LifeOsMotionTokens.standardCurve,
-                    child: Column(
-                      key: ValueKey<String>(
-                        activeSlice != null
-                            ? 'slice_${activeSlice.label}'
-                            : 'total_${widget.totalExpenseMinor}',
+                  padding: const EdgeInsets.all(28),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.center,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 120),
+                      child: AnimatedSwitcher(
+                        duration: motion.resolveDuration(
+                          LifeOsMotionTokens.standard,
+                        ),
+                        switchInCurve: LifeOsMotionTokens.standardCurve,
+                        child: Column(
+                          key: ValueKey<String>(
+                            activeSlice != null
+                                ? 'slice_${activeSlice.label}'
+                                : 'total_${widget.totalExpenseMinor}',
+                          ),
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              activeSlice?.label ?? widget.centerTitle,
+                              textAlign: TextAlign.center,
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 11.2,
+                                height: 1.15,
+                                fontWeight: FontWeight.w700,
+                                color: activeSlice != null
+                                    ? activeSlice.color
+                                    : c.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 3),
+                            FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                VndAmount.format(
+                                  activeSlice?.amountMinor ??
+                                      widget.totalExpenseMinor,
+                                ),
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: c.textPrimary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              activeSlice != null
+                                  ? '${activeSlice.pct.toStringAsFixed(1)}% tỷ trọng'
+                                  : (widget.slices.isEmpty
+                                        ? '0 danh mục'
+                                        : '${widget.slices.length} danh mục · Chạm xem'),
+                              textAlign: TextAlign.center,
+                              softWrap: true,
+                              style: TextStyle(
+                                fontSize: 10.2,
+                                fontWeight: FontWeight.w600,
+                                color: c.textSecondary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          activeSlice?.label ?? widget.centerTitle,
-                          textAlign: TextAlign.center,
-                          softWrap: true,
-                          style: TextStyle(
-                            fontSize: 11.2,
-                            height: 1.15,
-                            fontWeight: FontWeight.w700,
-                            color: activeSlice != null
-                                ? activeSlice.color
-                                : c.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 3),
-                        FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(
-                            VndAmount.format(
-                              activeSlice?.amountMinor ??
-                                  widget.totalExpenseMinor,
-                            ),
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: c.textPrimary,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                            textAlign: TextAlign.center,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          activeSlice != null
-                              ? '${activeSlice.pct.toStringAsFixed(1)}% tỷ trọng'
-                              : (widget.slices.isEmpty
-                                    ? '0 danh mục'
-                                    : '${widget.slices.length} danh mục · Chạm xem'),
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 10.2,
-                            fontWeight: FontWeight.w600,
-                            color: c.textSecondary,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                          ),
-                        ),
-                      ],
                     ),
                   ),
                 ),
@@ -1057,81 +1073,86 @@ class _ProDonutChartState extends State<ProDonutChart> {
                 key: Key('pro_donut_legend_$i'),
                 borderRadius: BorderRadius.circular(10),
                 onTap: () => _toggleSlice(i),
-                child: AnimatedContainer(
-                  duration: LifeOsMotionScope.of(
-                    context,
-                  ).resolveDuration(LifeOsMotionTokens.micro),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: isSelected
-                        ? s.color.withValues(alpha: 0.12)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: isSelected
-                          ? s.color.withValues(alpha: 0.40)
-                          : Colors.transparent,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 48),
+                  child: AnimatedContainer(
+                    duration: LifeOsMotionScope.of(
+                      context,
+                    ).resolveDuration(LifeOsMotionTokens.micro),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 5,
                     ),
-                  ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          color: s.color,
-                          borderRadius: BorderRadius.circular(3.5),
-                        ),
+                    decoration: BoxDecoration(
+                      color: isSelected
+                          ? s.color.withValues(alpha: 0.12)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: isSelected
+                            ? s.color.withValues(alpha: 0.40)
+                            : Colors.transparent,
                       ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          s.label,
-                          softWrap: true,
-                          style: TextStyle(
-                            fontSize: 12.4,
-                            height: 1.2,
-                            color: c.textPrimary,
-                            fontWeight: isSelected
-                                ? FontWeight.w800
-                                : FontWeight.w600,
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 10,
+                          height: 10,
+                          decoration: BoxDecoration(
+                            color: s.color,
+                            borderRadius: BorderRadius.circular(3.5),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        VndAmount.formatCompact(s.amountMinor),
-                        style: TextStyle(
-                          fontSize: 11.8,
-                          fontWeight: FontWeight.w700,
-                          color: c.textSecondary,
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            s.label,
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 12.4,
+                              height: 1.2,
+                              color: c.textPrimary,
+                              fontWeight: isSelected
+                                  ? FontWeight.w800
+                                  : FontWeight.w600,
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: s.color.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '${s.pct.toStringAsFixed(1)}%',
+                        const SizedBox(width: 6),
+                        Text(
+                          VndAmount.formatCompact(s.amountMinor),
                           style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w800,
-                            color: s.color,
+                            fontSize: 11.8,
+                            fontWeight: FontWeight.w700,
+                            color: c.textSecondary,
                             fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: s.color.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${s.pct.toStringAsFixed(1)}%',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w800,
+                              color: s.color,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -1799,20 +1820,22 @@ class _ProCashflowPulseCardState extends State<ProCashflowPulseCard> {
                         _selectedDayIndex = isSelected ? null : idx;
                       });
                     },
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 2),
-                      child: Text(
-                        weekdayLabels[idx],
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: (isSelected || isToday)
-                              ? FontWeight.w800
-                              : FontWeight.w500,
-                          color: isSelected
-                              ? c.primary
-                              : (isToday ? c.textPrimary : c.textSecondary),
-                          fontFeatures: const [FontFeature.tabularFigures()],
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 48),
+                      child: Center(
+                        child: Text(
+                          weekdayLabels[idx],
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: (isSelected || isToday)
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            color: isSelected
+                                ? c.primary
+                                : (isToday ? c.textPrimary : c.textSecondary),
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
                         ),
                       ),
                     ),

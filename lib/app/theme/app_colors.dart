@@ -60,7 +60,7 @@ class TammySemanticColors extends ThemeExtension<TammySemanticColors> {
     successSubtle: Color(0xFFECFDF3),
     warning: Color(0xFFB45309),
     warningSubtle: Color(0xFFFEF3C7),
-    error: Color(0xFFDC2626),
+    error: Color(0xFFB91C1C),
     errorSubtle: Color(0xFFFEE2E2),
   );
 
@@ -130,6 +130,12 @@ class TammySemanticColors extends ThemeExtension<TammySemanticColors> {
   static TammySemanticColors of(BuildContext context) {
     return Theme.of(context).extension<TammySemanticColors>() ?? light;
   }
+
+  /// High-contrast foreground color for text/icons rendered directly on [error]
+  /// using sRGB relative luminance (never Flutter's legacy YIQ brightness heuristic).
+  Color get onError => error.computeLuminance() > 0.179
+      ? const Color(0xFF1A0505)
+      : const Color(0xFFFFFFFF);
 
   @override
   TammySemanticColors copyWith({

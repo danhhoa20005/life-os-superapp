@@ -1050,7 +1050,7 @@ class _HeaderEdgeAvatarButton extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: () => context.push('/account-profile'),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 48),
               child: Center(
                 child: Container(
                   width: 36,
@@ -1146,7 +1146,7 @@ class _FbTopCircleIconBtn extends StatelessWidget {
             customBorder: const CircleBorder(),
             onTap: onTap,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 40, minHeight: 44),
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 48),
               child: Center(
                 child: DecoratedBox(
                   decoration: BoxDecoration(
@@ -2747,44 +2747,47 @@ class _LifeOsDetailsDiscloseSectionState
             child: InkWell(
               key: widget.toggleKey,
               onTap: () => setState(() => _expanded = !_expanded),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 11,
-                  vertical: 5.5,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.tune_rounded,
-                      size: 13.5,
-                      color: widget.onDarkSurface ? Colors.white : c.primary,
-                    ),
-                    const SizedBox(width: 5),
-                    Flexible(
-                      child: Text(
-                        _expanded ? widget.expandedLabel : widget.label,
-                        softWrap: true,
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w700,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.tune_rounded,
+                        size: 13.5,
+                        color: widget.onDarkSurface ? Colors.white : c.primary,
+                      ),
+                      const SizedBox(width: 5),
+                      Flexible(
+                        child: Text(
+                          _expanded ? widget.expandedLabel : widget.label,
+                          softWrap: true,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: fg,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      AnimatedRotation(
+                        turns: _expanded ? 0.5 : 0.0,
+                        duration: motion.resolveDuration(
+                          LifeOsMotionTokens.micro,
+                        ),
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 16,
                           color: fg,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 3),
-                    AnimatedRotation(
-                      turns: _expanded ? 0.5 : 0.0,
-                      duration: motion.resolveDuration(
-                        LifeOsMotionTokens.micro,
-                      ),
-                      child: Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 16,
-                        color: fg,
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

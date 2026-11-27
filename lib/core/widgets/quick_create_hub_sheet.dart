@@ -868,7 +868,7 @@ class _QuickCreateHubBodyState extends State<_QuickCreateHubBody>
                 TextButton.icon(
                   key: const Key('quick_hub_toggle_all_actions_btn'),
                   style: TextButton.styleFrom(
-                    minimumSize: const Size(48, 36),
+                    minimumSize: const Size(48, 48),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
                       vertical: 4,

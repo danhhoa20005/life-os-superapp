@@ -285,7 +285,7 @@ class ErrorRetryView extends StatelessWidget {
       container: true,
       label: 'Thông báo lỗi: $message',
       child: Center(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(AppSpacing.xl),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -331,7 +331,7 @@ Future<bool> showDestructiveConfirmDialog({
         FilledButton(
           style: FilledButton.styleFrom(
             backgroundColor: c.error,
-            foregroundColor: Colors.white,
+            foregroundColor: c.onError,
           ),
           onPressed: () => Navigator.of(ctx).pop(true),
           child: Text(confirmLabel),

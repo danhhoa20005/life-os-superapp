@@ -51,7 +51,7 @@ abstract final class AppTheme {
       secondary: c.secondary,
       onSecondary: c.onSecondary,
       error: c.error,
-      onError: Colors.white,
+      onError: c.onError,
       surface: c.surface,
       onSurface: c.textPrimary,
       outline: c.border,
@@ -98,14 +98,18 @@ abstract final class AppTheme {
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return Colors.white;
-          return isDark ? const Color(0xFFCBD5E1) : Colors.white;
+          if (states.contains(WidgetState.selected)) return c.onPrimary;
+          return isDark ? const Color(0xFFE2E8F0) : Colors.white;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {
           if (states.contains(WidgetState.selected)) return c.primary;
-          return isDark ? const Color(0xFF334155) : const Color(0xFFCBD5E1);
+          return isDark ? const Color(0xFF475569) : const Color(0xFF7A889B);
         }),
-        trackOutlineColor: WidgetStateProperty.all(Colors.transparent),
+        trackOutlineColor: WidgetStateProperty.resolveWith((states) {
+          if (states.contains(WidgetState.selected)) return Colors.transparent;
+          if (highContrast) return c.border;
+          return isDark ? const Color(0xFF94A3B8) : const Color(0xFF64748B);
+        }),
       ),
       tabBarTheme: TabBarThemeData(
         dividerColor: Colors.transparent,
@@ -256,12 +260,19 @@ abstract final class AppTheme {
         ),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
-          borderSide: BorderSide(color: c.border, width: 1.0),
+          borderSide: BorderSide(
+            color: highContrast
+                ? c.border
+                : (isDark ? const Color(0xFF64748B) : const Color(0xFF7A889B)),
+            width: 1.0,
+          ),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
           borderSide: BorderSide(
-            color: c.border,
+            color: highContrast
+                ? c.border
+                : (isDark ? const Color(0xFF64748B) : const Color(0xFF7A889B)),
             width: highContrast ? 1.3 : 1.0,
           ),
         ),

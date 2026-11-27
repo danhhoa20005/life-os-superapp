@@ -892,12 +892,15 @@ class LifeOsRelativeDateTimePicker extends StatelessWidget {
                   Icon(icon, size: 17, color: c.primary),
                   const SizedBox(width: 6),
                 ],
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
-                    color: selected ? c.primary : c.textPrimary,
+                Flexible(
+                  child: Text(
+                    label,
+                    softWrap: true,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                      color: selected ? c.primary : c.textPrimary,
+                    ),
                   ),
                 ),
               ],

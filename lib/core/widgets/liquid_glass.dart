@@ -576,7 +576,7 @@ class LiquidGlassJewelButton extends StatelessWidget {
                     width: 1.2,
                   ),
                 ),
-                child: Icon(icon, color: Colors.white, size: size * 0.58),
+                child: Icon(icon, color: c.onPrimary, size: size * 0.58),
               ),
             ),
           ),

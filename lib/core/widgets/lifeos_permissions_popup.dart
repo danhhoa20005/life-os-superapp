@@ -239,7 +239,10 @@ class _LifeOsPermissionsDialogState extends State<_LifeOsPermissionsDialog>
                               key: const Key(
                                 'permissions_popup_close_icon_btn',
                               ),
-                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
                               tooltip: 'Đóng',
                               onPressed: _handleDismiss,
                               icon: Icon(

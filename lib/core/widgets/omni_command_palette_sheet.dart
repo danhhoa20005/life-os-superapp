@@ -924,7 +924,7 @@ class _OmniCommandPaletteBodyState extends State<_OmniCommandPaletteBody> {
                     TextButton.icon(
                       key: const Key('omni_clear_recent_searches_btn'),
                       style: TextButton.styleFrom(
-                        minimumSize: const Size(48, 40),
+                        minimumSize: const Size(48, 48),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
                           vertical: 4,

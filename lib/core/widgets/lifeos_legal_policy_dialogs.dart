@@ -87,7 +87,10 @@ Future<void> showLifeOsPrivacyPolicyDialog(BuildContext context) async {
                       }
                     },
                     icon: const Icon(Icons.link_rounded, size: 16),
-                    label: const Text('Sao chép URL Chính sách'),
+                    label: const Text(
+                      'Sao chép URL Chính sách',
+                      softWrap: true,
+                    ),
                   ),
                   OutlinedButton.icon(
                     key: const Key('copy_account_deletion_url_button'),
@@ -105,7 +108,10 @@ Future<void> showLifeOsPrivacyPolicyDialog(BuildContext context) async {
                       }
                     },
                     icon: const Icon(Icons.delete_forever_outlined, size: 16),
-                    label: const Text('Sao chép URL Xóa TK Web'),
+                    label: const Text(
+                      'Sao chép URL Xóa TK Web',
+                      softWrap: true,
+                    ),
                   ),
                 ],
               ),

@@ -327,7 +327,9 @@ class _LifeOsTopToastHostState extends State<LifeOsTopToastHost>
         ),
       );
 
-      toastSurface = motion.isReducedMotion
+      toastSurface = motion.isMotionOff
+          ? card
+          : motion.isReducedMotion
           ? FadeTransition(opacity: _fadeAnimation, child: card)
           : SlideTransition(
               position: _slideAnimation,
@@ -414,7 +416,7 @@ class _TopToastBannerCard extends StatelessWidget {
         ? const Color(0xFF424E48)
         : const Color(0xFFF2F4F7);
     final Color actionText = isDark
-        ? const Color(0xFF7CC0FF)
+        ? const Color(0xFF93CCFF)
         : const Color(0xFF0066CC);
 
     final squircleShape = ContinuousRectangleBorder(
@@ -432,6 +434,7 @@ class _TopToastBannerCard extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       container: true,
+      explicitChildNodes: true,
       label: '$badgeTitle: ${data.message}',
       child: DecoratedBox(
         decoration: ShapeDecoration(
@@ -566,54 +569,68 @@ class _TopToastBannerCard extends StatelessWidget {
                             ),
                           ],
                         ),
-                        child: TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: actionText,
-                            backgroundColor: actionFill,
-                            visualDensity: VisualDensity.compact,
-                            minimumSize: const Size(0, 32),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 6,
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8.5),
-                              side: BorderSide(
-                                color: isDark
-                                    ? Colors.white.withValues(alpha: 0.16)
-                                    : Colors.white.withValues(alpha: 0.90),
-                                width: 0.8,
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 112),
+                          child: TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: actionText,
+                              backgroundColor: actionFill,
+                              visualDensity: VisualDensity.standard,
+                              minimumSize: const Size(48, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8.5),
+                                side: BorderSide(
+                                  color: isDark
+                                      ? Colors.white.withValues(alpha: 0.16)
+                                      : Colors.white.withValues(alpha: 0.90),
+                                  width: 0.8,
+                                ),
                               ),
                             ),
-                          ),
-                          onPressed: () {
-                            final cb = data.onAction;
-                            onDismiss();
-                            cb?.call();
-                          },
-                          child: Text(
-                            data.actionLabel!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w700,
-                              letterSpacing: -0.1,
+                            onPressed: () {
+                              final cb = data.onAction;
+                              onDismiss();
+                              cb?.call();
+                            },
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                data.actionLabel!,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  letterSpacing: -0.1,
+                                ),
+                              ),
                             ),
                           ),
                         ),
                       ),
                       const SizedBox(width: 2),
                       Semantics(
+                        container: true,
                         button: true,
                         label: 'Đóng thông báo',
                         child: InkWell(
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(12),
                           onTap: onDismiss,
-                          child: Padding(
-                            padding: const EdgeInsets.all(6),
-                            child: Icon(
-                              Icons.close_rounded,
-                              size: 16,
-                              color: secondaryLabel,
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(
+                              minWidth: 48,
+                              minHeight: 48,
+                            ),
+                            child: Center(
+                              widthFactor: 1,
+                              heightFactor: 1,
+                              child: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: secondaryLabel,
+                              ),
                             ),
                           ),
                         ),

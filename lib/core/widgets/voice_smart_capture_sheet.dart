@@ -2348,7 +2348,7 @@ class _VoiceSmartCaptureSheetBodyState
                                 child: FilledButton.icon(
                                   key: const Key('voice_retry_bottom_button'),
                                   style: FilledButton.styleFrom(
-                                    minimumSize: const Size.fromHeight(46),
+                                    minimumSize: const Size.fromHeight(48),
                                   ),
                                   onPressed: isFinalizing
                                       ? null
@@ -2374,7 +2374,7 @@ class _VoiceSmartCaptureSheetBodyState
                                     'voice_open_financial_ai_idle_btn',
                                   ),
                                   style: OutlinedButton.styleFrom(
-                                    minimumSize: const Size(0, 46),
+                                    minimumSize: const Size(48, 48),
                                   ),
                                   onPressed: () {
                                     final transcript = _textCtrl.text.trim();

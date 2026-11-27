@@ -38,6 +38,13 @@ class LifeOsAnimatedVisibility extends StatelessWidget {
               ? Offstage(offstage: true, child: child)
               : const SizedBox.shrink());
 
+    if (resolvedDuration == Duration.zero) {
+      return IgnorePointer(
+        ignoring: !visible,
+        child: ExcludeSemantics(excluding: !visible, child: effectiveChild),
+      );
+    }
+
     if (motion.isReducedMotion) {
       if (!visible && !maintainState) {
         return const SizedBox.shrink();
