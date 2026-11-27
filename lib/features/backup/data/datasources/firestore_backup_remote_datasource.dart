@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../../../core/backup/lifeos_backup_restore_engine.dart';
@@ -14,6 +17,34 @@ import '../../domain/services/backup_archive_codec.dart';
 
 typedef BackupWriteHook =
     Future<void> Function(String collectionKey, String docId, int writeIndex);
+typedef BackupPruneHook =
+    Future<void> Function(String collectionKey, String docId);
+typedef BackupRollbackHook =
+    Future<void> Function(String collectionKey, String docId);
+typedef BackupStageHook = Future<void> Function(String stageName);
+
+/// Dry-run validated restore plan constructed BEFORE mutating any Firestore document.
+class BackupRestorePlan {
+  final String targetUserId;
+  final BackupRestoreMode mode;
+  final String importSessionId;
+  final Set<String> scopedCollections;
+  final Map<String, int> reconciledBalanceByWallet;
+  final Set<String> immutableVerifiedTxIds;
+  final Set<String> verifiedProtectedWalletIds;
+  final int plannedWriteUnits;
+
+  const BackupRestorePlan({
+    required this.targetUserId,
+    required this.mode,
+    required this.importSessionId,
+    required this.scopedCollections,
+    required this.reconciledBalanceByWallet,
+    required this.immutableVerifiedTxIds,
+    required this.verifiedProtectedWalletIds,
+    required this.plannedWriteUnits,
+  });
+}
 
 class FirestoreBackupRemoteDataSource {
   final FirebaseFirestore _firestore;
@@ -21,6 +52,9 @@ class FirestoreBackupRemoteDataSource {
   final CreateTransactionUseCase _createTransactionUseCase;
   final ReverseTransactionUseCase _reverseTransactionUseCase;
   final BackupWriteHook? _onBeforeWrite;
+  final BackupPruneHook? _onBeforePrune;
+  final BackupRollbackHook? _onBeforeRollbackWrite;
+  final BackupStageHook? _onBeforeStage;
   final int _pageSize;
 
   const FirestoreBackupRemoteDataSource({
@@ -29,12 +63,18 @@ class FirestoreBackupRemoteDataSource {
     required CreateTransactionUseCase createTransactionUseCase,
     required ReverseTransactionUseCase reverseTransactionUseCase,
     @visibleForTesting BackupWriteHook? onBeforeWrite,
+    @visibleForTesting BackupPruneHook? onBeforePrune,
+    @visibleForTesting BackupRollbackHook? onBeforeRollbackWrite,
+    @visibleForTesting BackupStageHook? onBeforeStage,
     int pageSize = 200,
   }) : _firestore = firestore,
        _transactionRepository = transactionRepository,
        _createTransactionUseCase = createTransactionUseCase,
        _reverseTransactionUseCase = reverseTransactionUseCase,
        _onBeforeWrite = onBeforeWrite,
+       _onBeforePrune = onBeforePrune,
+       _onBeforeRollbackWrite = onBeforeRollbackWrite,
+       _onBeforeStage = onBeforeStage,
        _pageSize = pageSize < 1 ? 1 : pageSize;
 
   DocumentReference<Map<String, dynamic>> _userRef(String userId) =>
@@ -305,19 +345,53 @@ class FirestoreBackupRemoteDataSource {
         rawSource == 'bankApi';
   }
 
-  Future<BackupRestoreExecutionReport> restoreAllOwnerCollections({
+  static bool _hasForgedBankProvenance(Map<String, dynamic> raw) {
+    final ver = (raw['verification']?.toString() ?? '').trim().toLowerCase();
+    final verStatus = (raw['verificationStatus']?.toString() ?? '')
+        .trim()
+        .toUpperCase();
+    final src = (raw['sourceKind']?.toString() ?? '').trim();
+    return ver == 'verified' ||
+        ver == 'verifiedbybank' ||
+        ver == 'verified_by_bank' ||
+        verStatus == 'VERIFIED' ||
+        verStatus == 'VERIFIEDBYBANK' ||
+        verStatus == 'VERIFIED_BY_BANK' ||
+        src == 'bankWebhook' ||
+        src == 'bankApi';
+  }
+
+  /// Dry-run validation and deterministic planning BEFORE mutating any Firestore document.
+  Future<BackupRestorePlan> buildDryRunRestorePlan({
     required String targetUserId,
     required BackupArchivePreview preview,
     required BackupRestoreMode mode,
     required bool explicitReplaceConfirmation,
-    void Function(BackupExecutionProgress progress)? onProgress,
+  }) async {
+    if (mode == BackupRestoreMode.replaceConfirmed &&
+        !explicitReplaceConfirmation) {
+      throw StateError('Chế độ ghi đè yêu cầu người dùng xác nhận tường minh.');
+    }
+    final built = await _buildDryRunPlanInternal(
+      targetUserId: targetUserId,
+      preview: preview,
+      mode: mode,
+      explicitReplaceConfirmation: explicitReplaceConfirmation,
+    );
+    return built.plan;
+  }
+
+  Future<_InternalRestorePlan> _buildDryRunPlanInternal({
+    required String targetUserId,
+    required BackupArchivePreview preview,
+    required BackupRestoreMode mode,
+    required bool explicitReplaceConfirmation,
   }) async {
     if (mode == BackupRestoreMode.replaceConfirmed &&
         !explicitReplaceConfirmation) {
       throw StateError('Chế độ ghi đè yêu cầu người dùng xác nhận tường minh.');
     }
 
-    // Step 1 (DATA-02): Dry-run validation BEFORE touching any Firestore records.
     if (!preview.checksumVerified) {
       throw const AppException(
         code: 'VALIDATION_FAILURE',
@@ -332,6 +406,12 @@ class FirestoreBackupRemoteDataSource {
             'Phiên bản schema sao lưu v${preview.schemaVersion} không được hỗ trợ.',
       );
     }
+
+    final scopedCollections = <String>{
+      ...preview.scopedCollectionKeys,
+      for (final entry in preview.collections.entries)
+        if (entry.value.isNotEmpty) entry.key,
+    };
 
     final existingWalletsRes = await _transactionRepository
         .fetchAllWalletsPaginated(userId: targetUserId, pageSize: _pageSize);
@@ -405,10 +485,24 @@ class FirestoreBackupRemoteDataSource {
         const <Map<String, dynamic>>[];
     final walletIdMap = <String, String>{};
     final incomingWallets = <_IncomingWalletSpec>[];
+    final seenWalletTargets = <String>{};
     for (var i = 0; i < rawWallets.length; i++) {
       final w = rawWallets[i];
+      final rawBal = w['balanceMinor'];
+      if (rawBal != null && (rawBal is! num || !rawBal.isFinite)) {
+        throw AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Số dư ví "${w['id'] ?? i}" trong bản sao lưu không hợp lệ.',
+        );
+      }
       final origId = (w['id'] ?? '').toString().trim();
       final mappedId = mapDocId(BackupCollectionCatalog.wallets, origId, i);
+      if (!seenWalletTargets.add(mappedId)) {
+        throw AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Bản sao lưu chứa trùng lặp mã ví "$mappedId".',
+        );
+      }
       if (origId.isNotEmpty) {
         walletIdMap[origId] = mappedId;
       }
@@ -421,7 +515,7 @@ class FirestoreBackupRemoteDataSource {
               ? 'Ví khôi phục'
               : (w['name'] ?? 'Ví khôi phục').toString().trim(),
           type: _parseWalletType((w['type'] ?? 'cash').toString()),
-          recordedBalanceMinor: (w['balanceMinor'] as num?)?.toInt() ?? 0,
+          recordedBalanceMinor: (rawBal as num?)?.toInt() ?? 0,
           hasRecordedBalance: w.containsKey('balanceMinor'),
           bankCode: w['bankCode']?.toString(),
           maskedAccount: w['maskedAccount']?.toString(),
@@ -447,41 +541,200 @@ class FirestoreBackupRemoteDataSource {
               : clean);
     }
 
-    // 2. Parse transactions, validate wallet references & build deterministic ID remap.
+    // 2. Parse transactions, validate amounts & foreign keys (`walletId` AND `targetWalletId`),
+    //    and normalize provenance (no forged bank claims!).
     final rawTxs =
         preview.collections[BackupCollectionCatalog.transactions] ??
         const <Map<String, dynamic>>[];
     final enforceStrictWalletRefs =
         rawWallets.isNotEmpty || preview.schemaVersion >= 3;
-    if (enforceStrictWalletRefs && rawTxs.isNotEmpty) {
+
+    bool isKnownWalletRef(String wId) {
+      if (wId.isEmpty) return true;
+      if (walletIdMap.containsKey(wId)) return true;
+      if (mode != BackupRestoreMode.replaceConfirmed &&
+          existingWalletsById.containsKey(wId)) {
+        return true;
+      }
+      return false;
+    }
+
+    if (rawTxs.isNotEmpty) {
       for (var i = 0; i < rawTxs.length; i++) {
         final raw = rawTxs[i];
+        final amountMinor =
+            ((raw['amountMinor'] ?? raw['amount']) as num?)?.toInt() ?? 0;
+        if (amountMinor <= 0) {
+          throw AppException(
+            code: 'VALIDATION_FAILURE',
+            message:
+                'Giao dịch "${raw['id'] ?? i}" có số tiền không hợp lệ ($amountMinor).',
+          );
+        }
+
+        final kind = _parseTransactionKind(
+          (raw['kind'] ?? 'expense').toString(),
+        );
         final rawWalletId = (raw['walletId'] ?? '').toString().trim();
         final rawTargetWalletId = (raw['targetWalletId'] ?? '')
             .toString()
             .trim();
-        bool isKnownWalletRef(String wId) {
-          if (wId.isEmpty) return true;
-          if (walletIdMap.containsKey(wId)) return true;
-          if (mode != BackupRestoreMode.replaceConfirmed &&
-              existingWalletsById.containsKey(wId)) {
-            return true;
-          }
-          return false;
-        }
 
-        if (!isKnownWalletRef(rawWalletId)) {
+        if (enforceStrictWalletRefs && !isKnownWalletRef(rawWalletId)) {
           throw AppException(
             code: 'VALIDATION_FAILURE',
             message:
                 'Bản sao lưu không nhất quán: giao dịch "${raw['id'] ?? i}" tham chiếu ví "$rawWalletId" không tồn tại.',
           );
         }
-        if (!isKnownWalletRef(rawTargetWalletId)) {
+        if (enforceStrictWalletRefs && !isKnownWalletRef(rawTargetWalletId)) {
           throw AppException(
             code: 'VALIDATION_FAILURE',
             message:
                 'Bản sao lưu không nhất quán: giao dịch "${raw['id'] ?? i}" tham chiếu ví đích "$rawTargetWalletId" không tồn tại.',
+          );
+        }
+        if (kind == TransactionKind.transfer ||
+            kind == TransactionKind.creditCardPayment) {
+          if (rawTargetWalletId.isEmpty) {
+            throw AppException(
+              code: 'VALIDATION_FAILURE',
+              message:
+                  'Giao dịch chuyển/trả thẻ "${raw['id'] ?? i}" thiếu targetWalletId.',
+            );
+          }
+          if (resolveWalletId(rawWalletId) ==
+              resolveWalletId(rawTargetWalletId)) {
+            throw AppException(
+              code: 'VALIDATION_FAILURE',
+              message:
+                  'Giao dịch chuyển/trả thẻ "${raw['id'] ?? i}" có ví nguồn trùng ví đích.',
+            );
+          }
+        }
+      }
+    }
+
+    // Validate budgets, vehicles, funds, and foreign wallet references in other collections.
+    final rawBudgets =
+        preview.collections[BackupCollectionCatalog.budgets] ??
+        const <Map<String, dynamic>>[];
+    for (var i = 0; i < rawBudgets.length; i++) {
+      final limit = (rawBudgets[i]['limitMinor'] as num?)?.toInt() ?? 0;
+      if (limit <= 0) {
+        throw AppException(
+          code: 'VALIDATION_FAILURE',
+          message:
+              'Ngân sách "${rawBudgets[i]['categoryName'] ?? i}" có hạn mức <= 0.',
+        );
+      }
+    }
+
+    final incomingVehicleIds = <String>{};
+    final rawVehicles =
+        preview.collections[BackupCollectionCatalog.vehicles] ??
+        const <Map<String, dynamic>>[];
+    for (var i = 0; i < rawVehicles.length; i++) {
+      final origId = (rawVehicles[i]['id'] ?? '').toString().trim();
+      final mapped = mapDocId(BackupCollectionCatalog.vehicles, origId, i);
+      if (origId.isNotEmpty) incomingVehicleIds.add(origId);
+      incomingVehicleIds.add(mapped);
+    }
+    final liveVehicleIds = mode == BackupRestoreMode.replaceConfirmed
+        ? const <String>{}
+        : <String>{
+            for (final d in await _fetchCollectionPaginated(
+              _userCol(targetUserId, 'vehicles'),
+            ))
+              d.id,
+          };
+    final rawMaintenances =
+        preview.collections[BackupCollectionCatalog.vehicleMaintenances] ??
+        const <Map<String, dynamic>>[];
+    for (var i = 0; i < rawMaintenances.length; i++) {
+      final vId = (rawMaintenances[i]['vehicleId'] ?? '').toString().trim();
+      if (vId.isEmpty ||
+          (!incomingVehicleIds.contains(vId) &&
+              !liveVehicleIds.contains(vId))) {
+        throw AppException(
+          code: 'VALIDATION_FAILURE',
+          message:
+              'Bản ghi bảo dưỡng "${rawMaintenances[i]['id'] ?? i}" tham chiếu vehicleId "$vId" không hợp lệ.',
+        );
+      }
+    }
+
+    final incomingFundIds = <String>{};
+    final rawFunds =
+        preview.collections[BackupCollectionCatalog.personalFunds] ??
+        const <Map<String, dynamic>>[];
+    for (var i = 0; i < rawFunds.length; i++) {
+      final origId = (rawFunds[i]['id'] ?? '').toString().trim();
+      final mapped = mapDocId(BackupCollectionCatalog.personalFunds, origId, i);
+      if (origId.isNotEmpty) incomingFundIds.add(origId);
+      incomingFundIds.add(mapped);
+    }
+    final liveFundIds = mode == BackupRestoreMode.replaceConfirmed
+        ? const <String>{}
+        : <String>{
+            for (final d in await _fetchCollectionPaginated(
+              _userCol(targetUserId, 'personal_funds'),
+            ))
+              d.id,
+          };
+    for (final fundSubKey in const [
+      BackupCollectionCatalog.fundContributions,
+      BackupCollectionCatalog.fundExpenses,
+      BackupCollectionCatalog.fundAudits,
+    ]) {
+      final rows = preview.collections[fundSubKey] ?? const [];
+      for (var i = 0; i < rows.length; i++) {
+        final fId = (rows[i]['fundId'] ?? '').toString().trim();
+        if (fId.isEmpty ||
+            (!incomingFundIds.contains(fId) && !liveFundIds.contains(fId))) {
+          throw AppException(
+            code: 'VALIDATION_FAILURE',
+            message:
+                'Bản ghi quỹ "$fundSubKey/${rows[i]['id'] ?? i}" tham chiếu fundId "$fId" không hợp lệ.',
+          );
+        }
+        if (fundSubKey == BackupCollectionCatalog.fundContributions &&
+            enforceStrictWalletRefs) {
+          final srcW = (rows[i]['sourceWalletId'] ?? '').toString().trim();
+          if (srcW.isNotEmpty && !isKnownWalletRef(srcW)) {
+            throw AppException(
+              code: 'VALIDATION_FAILURE',
+              message:
+                  'Khoản nạp quỹ "${rows[i]['id'] ?? i}" tham chiếu ví nguồn "$srcW" không tồn tại.',
+            );
+          }
+        }
+      }
+    }
+
+    if (enforceStrictWalletRefs) {
+      for (final ba
+          in preview.collections[BackupCollectionCatalog.bankAccounts] ??
+              const []) {
+        final wId = (ba['walletId'] ?? '').toString().trim();
+        if (wId.isNotEmpty && !isKnownWalletRef(wId)) {
+          throw AppException(
+            code: 'VALIDATION_FAILURE',
+            message:
+                'Tài khoản ngân hàng "${ba['id'] ?? ''}" tham chiếu ví "$wId" không tồn tại.',
+          );
+        }
+      }
+      for (final ai
+          in preview.collections[BackupCollectionCatalog
+                  .aiPersonalizationRules] ??
+              const []) {
+        final wId = (ai['preferredWalletId'] ?? '').toString().trim();
+        if (wId.isNotEmpty && !isKnownWalletRef(wId)) {
+          throw AppException(
+            code: 'VALIDATION_FAILURE',
+            message:
+                'Quy tắc AI "${ai['id'] ?? ''}" tham chiếu ví "$wId" không tồn tại.',
           );
         }
       }
@@ -511,6 +764,7 @@ class FirestoreBackupRemoteDataSource {
     }
 
     final incomingTxs = <_IncomingTxSpec>[];
+    var strippedForgedClaims = false;
     for (var i = 0; i < rawTxs.length; i++) {
       final raw = rawTxs[i];
       final origId = (raw['id'] ?? '').toString().trim();
@@ -544,7 +798,26 @@ class FirestoreBackupRemoteDataSource {
           ? resolveWalletId(rawTargetWallet)
           : null;
 
-      final verification = _parseVerification(raw['verification']?.toString());
+      // Never restore forged bank verification or bank webhook/API claims from user archives.
+      final hasForgedBankClaim = _hasForgedBankProvenance(raw);
+      if (hasForgedBankClaim) {
+        strippedForgedClaims = true;
+      }
+      final rawParsedVer = _parseVerification(raw['verification']?.toString());
+      final isProvisionalNonBank =
+          !hasForgedBankClaim &&
+          raw['ledgerApplied'] == false &&
+          (rawParsedVer == TransactionVerification.provisional ||
+              rawParsedVer == TransactionVerification.needsReview ||
+              rawParsedVer == TransactionVerification.rejected);
+      final normalizedVerification = isProvisionalNonBank
+          ? rawParsedVer
+          : TransactionVerification.userConfirmed;
+      final normalizedSourceKind = TransactionSourceKind.manual;
+      final normalizedVerificationStatus =
+          LedgerVerificationStatuses.fromVerification(normalizedVerification);
+      final normalizedLedgerApplied = !isProvisionalNonBank;
+
       final direction = _resolveDirection(
         kind: kind,
         rawDirection: raw['direction']?.toString(),
@@ -569,31 +842,26 @@ class FirestoreBackupRemoteDataSource {
           note: raw['note']?.toString(),
           occurredAt:
               _parseDateTime(raw['occurredAt']) ?? DateTime.now().toUtc(),
-          sourceKind: _parseSourceKind(raw['sourceKind']?.toString()),
-          verification: verification,
-          verificationStatus: raw['verificationStatus']?.toString(),
+          sourceKind: normalizedSourceKind,
+          verification: normalizedVerification,
+          verificationStatus: normalizedVerificationStatus,
           isRefund: raw['isRefund'] == true,
           isVehicleMaintenanceHint: raw['isVehicleMaintenanceHint'] == true,
           isRecurringCandidate: raw['isRecurringCandidate'] == true,
           splitLines: splitLines,
           balanceAfterMinor: (raw['balanceAfterMinor'] as num?)?.toInt(),
-          observedBalanceMinor: (raw['observedBalanceMinor'] as num?)?.toInt(),
-          referenceCode: raw['referenceCode']?.toString(),
+          observedBalanceMinor: null,
+          referenceCode: null,
           bankCode: raw['bankCode']?.toString(),
           accountMasked: raw['accountMasked']?.toString(),
           counterpartyDisplay: raw['counterpartyDisplay']?.toString(),
-          externalTransactionId: raw['externalTransactionId']?.toString(),
-          connectionId: raw['connectionId']?.toString(),
-          sourceProvider: raw['sourceProvider']?.toString(),
-          reconciliationStatus: raw['reconciliationStatus']?.toString(),
-          sourceEventKey: raw['sourceEventKey']?.toString(),
-          receivedAt: _parseDateTime(raw['receivedAt']),
-          ledgerApplied: raw['ledgerApplied'] is bool
-              ? raw['ledgerApplied'] as bool
-              : (verification == TransactionVerification.userConfirmed ||
-                    verification ==
-                        TransactionVerification.matchedPaymentOrder ||
-                    verification == TransactionVerification.verified),
+          externalTransactionId: null,
+          connectionId: null,
+          sourceProvider: null,
+          reconciliationStatus: null,
+          sourceEventKey: null,
+          receivedAt: null,
+          ledgerApplied: normalizedLedgerApplied,
           raw: raw,
         ),
       );
@@ -630,58 +898,32 @@ class FirestoreBackupRemoteDataSource {
       }
     }
 
-    final warnings = <String>[...preview.warnings];
-    final failureMessages = <String>[];
-    final incomingWalletIdSet = <String>{
-      for (final w in incomingWallets) w.targetId,
-    };
-    final incomingTxIdSet = <String>{for (final t in incomingTxs) t.targetId};
-
-    // Step 2 (DATA-02): Record import checkpoint session BEFORE staging writes.
-    // In `replaceConfirmed` mode, NEVER pre-delete existing records prior to restore!
-    final checkpointRef = _userCol(
-      targetUserId,
-      'daily_preferences',
-    ).doc('backup_restore_checkpoint');
-    await checkpointRef.set({
-      'id': 'backup_restore_checkpoint',
-      'ownerId': targetUserId,
-      'importSessionId': importSessionId,
-      'mode': mode.code,
-      'status': 'staging',
-      'archiveSha256': preview.archiveSha256,
-      'startedAt': Timestamp.fromDate(DateTime.now()),
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    });
-
-    // Index incoming transactions by targetId so reversal deltas know original kind.
     final incomingTxByTargetId = <String, _IncomingTxSpec>{
       for (final t in incomingTxs) t.targetId: t,
     };
+    final incomingTxIdSet = <String>{for (final t in incomingTxs) t.targetId};
 
-    // 5. Compute pending wallet balance deltas ONLY for transactions that WILL replay
-    // (not already committed in `existingTxById`) to avoid double counting!
+    // 4. Compute deterministic balance deltas for replay & reconciliation.
     final pendingDeltaByWallet = <String, int>{};
-    for (final tx in incomingTxs) {
-      if (existingTxById.containsKey(tx.targetId)) continue;
-      if (!tx.ledgerApplied || tx.amountMinor <= 0) continue;
+    final allIncomingDeltaByWallet = <String, int>{};
 
+    void accumulateDelta(Map<String, int> targetMap, _IncomingTxSpec tx) {
+      if (!tx.ledgerApplied || tx.amountMinor <= 0) return;
       if (tx.kind == TransactionKind.transfer ||
           tx.kind == TransactionKind.creditCardPayment) {
-        pendingDeltaByWallet[tx.mappedWalletId] =
-            (pendingDeltaByWallet[tx.mappedWalletId] ?? 0) - tx.amountMinor;
+        targetMap[tx.mappedWalletId] =
+            (targetMap[tx.mappedWalletId] ?? 0) - tx.amountMinor;
         if (tx.mappedTargetWalletId != null &&
             tx.mappedTargetWalletId!.isNotEmpty) {
-          pendingDeltaByWallet[tx.mappedTargetWalletId!] =
-              (pendingDeltaByWallet[tx.mappedTargetWalletId!] ?? 0) +
-              tx.amountMinor;
+          targetMap[tx.mappedTargetWalletId!] =
+              (targetMap[tx.mappedTargetWalletId!] ?? 0) + tx.amountMinor;
         }
       } else if (tx.kind == TransactionKind.income) {
-        pendingDeltaByWallet[tx.mappedWalletId] =
-            (pendingDeltaByWallet[tx.mappedWalletId] ?? 0) + tx.amountMinor;
+        targetMap[tx.mappedWalletId] =
+            (targetMap[tx.mappedWalletId] ?? 0) + tx.amountMinor;
       } else if (tx.kind == TransactionKind.expense) {
-        pendingDeltaByWallet[tx.mappedWalletId] =
-            (pendingDeltaByWallet[tx.mappedWalletId] ?? 0) - tx.amountMinor;
+        targetMap[tx.mappedWalletId] =
+            (targetMap[tx.mappedWalletId] ?? 0) - tx.amountMinor;
       } else if (tx.kind == TransactionKind.reversal) {
         final origInBackup = tx.mappedReversalOfId != null
             ? incomingTxByTargetId[tx.mappedReversalOfId!]
@@ -702,33 +944,97 @@ class FirestoreBackupRemoteDataSource {
               tx.mappedTargetWalletId ??
               origInBackup?.mappedTargetWalletId ??
               origExisting?.targetWalletId;
-          pendingDeltaByWallet[tx.mappedWalletId] =
-              (pendingDeltaByWallet[tx.mappedWalletId] ?? 0) + tx.amountMinor;
+          targetMap[tx.mappedWalletId] =
+              (targetMap[tx.mappedWalletId] ?? 0) + tx.amountMinor;
           if (revTarget != null && revTarget.isNotEmpty) {
-            pendingDeltaByWallet[revTarget] =
-                (pendingDeltaByWallet[revTarget] ?? 0) - tx.amountMinor;
+            targetMap[revTarget] = (targetMap[revTarget] ?? 0) - tx.amountMinor;
           }
         } else {
           final delta = tx.direction == 'credit'
               ? tx.amountMinor
               : -tx.amountMinor;
-          pendingDeltaByWallet[tx.mappedWalletId] =
-              (pendingDeltaByWallet[tx.mappedWalletId] ?? 0) + delta;
+          targetMap[tx.mappedWalletId] =
+              (targetMap[tx.mappedWalletId] ?? 0) + delta;
         }
       }
     }
 
-    // Track per-collection stats from ACTUAL committed writes ONLY.
-    final statsAcc = <String, _MutableStats>{};
-    _MutableStats statsFor(String colKey) => statsAcc.putIfAbsent(
-      colKey,
-      () => _MutableStats(colKey, BackupCollectionCatalog.labelFor(colKey)),
-    );
+    for (final tx in incomingTxs) {
+      accumulateDelta(allIncomingDeltaByWallet, tx);
+      if (!existingTxById.containsKey(tx.targetId)) {
+        accumulateDelta(pendingDeltaByWallet, tx);
+      }
+    }
 
-    statsFor(BackupCollectionCatalog.wallets).plannedCount =
-        incomingWallets.length;
-    statsFor(BackupCollectionCatalog.transactions).plannedCount =
-        incomingTxs.length;
+    // Preserved immutable server-verified bank transactions not in backup archive
+    // must be reflected in reconciled target balances when a live wallet is kept/replaced.
+    final preservedVerifiedDeltaByWallet = <String, int>{};
+    for (final tx in existingTxs) {
+      if (!immutableVerifiedTxIds.contains(tx.id)) continue;
+      if (incomingTxIdSet.contains(tx.id)) continue;
+      if (!tx.ledgerApplied || tx.amountMinor <= 0) continue;
+      if (tx.kind == TransactionKind.transfer ||
+          tx.kind == TransactionKind.creditCardPayment) {
+        preservedVerifiedDeltaByWallet[tx.walletId] =
+            (preservedVerifiedDeltaByWallet[tx.walletId] ?? 0) - tx.amountMinor;
+        if (tx.targetWalletId != null && tx.targetWalletId!.isNotEmpty) {
+          preservedVerifiedDeltaByWallet[tx.targetWalletId!] =
+              (preservedVerifiedDeltaByWallet[tx.targetWalletId!] ?? 0) +
+              tx.amountMinor;
+        }
+      } else if (tx.kind == TransactionKind.income) {
+        preservedVerifiedDeltaByWallet[tx.walletId] =
+            (preservedVerifiedDeltaByWallet[tx.walletId] ?? 0) + tx.amountMinor;
+      } else if (tx.kind == TransactionKind.expense) {
+        preservedVerifiedDeltaByWallet[tx.walletId] =
+            (preservedVerifiedDeltaByWallet[tx.walletId] ?? 0) - tx.amountMinor;
+      } else if (tx.kind == TransactionKind.reversal) {
+        final origExisting = tx.reversalOfId != null
+            ? existingTxById[tx.reversalOfId!]
+            : null;
+        final isTrRev =
+            (tx.targetWalletId != null && tx.targetWalletId!.isNotEmpty) ||
+            origExisting?.kind == TransactionKind.transfer ||
+            origExisting?.kind == TransactionKind.creditCardPayment;
+        if (isTrRev) {
+          final revTarget = tx.targetWalletId ?? origExisting?.targetWalletId;
+          preservedVerifiedDeltaByWallet[tx.walletId] =
+              (preservedVerifiedDeltaByWallet[tx.walletId] ?? 0) +
+              tx.amountMinor;
+          if (revTarget != null && revTarget.isNotEmpty) {
+            preservedVerifiedDeltaByWallet[revTarget] =
+                (preservedVerifiedDeltaByWallet[revTarget] ?? 0) -
+                tx.amountMinor;
+          }
+        } else {
+          final delta = tx.direction == 'credit'
+              ? tx.amountMinor
+              : -tx.amountMinor;
+          preservedVerifiedDeltaByWallet[tx.walletId] =
+              (preservedVerifiedDeltaByWallet[tx.walletId] ?? 0) + delta;
+        }
+      }
+    }
+
+    final reconciledBalanceByWallet = <String, int>{};
+    for (final w in incomingWallets) {
+      if (mode == BackupRestoreMode.replaceConfirmed) {
+        final baseBalance = w.hasRecordedBalance
+            ? w.recordedBalanceMinor
+            : (allIncomingDeltaByWallet[w.targetId] ?? 0);
+        final preservedDelta = preservedVerifiedDeltaByWallet[w.targetId] ?? 0;
+        reconciledBalanceByWallet[w.targetId] = baseBalance + preservedDelta;
+      } else {
+        final existingWallet = existingWalletsById[w.targetId];
+        if (w.hasRecordedBalance) {
+          reconciledBalanceByWallet[w.targetId] = w.recordedBalanceMinor;
+        } else {
+          reconciledBalanceByWallet[w.targetId] =
+              (existingWallet?.balanceMinor ?? 0) +
+              (pendingDeltaByWallet[w.targetId] ?? 0);
+        }
+      }
+    }
 
     final otherCollectionsOrder = <String>[
       BackupCollectionCatalog.categories,
@@ -759,13 +1065,6 @@ class FirestoreBackupRemoteDataSource {
       BackupCollectionCatalog.aiPersonalizationRules,
       BackupCollectionCatalog.bankAccounts,
     ];
-    for (final colKey in otherCollectionsOrder) {
-      final list =
-          preview.collections[colKey] ?? const <Map<String, dynamic>>[];
-      if (list.isNotEmpty) {
-        statsFor(colKey).plannedCount = list.length;
-      }
-    }
 
     final totalPlannedUnits =
         incomingWallets.length +
@@ -774,6 +1073,142 @@ class FirestoreBackupRemoteDataSource {
           0,
           (acc, k) => acc + (preview.collections[k]?.length ?? 0),
         );
+
+    final plan = BackupRestorePlan(
+      targetUserId: targetUserId,
+      mode: mode,
+      importSessionId: importSessionId,
+      scopedCollections: Set<String>.unmodifiable(scopedCollections),
+      reconciledBalanceByWallet: Map<String, int>.unmodifiable(
+        reconciledBalanceByWallet,
+      ),
+      immutableVerifiedTxIds: Set<String>.unmodifiable(immutableVerifiedTxIds),
+      verifiedProtectedWalletIds: Set<String>.unmodifiable(
+        verifiedProtectedWalletIds,
+      ),
+      plannedWriteUnits: totalPlannedUnits,
+    );
+
+    return _InternalRestorePlan(
+      plan: plan,
+      existingWallets: existingWallets,
+      existingWalletsById: existingWalletsById,
+      existingTxs: existingTxs,
+      existingTxById: existingTxById,
+      rawExistingTxById: rawExistingTxById,
+      immutableVerifiedTxIds: immutableVerifiedTxIds,
+      verifiedProtectedWalletIds: verifiedProtectedWalletIds,
+      incomingWallets: incomingWallets,
+      incomingTxs: incomingTxs,
+      pendingDeltaByWallet: pendingDeltaByWallet,
+      reconciledBalanceByWallet: reconciledBalanceByWallet,
+      otherCollectionsOrder: otherCollectionsOrder,
+      mapDocId: mapDocId,
+      resolveWalletId: resolveWalletId,
+      strippedForgedClaims: strippedForgedClaims,
+    );
+  }
+
+  Future<BackupRestoreExecutionReport> restoreAllOwnerCollections({
+    required String targetUserId,
+    required BackupArchivePreview preview,
+    required BackupRestoreMode mode,
+    required bool explicitReplaceConfirmation,
+    void Function(BackupExecutionProgress progress)? onProgress,
+    bool throwOnWriteRollback = false,
+  }) async {
+    // Step 1 (DATA-05): Dry-run validation BEFORE touching ANY Firestore records.
+    final built = await _buildDryRunPlanInternal(
+      targetUserId: targetUserId,
+      preview: preview,
+      mode: mode,
+      explicitReplaceConfirmation: explicitReplaceConfirmation,
+    );
+    final plan = built.plan;
+    final importSessionId = plan.importSessionId;
+    final existingWallets = built.existingWallets;
+    final existingWalletsById = Map<String, WalletEntity>.from(
+      built.existingWalletsById,
+    );
+    final existingTxs = built.existingTxs;
+    final existingTxById = Map<String, TransactionEntity>.from(
+      built.existingTxById,
+    );
+    final immutableVerifiedTxIds = built.immutableVerifiedTxIds;
+    final verifiedProtectedWalletIds = built.verifiedProtectedWalletIds;
+    final incomingWallets = built.incomingWallets;
+    final incomingTxs = built.incomingTxs;
+    final pendingDeltaByWallet = built.pendingDeltaByWallet;
+    final reconciledBalanceByWallet = built.reconciledBalanceByWallet;
+    final otherCollectionsOrder = built.otherCollectionsOrder;
+    final mapDocId = built.mapDocId;
+    final resolveWalletId = built.resolveWalletId;
+
+    final warnings = <String>[
+      ...preview.warnings,
+      if (built.strippedForgedClaims)
+        'Đã chuẩn hóa giao dịch nhập từ sao lưu về nguồn thủ công (không chấp nhận xác minh ngân hàng giả mạo từ tệp người dùng).',
+    ];
+    final failureMessages = <String>[];
+    final pruneErrors = <String>[];
+    final incomingWalletIdSet = <String>{
+      for (final w in incomingWallets) w.targetId,
+    };
+    final incomingTxIdSet = <String>{for (final t in incomingTxs) t.targetId};
+
+    // Step 2 (DATA-05): Capture pre-restore rollback snapshots & concurrencyToken
+    // BEFORE mutating a single live document (including checkpoint).
+    final preRestoreSnapshot = await _capturePreRestoreSnapshots(
+      targetUserId: targetUserId,
+      scopedCollections: plan.scopedCollections,
+    );
+    final concurrencyToken = preRestoreSnapshot.concurrencyToken;
+
+    final checkpointRef = _userCol(
+      targetUserId,
+      'daily_preferences',
+    ).doc('backup_restore_checkpoint');
+    await checkpointRef.set({
+      'id': 'backup_restore_checkpoint',
+      'ownerId': targetUserId,
+      'importSessionId': importSessionId,
+      'mode': mode.code,
+      'status': 'staging',
+      'archiveSha256': preview.archiveSha256,
+      'concurrencyToken': concurrencyToken,
+      'scopedCollections': plan.scopedCollections.toList()..sort(),
+      'startedAt': Timestamp.fromDate(DateTime.now()),
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    });
+
+    // Track doc IDs intentionally touched by this restore session for concurrency guard.
+    final sessionTouchedTopDocs = <String, Set<String>>{
+      'wallets': <String>{},
+      'transactions': <String>{},
+    };
+    final sessionTouchedSubDocs = <String>{};
+
+    // Track per-collection stats from ACTUAL committed writes ONLY.
+    final statsAcc = <String, _MutableStats>{};
+    _MutableStats statsFor(String colKey) => statsAcc.putIfAbsent(
+      colKey,
+      () => _MutableStats(colKey, BackupCollectionCatalog.labelFor(colKey)),
+    );
+
+    statsFor(BackupCollectionCatalog.wallets).plannedCount =
+        incomingWallets.length;
+    statsFor(BackupCollectionCatalog.transactions).plannedCount =
+        incomingTxs.length;
+
+    for (final colKey in otherCollectionsOrder) {
+      final list =
+          preview.collections[colKey] ?? const <Map<String, dynamic>>[];
+      if (list.isNotEmpty) {
+        statsFor(colKey).plannedCount = list.length;
+      }
+    }
+
+    final totalPlannedUnits = plan.plannedWriteUnits;
     var completedUnits = 0;
     var writeIndex = 0;
     var aborted = false;
@@ -788,55 +1223,79 @@ class FirestoreBackupRemoteDataSource {
       );
     }
 
-    // 6. Create missing wallets (or reset in replaceConfirmed when no txs committed yet).
+    // Step 3: Stage wallets WITHOUT EVER zeroing live wallet balances mid-restore.
     reportProgress('Đang khôi phục ví & tài khoản...');
     for (final w in incomingWallets) {
       if (aborted) break;
       final existingWallet = existingWalletsById[w.targetId];
+      final targetBalance = reconciledBalanceByWallet[w.targetId] ?? 0;
+
+      if (mode == BackupRestoreMode.replaceConfirmed) {
+        try {
+          writeIndex++;
+          if (_onBeforeWrite != null) {
+            await _onBeforeWrite(
+              BackupCollectionCatalog.wallets,
+              w.targetId,
+              writeIndex,
+            );
+          }
+          sessionTouchedTopDocs['wallets']!.add(w.targetId);
+          if (existingWallet != null) {
+            if (existingWallet.balanceMinor != targetBalance) {
+              await _resetWalletBalanceWithAudit(
+                userId: targetUserId,
+                wallet: existingWallet,
+                targetBalanceMinor: targetBalance,
+                operationTag: 'restore_reconcile_${w.targetId}_$writeIndex',
+                lastRestoredSessionId: importSessionId,
+              );
+            }
+            await _upsertWalletMetadata(
+              userId: targetUserId,
+              spec: w,
+              lastRestoredSessionId: importSessionId,
+            );
+            existingWalletsById[w.targetId] = WalletEntity(
+              id: existingWallet.id,
+              ownerId: existingWallet.ownerId,
+              name: w.name,
+              type: w.type,
+              bankCode: w.bankCode,
+              maskedAccount: w.maskedAccount,
+              balanceMinor: targetBalance,
+              creditLimitMinor: w.creditLimitMinor,
+              isEstimatedBalance: w.isEstimatedBalance,
+              lastAuditId: existingWallet.lastAuditId,
+            );
+          } else {
+            final createdWallet = await _createMissingWalletDeterministic(
+              userId: targetUserId,
+              spec: w,
+              openingBalanceMinor: targetBalance,
+              lastRestoredSessionId: importSessionId,
+            );
+            existingWalletsById[w.targetId] = createdWallet;
+          }
+          statsFor(BackupCollectionCatalog.wallets).committedCount++;
+        } catch (e) {
+          aborted = true;
+          failureMessages.add('Gián đoạn khi khôi phục ví "${w.name}": $e');
+        }
+        completedUnits++;
+        reportProgress(
+          'Đang khôi phục ví (${statsFor(BackupCollectionCatalog.wallets).committedCount}/${incomingWallets.length})...',
+        );
+        continue;
+      }
+
+      // `merge` / `importAsNew` mode: preserve existing wallets intact, only create missing.
       final delta = pendingDeltaByWallet[w.targetId] ?? 0;
       final initialBalance = w.hasRecordedBalance
           ? (w.recordedBalanceMinor - delta)
           : 0;
-
       if (existingWallet != null) {
-        final hasAnyCommittedTxForWallet = existingTxs.any(
-          (t) =>
-              incomingTxIdSet.contains(t.id) &&
-              (t.walletId == w.targetId || t.targetWalletId == w.targetId),
-        );
-        final isVerifiedProtectedWallet = verifiedProtectedWalletIds.contains(
-          w.targetId,
-        );
-        if (mode == BackupRestoreMode.replaceConfirmed &&
-            !isVerifiedProtectedWallet &&
-            !hasAnyCommittedTxForWallet &&
-            existingWallet.balanceMinor != initialBalance) {
-          try {
-            writeIndex++;
-            if (_onBeforeWrite != null) {
-              await _onBeforeWrite(
-                BackupCollectionCatalog.wallets,
-                w.targetId,
-                writeIndex,
-              );
-            }
-            await _resetWalletBalanceWithAudit(
-              userId: targetUserId,
-              wallet: existingWallet,
-              targetBalanceMinor: initialBalance,
-              operationTag: 'restore_reset_${w.targetId}_$writeIndex',
-              lastRestoredSessionId: importSessionId,
-            );
-            statsFor(BackupCollectionCatalog.wallets).committedCount++;
-          } catch (e) {
-            aborted = true;
-            failureMessages.add(
-              'Gián đoạn khi đặt lại số dư ví "${w.name}": $e',
-            );
-          }
-        } else {
-          statsFor(BackupCollectionCatalog.wallets).skippedCount++;
-        }
+        statsFor(BackupCollectionCatalog.wallets).skippedCount++;
         completedUnits++;
         continue;
       }
@@ -850,6 +1309,7 @@ class FirestoreBackupRemoteDataSource {
             writeIndex,
           );
         }
+        sessionTouchedTopDocs['wallets']!.add(w.targetId);
         final createdWallet = await _createMissingWalletDeterministic(
           userId: targetUserId,
           spec: w,
@@ -868,7 +1328,7 @@ class FirestoreBackupRemoteDataSource {
       );
     }
 
-    // 7. Replay transactions: Pass 1 = non-reversals; Pass 2 = reversals.
+    // Step 4: Replay/stage transactions (Pass 1 = non-reversals; Pass 2 = reversals).
     if (!aborted) {
       reportProgress('Đang khôi phục lịch sử giao dịch...');
     }
@@ -886,116 +1346,153 @@ class FirestoreBackupRemoteDataSource {
             return cmp != 0 ? cmp : a.targetId.compareTo(b.targetId);
           });
 
-    for (final tx in nonReversals) {
-      if (aborted) break;
-      if (existingTxById.containsKey(tx.targetId)) {
-        statsFor(BackupCollectionCatalog.transactions).skippedCount++;
-        completedUnits++;
-        continue;
-      }
+    final reversedByPlanMap = <String, String>{
+      for (final rev in reversals)
+        if (rev.mappedReversalOfId != null &&
+            rev.mappedReversalOfId!.isNotEmpty)
+          rev.mappedReversalOfId!: rev.targetId,
+    };
 
-      if (tx.amountMinor <= 0) {
-        statsFor(BackupCollectionCatalog.transactions).failedCount++;
-        failureMessages.add(
-          'Giao dịch "${tx.targetId}" có số tiền không hợp lệ (${tx.amountMinor}).',
-        );
-        completedUnits++;
-        continue;
-      }
-
-      if ((tx.kind == TransactionKind.transfer ||
-              tx.kind == TransactionKind.creditCardPayment) &&
-          (tx.mappedTargetWalletId == null ||
-              tx.mappedTargetWalletId!.isEmpty ||
-              tx.mappedTargetWalletId == tx.mappedWalletId)) {
-        statsFor(BackupCollectionCatalog.transactions).failedCount++;
-        failureMessages.add(
-          'Giao dịch chuyển/trả thẻ "${tx.targetId}" thiếu ví đích hợp lệ.',
-        );
-        completedUnits++;
-        continue;
-      }
-
-      try {
-        writeIndex++;
-        if (_onBeforeWrite != null) {
-          await _onBeforeWrite(
-            BackupCollectionCatalog.transactions,
-            tx.targetId,
-            writeIndex,
+    if (mode == BackupRestoreMode.replaceConfirmed) {
+      for (final tx in [...nonReversals, ...reversals]) {
+        if (aborted) break;
+        if (immutableVerifiedTxIds.contains(tx.targetId)) {
+          warnings.add(
+            'Đã giữ nguyên giao dịch ngân hàng xác thực "${tx.targetId}" (không ghi đè từ bản sao lưu).',
+          );
+          statsFor(BackupCollectionCatalog.transactions).skippedCount++;
+          completedUnits++;
+          continue;
+        }
+        try {
+          writeIndex++;
+          if (_onBeforeWrite != null) {
+            await _onBeforeWrite(
+              BackupCollectionCatalog.transactions,
+              tx.targetId,
+              writeIndex,
+            );
+          }
+          sessionTouchedTopDocs['transactions']!.add(tx.targetId);
+          final committed = await _writeRestoredTransactionDirect(
+            targetUserId: targetUserId,
+            tx: tx,
+            reversedByIdInPlan: reversedByPlanMap[tx.targetId],
+            walletBalanceSnapshot: reconciledBalanceByWallet[tx.mappedWalletId],
+            lastRestoredSessionId: importSessionId,
+          );
+          existingTxById[tx.targetId] = committed;
+          statsFor(BackupCollectionCatalog.transactions).committedCount++;
+        } catch (e) {
+          aborted = true;
+          failureMessages.add(
+            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": $e',
           );
         }
-
-        final committedTx = await _restoreNonReversalTransaction(
-          targetUserId: targetUserId,
-          tx: tx,
-          lastRestoredSessionId: importSessionId,
-        );
-        existingTxById[tx.targetId] = committedTx;
-        statsFor(BackupCollectionCatalog.transactions).committedCount++;
-      } catch (e) {
-        aborted = true;
-        failureMessages.add(
-          'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": $e',
-        );
+        completedUnits++;
+        if (completedUnits % 10 == 0 || completedUnits == totalPlannedUnits) {
+          reportProgress(
+            'Đang khôi phục giao dịch ($completedUnits/$totalPlannedUnits)...',
+          );
+        }
       }
-      completedUnits++;
-      if (completedUnits % 10 == 0 || completedUnits == totalPlannedUnits) {
-        reportProgress(
-          'Đang khôi phục giao dịch ($completedUnits/$totalPlannedUnits)...',
-        );
+    } else {
+      for (final tx in nonReversals) {
+        if (aborted) break;
+        if (existingTxById.containsKey(tx.targetId)) {
+          statsFor(BackupCollectionCatalog.transactions).skippedCount++;
+          completedUnits++;
+          continue;
+        }
+
+        try {
+          writeIndex++;
+          if (_onBeforeWrite != null) {
+            await _onBeforeWrite(
+              BackupCollectionCatalog.transactions,
+              tx.targetId,
+              writeIndex,
+            );
+          }
+          sessionTouchedTopDocs['transactions']!.add(tx.targetId);
+          sessionTouchedTopDocs['wallets']!.add(tx.mappedWalletId);
+          if (tx.mappedTargetWalletId != null &&
+              tx.mappedTargetWalletId!.isNotEmpty) {
+            sessionTouchedTopDocs['wallets']!.add(tx.mappedTargetWalletId!);
+          }
+
+          final committedTx = await _restoreNonReversalTransaction(
+            targetUserId: targetUserId,
+            tx: tx,
+            lastRestoredSessionId: importSessionId,
+          );
+          existingTxById[tx.targetId] = committedTx;
+          statsFor(BackupCollectionCatalog.transactions).committedCount++;
+        } catch (e) {
+          aborted = true;
+          failureMessages.add(
+            'Gián đoạn khi khôi phục giao dịch "${tx.targetId}": $e',
+          );
+        }
+        completedUnits++;
+        if (completedUnits % 10 == 0 || completedUnits == totalPlannedUnits) {
+          reportProgress(
+            'Đang khôi phục giao dịch ($completedUnits/$totalPlannedUnits)...',
+          );
+        }
+      }
+
+      for (final rev in reversals) {
+        if (aborted) break;
+        if (existingTxById.containsKey(rev.targetId)) {
+          statsFor(BackupCollectionCatalog.transactions).skippedCount++;
+          completedUnits++;
+          continue;
+        }
+
+        try {
+          writeIndex++;
+          if (_onBeforeWrite != null) {
+            await _onBeforeWrite(
+              BackupCollectionCatalog.transactions,
+              rev.targetId,
+              writeIndex,
+            );
+          }
+          sessionTouchedTopDocs['transactions']!.add(rev.targetId);
+          if (rev.mappedReversalOfId != null &&
+              rev.mappedReversalOfId!.isNotEmpty) {
+            sessionTouchedTopDocs['transactions']!.add(rev.mappedReversalOfId!);
+          }
+          sessionTouchedTopDocs['wallets']!.add(rev.mappedWalletId);
+          if (rev.mappedTargetWalletId != null &&
+              rev.mappedTargetWalletId!.isNotEmpty) {
+            sessionTouchedTopDocs['wallets']!.add(rev.mappedTargetWalletId!);
+          }
+
+          final committedRev = await _restoreReversalTransaction(
+            targetUserId: targetUserId,
+            rev: rev,
+            existingTxById: existingTxById,
+          );
+          existingTxById[rev.targetId] = committedRev;
+          statsFor(BackupCollectionCatalog.transactions).committedCount++;
+        } catch (e) {
+          aborted = true;
+          failureMessages.add(
+            'Gián đoạn khi khôi phục đảo bút toán "${rev.targetId}": $e',
+          );
+        }
+        completedUnits++;
+        if (completedUnits % 10 == 0 || completedUnits == totalPlannedUnits) {
+          reportProgress(
+            'Đang khôi phục giao dịch ($completedUnits/$totalPlannedUnits)...',
+          );
+        }
       }
     }
 
-    for (final rev in reversals) {
-      if (aborted) break;
-      if (existingTxById.containsKey(rev.targetId)) {
-        statsFor(BackupCollectionCatalog.transactions).skippedCount++;
-        completedUnits++;
-        continue;
-      }
-
-      if (rev.amountMinor <= 0) {
-        statsFor(BackupCollectionCatalog.transactions).failedCount++;
-        failureMessages.add(
-          'Bút toán đảo "${rev.targetId}" có số tiền không hợp lệ.',
-        );
-        completedUnits++;
-        continue;
-      }
-
-      try {
-        writeIndex++;
-        if (_onBeforeWrite != null) {
-          await _onBeforeWrite(
-            BackupCollectionCatalog.transactions,
-            rev.targetId,
-            writeIndex,
-          );
-        }
-
-        final committedRev = await _restoreReversalTransaction(
-          targetUserId: targetUserId,
-          rev: rev,
-          existingTxById: existingTxById,
-        );
-        existingTxById[rev.targetId] = committedRev;
-        statsFor(BackupCollectionCatalog.transactions).committedCount++;
-      } catch (e) {
-        aborted = true;
-        failureMessages.add(
-          'Gián đoạn khi khôi phục đảo bút toán "${rev.targetId}": $e',
-        );
-      }
-      completedUnits++;
-      if (completedUnits % 10 == 0 || completedUnits == totalPlannedUnits) {
-        reportProgress(
-          'Đang khôi phục giao dịch ($completedUnits/$totalPlannedUnits)...',
-        );
-      }
-    }
-
-    // 8. Restore remaining collections (vehicles before maintenances, funds before subcollections).
+    // Step 5: Restore remaining collections (vehicles before maintenances, funds before subcollections).
     final vehicleIdMap = <String, String>{};
     final fundIdMap = <String, String>{};
 
@@ -1045,23 +1542,38 @@ class FirestoreBackupRemoteDataSource {
           continue;
         }
 
-        // Validate budget limitMinor > 0 per firestore.rules
-        if (colKey == BackupCollectionCatalog.budgets) {
-          final limit = (row['limitMinor'] as num?)?.toInt() ?? 0;
-          if (limit <= 0) {
-            statsFor(colKey).failedCount++;
-            failureMessages.add(
-              'Ngân sách "${row['categoryName'] ?? targetId}" có hạn mức <= 0.',
-            );
-            completedUnits++;
-            continue;
-          }
-        }
-
         try {
           writeIndex++;
           if (_onBeforeWrite != null) {
             await _onBeforeWrite(colKey, targetId, writeIndex);
+          }
+
+          if (colKey == BackupCollectionCatalog.vehicleMaintenances) {
+            final origVeh = (row['vehicleId'] ?? '').toString().trim();
+            final mappedVeh = vehicleIdMap[origVeh] ?? origVeh;
+            sessionTouchedSubDocs.add(
+              'vehicles/$mappedVeh/maintenances/$targetId',
+            );
+          } else if (colKey == BackupCollectionCatalog.fundContributions ||
+              colKey == BackupCollectionCatalog.fundExpenses ||
+              colKey == BackupCollectionCatalog.fundAudits) {
+            final origFund = (row['fundId'] ?? '').toString().trim();
+            final mappedFund = fundIdMap[origFund] ?? origFund;
+            final subName = switch (colKey) {
+              BackupCollectionCatalog.fundContributions => 'contributions',
+              BackupCollectionCatalog.fundExpenses => 'expenses',
+              _ => 'fund_audits',
+            };
+            sessionTouchedSubDocs.add(
+              'personal_funds/$mappedFund/$subName/$targetId',
+            );
+          } else {
+            final colName = _firestoreCollectionByBackupKey[colKey];
+            if (colName != null) {
+              sessionTouchedTopDocs
+                  .putIfAbsent(colName, () => <String>{})
+                  .add(targetId);
+            }
           }
 
           await _writeGenericCollectionDoc(
@@ -1087,7 +1599,7 @@ class FirestoreBackupRemoteDataSource {
       }
     }
 
-    // Account for any remaining items not reached because an interruption aborted early!
+    // Account for any remaining items not reached because an interruption aborted early.
     for (final stat in statsAcc.values) {
       final accounted =
           stat.committedCount + stat.skippedCount + stat.failedCount;
@@ -1096,19 +1608,138 @@ class FirestoreBackupRemoteDataSource {
       }
     }
 
-    // Step 3 (DATA-02): In `replaceConfirmed` mode, ONLY AFTER 100% of restore writes
-    // succeed with ZERO errors, prune obsolete non-verified user-created records!
-    // NEVER delete immutable verified bank transactions or wallets containing them!
-    final canPruneAfterFullRestore =
-        mode == BackupRestoreMode.replaceConfirmed &&
-        !aborted &&
-        failureMessages.isEmpty &&
-        statsAcc.values.every((s) => s.failedCount == 0);
+    final perCollectionStatsBeforeRollback = statsAcc.values
+        .map((s) => s.toEntity())
+        .toList(growable: false);
+    final committedTotal = perCollectionStatsBeforeRollback.fold<int>(
+      0,
+      (s, item) => s + item.committedCount,
+    );
+    final skippedTotal = perCollectionStatsBeforeRollback.fold<int>(
+      0,
+      (s, item) => s + item.skippedCount,
+    );
+    final failedTotal = perCollectionStatsBeforeRollback.fold<int>(
+      0,
+      (s, item) => s + item.failedCount,
+    );
 
-    if (canPruneAfterFullRestore) {
+    // Helper for automatic rollback from `preRestoreSnapshot` on ANY failure.
+    Future<({bool rollbackSucceeded, List<String> rollbackErrors})>
+    performRollback({required String reason}) async {
+      final rb = await _restoreFromPreRestoreSnapshots(
+        targetUserId: targetUserId,
+        snapshot: preRestoreSnapshot,
+      );
+      final status = rb.succeeded
+          ? 'rolled_back'
+          : 'partial_failure_needs_recovery';
+      await checkpointRef.set({
+        'status': status,
+        'rollbackSucceeded': rb.succeeded,
+        'rollbackReason': reason,
+        if (rb.errors.isNotEmpty) 'rollbackErrors': rb.errors,
+        if (failureMessages.isNotEmpty) 'failureMessages': failureMessages,
+        if (pruneErrors.isNotEmpty) 'pruneErrors': pruneErrors,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      }, SetOptions(merge: true));
+      return (rollbackSucceeded: rb.succeeded, rollbackErrors: rb.errors);
+    }
+
+    // Step 6: Handle mid-restore write failure BEFORE pruning.
+    final writesClean = !aborted && failureMessages.isEmpty && failedTotal == 0;
+    if (!writesClean) {
+      if (mode == BackupRestoreMode.merge) {
+        // Resumable additive merge preserves committed progress and reports partial failure.
+        await checkpointRef.set({
+          'status': 'partial',
+          'failureMessages': failureMessages,
+          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        }, SetOptions(merge: true));
+      } else {
+        final rb = await performRollback(
+          reason: failureMessages.isNotEmpty
+              ? failureMessages.first
+              : 'Mid-restore write interrupted',
+        );
+        warnings.add(
+          rb.rollbackSucceeded
+              ? 'Khôi phục bị gián đoạn — hệ thống đã tự động hoàn tác về ảnh chụp trước khôi phục.'
+              : 'Khôi phục gián đoạn và hoàn tác gặp lỗi — cần kiểm tra phục hồi.',
+        );
+        if (!rb.rollbackSucceeded) {
+          throw AppException(
+            code: 'RESTORE_ROLLBACK_FAILED',
+            message:
+                'Khôi phục thất bại và quá trình hoàn tác cũng gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+          );
+        }
+        if (throwOnWriteRollback) {
+          throw AppException(
+            code: 'RESTORE_ROLLED_BACK',
+            message:
+                'Khôi phục bị gián đoạn giữa chừng (${failureMessages.join('; ')}); dữ liệu đã được hoàn tác an toàn.',
+          );
+        }
+        final postChecks = await _buildBalanceChecks(
+          targetUserId: targetUserId,
+          incomingWallets: incomingWallets,
+          expectedByWallet: reconciledBalanceByWallet,
+        );
+        return BackupRestoreExecutionReport(
+          mode: mode,
+          plannedCount: totalPlannedUnits,
+          committedCount: 0,
+          skippedCount: skippedTotal,
+          failedCount: failedTotal > 0 ? failedTotal : totalPlannedUnits,
+          migratedLegacyRecords: preview.schemaVersion < 3
+              ? preview.totalRecordCount
+              : 0,
+          perCollectionStats: perCollectionStatsBeforeRollback,
+          walletBalanceChecks: postChecks,
+          failureMessages: failureMessages,
+          warnings: warnings,
+          detailsVi: [
+            'Khôi phục bị gián đoạn và đã hoàn tác về trạng thái ban đầu.',
+            ...failureMessages.take(3),
+          ],
+          rolledBack: true,
+          rollbackSucceeded: true,
+          checkpointStatus: 'rolled_back',
+        );
+      }
+    }
+
+    // Step 7 (DATA-05): Concurrency check & scoped prune in `replaceConfirmed`.
+    if (writesClean) {
+      if (_onBeforeStage != null) {
+        await _onBeforeStage('before_concurrency_check');
+      }
+      final concurrencyError = await _checkConcurrencyInvariant(
+        targetUserId: targetUserId,
+        snapshot: preRestoreSnapshot,
+        sessionTouchedTopDocs: sessionTouchedTopDocs,
+        sessionTouchedSubDocs: sessionTouchedSubDocs,
+      );
+      if (concurrencyError != null) {
+        failureMessages.add(concurrencyError);
+        final rb = await performRollback(reason: concurrencyError);
+        throw AppException(
+          code: rb.rollbackSucceeded
+              ? 'CONFLICT_FAILURE'
+              : 'RESTORE_ROLLBACK_FAILED',
+          message: rb.rollbackSucceeded
+              ? '$concurrencyError Đã tự động hoàn tác về trạng thái trước khôi phục.'
+              : '$concurrencyError Hoàn tác cũng gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+        );
+      }
+    }
+
+    if (writesClean && mode == BackupRestoreMode.replaceConfirmed) {
       await _pruneObsoleteRecordsAfterReplaceRestore(
         targetUserId: targetUserId,
         preview: preview,
+        scopedCollections: plan.scopedCollections,
         mapDocId: mapDocId,
         importSessionId: importSessionId,
         existingWallets: existingWallets,
@@ -1118,80 +1749,87 @@ class FirestoreBackupRemoteDataSource {
         immutableVerifiedTxIds: immutableVerifiedTxIds,
         verifiedProtectedWalletIds: verifiedProtectedWalletIds,
         warnings: warnings,
+        pruneErrors: pruneErrors,
       );
+      if (pruneErrors.isNotEmpty) {
+        failureMessages.addAll(pruneErrors);
+        final rb = await performRollback(reason: pruneErrors.join('; '));
+        throw AppException(
+          code: rb.rollbackSucceeded
+              ? 'RESTORE_PRUNE_ROLLED_BACK'
+              : 'RESTORE_ROLLBACK_FAILED',
+          message: rb.rollbackSucceeded
+              ? 'Lỗi dọn bản ghi cũ (${pruneErrors.first}) — đã hoàn tác toàn bộ về trạng thái ban đầu.'
+              : 'Lỗi dọn bản ghi cũ và hoàn tác thất bại: ${rb.rollbackErrors.join('; ')}',
+        );
+      }
+    }
+
+    // Step 8 (DATA-05): Read-after-write verification BEFORE marking `completed`.
+    if (_onBeforeStage != null && writesClean) {
+      await _onBeforeStage('before_verification');
+    }
+    final balanceChecks = await _buildBalanceChecks(
+      targetUserId: targetUserId,
+      incomingWallets: incomingWallets,
+      expectedByWallet: reconciledBalanceByWallet,
+    );
+    final hasMismatches = balanceChecks.any((c) => !c.matched);
+
+    if (writesClean) {
+      final verificationError = await _verifyPostRestoreInvariants(
+        targetUserId: targetUserId,
+        mode: mode,
+        incomingTxIdSet: incomingTxIdSet,
+        immutableVerifiedTxIds: immutableVerifiedTxIds,
+        verifiedProtectedWalletIds: verifiedProtectedWalletIds,
+        balanceChecks: balanceChecks,
+        existingTxById: existingTxById,
+      );
+      if (verificationError != null) {
+        failureMessages.add(verificationError);
+        final rb = await performRollback(reason: verificationError);
+        throw AppException(
+          code: rb.rollbackSucceeded
+              ? 'RESTORE_VERIFICATION_ROLLED_BACK'
+              : 'RESTORE_ROLLBACK_FAILED',
+          message: rb.rollbackSucceeded
+              ? 'Xác minh sau ghi thất bại ($verificationError) — đã hoàn tác toàn bộ về trạng thái ban đầu.'
+              : 'Xác minh sau ghi thất bại và hoàn tác gặp lỗi: ${rb.rollbackErrors.join('; ')}',
+        );
+      }
+    }
+
+    // Step 9: Mark checkpoint `completed` ONLY when failedCount == 0, pruneErrors.isEmpty,
+    // and read-after-write verification passed!
+    final String finalCheckpointStatus;
+    if (!writesClean) {
+      finalCheckpointStatus = 'partial';
+    } else if (hasMismatches) {
+      finalCheckpointStatus = 'completed_with_balance_mismatch';
+      await checkpointRef.set({
+        'status': finalCheckpointStatus,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      }, SetOptions(merge: true));
+    } else {
+      finalCheckpointStatus = 'completed';
       await checkpointRef.set({
         'status': 'completed',
         'completedAt': Timestamp.fromDate(DateTime.now()),
         'updatedAt': Timestamp.fromDate(DateTime.now()),
       }, SetOptions(merge: true));
-    } else if (mode == BackupRestoreMode.replaceConfirmed) {
-      warnings.add(
-        'Khôi phục chế độ Ghi đè bị gián đoạn trước khi hoàn tất — dữ liệu cũ được giữ nguyên an toàn.',
-      );
-      await checkpointRef.set({
-        'status': 'aborted_before_prune',
-        'updatedAt': Timestamp.fromDate(DateTime.now()),
-      }, SetOptions(merge: true));
-    } else {
-      await checkpointRef.set({
-        'status': aborted ? 'partial' : 'completed',
-        'updatedAt': Timestamp.fromDate(DateTime.now()),
-      }, SetOptions(merge: true));
     }
-
-    // 9. Post-restore per-wallet balance verification against backup recorded balances!
-    final postWalletsRes = await _transactionRepository
-        .fetchAllWalletsPaginated(userId: targetUserId, pageSize: _pageSize);
-    final postWalletsById = <String, WalletEntity>{
-      if (postWalletsRes is Success<List<WalletEntity>>)
-        for (final w in postWalletsRes.value) w.id: w,
-    };
-
-    final balanceChecks = <BackupWalletBalanceCheck>[];
-    for (final w in incomingWallets) {
-      if (!w.hasRecordedBalance) continue;
-      final live = postWalletsById[w.targetId];
-      final actualBal = live?.balanceMinor ?? 0;
-      final matched = live != null && actualBal == w.recordedBalanceMinor;
-      balanceChecks.add(
-        BackupWalletBalanceCheck(
-          walletId: w.targetId,
-          walletName: live?.name ?? w.name,
-          expectedBalanceMinor: w.recordedBalanceMinor,
-          actualBalanceMinor: actualBal,
-          matched: matched,
-          isFromBackup: true,
-        ),
-      );
-    }
-
-    final perCollectionStats = statsAcc.values
-        .map((s) => s.toEntity())
-        .toList(growable: false);
-    final committedTotal = perCollectionStats.fold<int>(
-      0,
-      (s, item) => s + item.committedCount,
-    );
-    final skippedTotal = perCollectionStats.fold<int>(
-      0,
-      (s, item) => s + item.skippedCount,
-    );
-    final failedTotal = perCollectionStats.fold<int>(
-      0,
-      (s, item) => s + item.failedCount,
-    );
-    final hasMismatches = balanceChecks.any((c) => !c.matched);
 
     final migratedCount = preview.schemaVersion < 3
         ? preview.totalRecordCount
         : 0;
 
     final detailsVi = <String>[];
-    if (failedTotal == 0 && !hasMismatches) {
+    if (failedTotal == 0 && !hasMismatches && pruneErrors.isEmpty) {
       detailsVi.add(
         'Đã ghi thành công $committedTotal bản ghi (${mode.labelVi.split('(').first.trim()}).',
       );
-    } else if (failedTotal > 0) {
+    } else if (failedTotal > 0 || pruneErrors.isNotEmpty) {
       detailsVi.add(
         'Khôi phục bị gián đoạn: đã ghi $committedTotal bản ghi, lỗi/chưa ghi $failedTotal bản ghi.',
       );
@@ -1229,17 +1867,478 @@ class FirestoreBackupRemoteDataSource {
       skippedCount: skippedTotal,
       failedCount: failedTotal,
       migratedLegacyRecords: migratedCount,
-      perCollectionStats: perCollectionStats,
+      perCollectionStats: perCollectionStatsBeforeRollback,
       walletBalanceChecks: balanceChecks,
       failureMessages: failureMessages,
       warnings: warnings,
       detailsVi: detailsVi,
+      pruneErrors: pruneErrors,
+      checkpointStatus: finalCheckpointStatus,
     );
+  }
+
+  Future<List<BackupWalletBalanceCheck>> _buildBalanceChecks({
+    required String targetUserId,
+    required List<_IncomingWalletSpec> incomingWallets,
+    required Map<String, int> expectedByWallet,
+  }) async {
+    final postWalletsRes = await _transactionRepository
+        .fetchAllWalletsPaginated(userId: targetUserId, pageSize: _pageSize);
+    final postWalletsById = <String, WalletEntity>{
+      if (postWalletsRes is Success<List<WalletEntity>>)
+        for (final w in postWalletsRes.value) w.id: w,
+    };
+
+    final balanceChecks = <BackupWalletBalanceCheck>[];
+    for (final w in incomingWallets) {
+      if (!w.hasRecordedBalance) continue;
+      final live = postWalletsById[w.targetId];
+      final actualBal = live?.balanceMinor ?? 0;
+      final expectedBal =
+          expectedByWallet[w.targetId] ?? w.recordedBalanceMinor;
+      final matched = live != null && actualBal == expectedBal;
+      balanceChecks.add(
+        BackupWalletBalanceCheck(
+          walletId: w.targetId,
+          walletName: live?.name ?? w.name,
+          expectedBalanceMinor: expectedBal,
+          actualBalanceMinor: actualBal,
+          matched: matched,
+          isFromBackup: true,
+        ),
+      );
+    }
+    return balanceChecks;
+  }
+
+  Future<String?> _verifyPostRestoreInvariants({
+    required String targetUserId,
+    required BackupRestoreMode mode,
+    required Set<String> incomingTxIdSet,
+    required Set<String> immutableVerifiedTxIds,
+    required Set<String> verifiedProtectedWalletIds,
+    required List<BackupWalletBalanceCheck> balanceChecks,
+    required Map<String, TransactionEntity> existingTxById,
+  }) async {
+    final liveWalletDocs = await _fetchCollectionPaginated(
+      _userCol(targetUserId, 'wallets'),
+    );
+    final liveWalletIds = <String>{for (final w in liveWalletDocs) w.id};
+
+    for (final protectedWId in verifiedProtectedWalletIds) {
+      if (!liveWalletIds.contains(protectedWId)) {
+        return 'Ví bảo vệ giao dịch ngân hàng "$protectedWId" bị thiếu sau khi khôi phục.';
+      }
+    }
+
+    final liveTxDocs = await _fetchCollectionPaginated(
+      _userCol(targetUserId, 'transactions'),
+    );
+    final liveTxById = <String, Map<String, dynamic>>{
+      for (final t in liveTxDocs) t.id: t.data(),
+    };
+
+    for (final verifiedTxId in immutableVerifiedTxIds) {
+      if (!liveTxById.containsKey(verifiedTxId)) {
+        return 'Giao dịch ngân hàng xác thực "$verifiedTxId" bị mất sau khi khôi phục.';
+      }
+    }
+
+    for (final entry in liveTxById.entries) {
+      final isRelevant =
+          mode == BackupRestoreMode.replaceConfirmed ||
+          incomingTxIdSet.contains(entry.key);
+      if (!isRelevant) continue;
+      final walletId = (entry.value['walletId'] ?? '').toString().trim();
+      if (walletId.isEmpty || !liveWalletIds.contains(walletId)) {
+        return 'Giao dịch "${entry.key}" tham chiếu ví "$walletId" không tồn tại trong Firestore.';
+      }
+      final targetWalletId = (entry.value['targetWalletId'] ?? '')
+          .toString()
+          .trim();
+      if (targetWalletId.isNotEmpty &&
+          !liveWalletIds.contains(targetWalletId)) {
+        return 'Giao dịch "${entry.key}" tham chiếu ví đích "$targetWalletId" không tồn tại trong Firestore.';
+      }
+    }
+
+    if (mode != BackupRestoreMode.merge) {
+      final mismatch = balanceChecks.where((c) => !c.matched).toList();
+      if (mismatch.isNotEmpty) {
+        return 'Số dư ví "${mismatch.first.walletName}" không khớp kỳ vọng (${mismatch.first.actualBalanceMinor} != ${mismatch.first.expectedBalanceMinor}).';
+      }
+    }
+
+    return null;
+  }
+
+  Future<_PreRestoreSnapshot> _capturePreRestoreSnapshots({
+    required String targetUserId,
+    required Set<String> scopedCollections,
+  }) async {
+    final topLevelColsToSnapshot = <String>{'wallets', 'transactions'};
+    for (final key in scopedCollections) {
+      final fsCol = _firestoreCollectionByBackupKey[key];
+      if (fsCol != null) {
+        topLevelColsToSnapshot.add(fsCol);
+      }
+    }
+    if (scopedCollections.contains(
+      BackupCollectionCatalog.vehicleMaintenances,
+    )) {
+      topLevelColsToSnapshot.add('vehicles');
+    }
+    if (scopedCollections.contains(BackupCollectionCatalog.fundContributions) ||
+        scopedCollections.contains(BackupCollectionCatalog.fundExpenses) ||
+        scopedCollections.contains(BackupCollectionCatalog.fundAudits)) {
+      topLevelColsToSnapshot.add('personal_funds');
+    }
+
+    final topLevel = <String, Map<String, Map<String, dynamic>>>{};
+    final vehicleSubs =
+        <String, Map<String, Map<String, Map<String, dynamic>>>>{};
+    final fundSubs = <String, Map<String, Map<String, Map<String, dynamic>>>>{};
+
+    for (final colName in topLevelColsToSnapshot.toList()..sort()) {
+      final docs = await _fetchCollectionPaginated(
+        _userCol(targetUserId, colName),
+      );
+      topLevel[colName] = <String, Map<String, dynamic>>{
+        for (final d in docs) d.id: _deepCloneFirestoreMap(d.data()),
+      };
+
+      if (colName == 'vehicles' &&
+          (scopedCollections.contains(BackupCollectionCatalog.vehicles) ||
+              scopedCollections.contains(
+                BackupCollectionCatalog.vehicleMaintenances,
+              ))) {
+        for (final vDoc in docs) {
+          final subs = <String, Map<String, Map<String, dynamic>>>{};
+          for (final subName in const ['maintenances', 'fuel_logs']) {
+            final sDocs = await _fetchCollectionPaginated(
+              vDoc.reference.collection(subName),
+            );
+            subs[subName] = <String, Map<String, dynamic>>{
+              for (final s in sDocs) s.id: _deepCloneFirestoreMap(s.data()),
+            };
+          }
+          vehicleSubs[vDoc.id] = subs;
+        }
+      }
+
+      if (colName == 'personal_funds' &&
+          (scopedCollections.contains(BackupCollectionCatalog.personalFunds) ||
+              scopedCollections.contains(
+                BackupCollectionCatalog.fundContributions,
+              ) ||
+              scopedCollections.contains(
+                BackupCollectionCatalog.fundExpenses,
+              ) ||
+              scopedCollections.contains(BackupCollectionCatalog.fundAudits))) {
+        for (final fDoc in docs) {
+          final subs = <String, Map<String, Map<String, dynamic>>>{};
+          for (final subName in const [
+            'contributions',
+            'expenses',
+            'fund_audits',
+          ]) {
+            final sDocs = await _fetchCollectionPaginated(
+              fDoc.reference.collection(subName),
+            );
+            subs[subName] = <String, Map<String, dynamic>>{
+              for (final s in sDocs) s.id: _deepCloneFirestoreMap(s.data()),
+            };
+          }
+          fundSubs[fDoc.id] = subs;
+        }
+      }
+    }
+
+    final token = _computeSnapshotHash(
+      topLevel: topLevel,
+      vehicleSubs: vehicleSubs,
+      fundSubs: fundSubs,
+    );
+    return _PreRestoreSnapshot(
+      topLevel: topLevel,
+      vehicleSubs: vehicleSubs,
+      fundSubs: fundSubs,
+      concurrencyToken: token,
+    );
+  }
+
+  Future<String?> _checkConcurrencyInvariant({
+    required String targetUserId,
+    required _PreRestoreSnapshot snapshot,
+    required Map<String, Set<String>> sessionTouchedTopDocs,
+    required Set<String> sessionTouchedSubDocs,
+  }) async {
+    for (final colEntry in snapshot.topLevel.entries) {
+      final colName = colEntry.key;
+      final expectedSnapDocs = colEntry.value;
+      final touchedInCol = sessionTouchedTopDocs[colName] ?? const <String>{};
+      final liveDocs = await _fetchCollectionPaginated(
+        _userCol(targetUserId, colName),
+      );
+      final liveById = <String, Map<String, dynamic>>{
+        for (final d in liveDocs) d.id: d.data(),
+      };
+
+      for (final liveEntry in liveById.entries) {
+        final docId = liveEntry.key;
+        if (touchedInCol.contains(docId)) continue;
+        final orig = expectedSnapDocs[docId];
+        if (orig == null) {
+          return 'Phát hiện xung đột đồng thời: tài liệu mới "$colName/$docId" xuất hiện trong lúc khôi phục.';
+        }
+        if (jsonEncode(_canonicalJsonValue(liveEntry.value)) !=
+            jsonEncode(_canonicalJsonValue(orig))) {
+          return 'Phát hiện xung đột đồng thời: tài liệu "$colName/$docId" bị thay đổi bên ngoài trong lúc khôi phục.';
+        }
+      }
+
+      for (final origId in expectedSnapDocs.keys) {
+        if (touchedInCol.contains(origId)) continue;
+        if (!liveById.containsKey(origId)) {
+          return 'Phát hiện xung đột đồng thời: tài liệu "$colName/$origId" bị xóa bên ngoài trong lúc khôi phục.';
+        }
+      }
+    }
+
+    for (final vEntry in snapshot.vehicleSubs.entries) {
+      final vId = vEntry.key;
+      final touchedVehicles =
+          sessionTouchedTopDocs['vehicles'] ?? const <String>{};
+      if (touchedVehicles.contains(vId)) continue;
+      final vRef = _userCol(targetUserId, 'vehicles').doc(vId);
+      for (final subEntry in vEntry.value.entries) {
+        final subName = subEntry.key;
+        final liveSubs = await _fetchCollectionPaginated(
+          vRef.collection(subName),
+        );
+        final liveById = <String, Map<String, dynamic>>{
+          for (final d in liveSubs) d.id: d.data(),
+        };
+        for (final live in liveById.entries) {
+          final path = 'vehicles/$vId/$subName/${live.key}';
+          if (sessionTouchedSubDocs.contains(path)) continue;
+          final orig = subEntry.value[live.key];
+          if (orig == null ||
+              jsonEncode(_canonicalJsonValue(live.value)) !=
+                  jsonEncode(_canonicalJsonValue(orig))) {
+            return 'Phát hiện xung đột đồng thời trên "$path" trong lúc khôi phục.';
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<({bool succeeded, List<String> errors})>
+  _restoreFromPreRestoreSnapshots({
+    required String targetUserId,
+    required _PreRestoreSnapshot snapshot,
+  }) async {
+    final errors = <String>[];
+
+    // 1. Restore top-level collections.
+    for (final colEntry in snapshot.topLevel.entries) {
+      final colName = colEntry.key;
+      final origDocs = colEntry.value;
+      try {
+        final currentDocs = await _fetchCollectionPaginated(
+          _userCol(targetUserId, colName),
+        );
+        for (final cur in currentDocs) {
+          if (!origDocs.containsKey(cur.id)) {
+            if (_onBeforeRollbackWrite != null) {
+              await _onBeforeRollbackWrite(colName, cur.id);
+            }
+            await cur.reference.delete();
+          }
+        }
+        for (final origEntry in origDocs.entries) {
+          if (_onBeforeRollbackWrite != null) {
+            await _onBeforeRollbackWrite(colName, origEntry.key);
+          }
+          await _userCol(
+            targetUserId,
+            colName,
+          ).doc(origEntry.key).set(_deepCloneFirestoreMap(origEntry.value));
+        }
+      } catch (e) {
+        errors.add('Lỗi hoàn tác collection "$colName": $e');
+      }
+    }
+
+    // 2. Restore vehicle subcollections.
+    for (final vEntry in snapshot.vehicleSubs.entries) {
+      final vRef = _userCol(targetUserId, 'vehicles').doc(vEntry.key);
+      for (final subEntry in vEntry.value.entries) {
+        final subName = subEntry.key;
+        final origSubs = subEntry.value;
+        try {
+          final currentSubs = await _fetchCollectionPaginated(
+            vRef.collection(subName),
+          );
+          for (final cur in currentSubs) {
+            if (!origSubs.containsKey(cur.id)) {
+              if (_onBeforeRollbackWrite != null) {
+                await _onBeforeRollbackWrite(
+                  'vehicles/${vEntry.key}/$subName',
+                  cur.id,
+                );
+              }
+              await cur.reference.delete();
+            }
+          }
+          for (final orig in origSubs.entries) {
+            if (_onBeforeRollbackWrite != null) {
+              await _onBeforeRollbackWrite(
+                'vehicles/${vEntry.key}/$subName',
+                orig.key,
+              );
+            }
+            await vRef
+                .collection(subName)
+                .doc(orig.key)
+                .set(_deepCloneFirestoreMap(orig.value));
+          }
+        } catch (e) {
+          errors.add(
+            'Lỗi hoàn tác subcollection "vehicles/${vEntry.key}/$subName": $e',
+          );
+        }
+      }
+    }
+
+    // 3. Restore personal_funds subcollections.
+    for (final fEntry in snapshot.fundSubs.entries) {
+      final fRef = _userCol(targetUserId, 'personal_funds').doc(fEntry.key);
+      for (final subEntry in fEntry.value.entries) {
+        final subName = subEntry.key;
+        final origSubs = subEntry.value;
+        try {
+          final currentSubs = await _fetchCollectionPaginated(
+            fRef.collection(subName),
+          );
+          for (final cur in currentSubs) {
+            if (!origSubs.containsKey(cur.id)) {
+              if (_onBeforeRollbackWrite != null) {
+                await _onBeforeRollbackWrite(
+                  'personal_funds/${fEntry.key}/$subName',
+                  cur.id,
+                );
+              }
+              await cur.reference.delete();
+            }
+          }
+          for (final orig in origSubs.entries) {
+            if (_onBeforeRollbackWrite != null) {
+              await _onBeforeRollbackWrite(
+                'personal_funds/${fEntry.key}/$subName',
+                orig.key,
+              );
+            }
+            await fRef
+                .collection(subName)
+                .doc(orig.key)
+                .set(_deepCloneFirestoreMap(orig.value));
+          }
+        } catch (e) {
+          errors.add(
+            'Lỗi hoàn tác subcollection "personal_funds/${fEntry.key}/$subName": $e',
+          );
+        }
+      }
+    }
+
+    return (succeeded: errors.isEmpty, errors: errors);
+  }
+
+  String _computeSnapshotHash({
+    required Map<String, Map<String, Map<String, dynamic>>> topLevel,
+    required Map<String, Map<String, Map<String, Map<String, dynamic>>>>
+    vehicleSubs,
+    required Map<String, Map<String, Map<String, Map<String, dynamic>>>>
+    fundSubs,
+  }) {
+    final payload = <String, dynamic>{
+      'topLevel': {
+        for (final colKey in topLevel.keys.toList()..sort())
+          colKey: {
+            for (final docId in topLevel[colKey]!.keys.toList()..sort())
+              docId: _canonicalJsonValue(topLevel[colKey]![docId]!),
+          },
+      },
+      'vehicleSubs': {
+        for (final vId in vehicleSubs.keys.toList()..sort())
+          vId: {
+            for (final subKey in vehicleSubs[vId]!.keys.toList()..sort())
+              subKey: {
+                for (final dId
+                    in vehicleSubs[vId]![subKey]!.keys.toList()..sort())
+                  dId: _canonicalJsonValue(vehicleSubs[vId]![subKey]![dId]!),
+              },
+          },
+      },
+      'fundSubs': {
+        for (final fId in fundSubs.keys.toList()..sort())
+          fId: {
+            for (final subKey in fundSubs[fId]!.keys.toList()..sort())
+              subKey: {
+                for (final dId in fundSubs[fId]![subKey]!.keys.toList()..sort())
+                  dId: _canonicalJsonValue(fundSubs[fId]![subKey]![dId]!),
+              },
+          },
+      },
+    };
+    return sha256.convert(utf8.encode(jsonEncode(payload))).toString();
+  }
+
+  dynamic _canonicalJsonValue(dynamic val) {
+    if (val is Timestamp) {
+      return '__ts:${val.toDate().toUtc().toIso8601String()}';
+    }
+    if (val is DateTime) {
+      return '__dt:${val.toUtc().toIso8601String()}';
+    }
+    if (val is Map) {
+      final sortedKeys = val.keys.map((k) => k.toString()).toList()..sort();
+      return <String, dynamic>{
+        for (final k in sortedKeys) k: _canonicalJsonValue(val[k]),
+      };
+    }
+    if (val is List) {
+      return val.map(_canonicalJsonValue).toList();
+    }
+    return val;
+  }
+
+  Map<String, dynamic> _deepCloneFirestoreMap(Map<String, dynamic> source) {
+    return <String, dynamic>{
+      for (final entry in source.entries)
+        entry.key: _deepCloneFirestoreValue(entry.value),
+    };
+  }
+
+  dynamic _deepCloneFirestoreValue(dynamic val) {
+    if (val is Map) {
+      return <String, dynamic>{
+        for (final e in val.entries)
+          e.key.toString(): _deepCloneFirestoreValue(e.value),
+      };
+    }
+    if (val is List) {
+      return val.map(_deepCloneFirestoreValue).toList();
+    }
+    return val;
   }
 
   Future<void> _pruneObsoleteRecordsAfterReplaceRestore({
     required String targetUserId,
     required BackupArchivePreview preview,
+    required Set<String> scopedCollections,
     required String Function(String colKey, String origId, int index) mapDocId,
     required String importSessionId,
     required List<WalletEntity> existingWallets,
@@ -1249,11 +2348,16 @@ class FirestoreBackupRemoteDataSource {
     required Set<String> immutableVerifiedTxIds,
     required Set<String> verifiedProtectedWalletIds,
     required List<String> warnings,
+    required List<String> pruneErrors,
   }) async {
     for (final colEntry in _firestoreCollectionByBackupKey.entries) {
       final colKey = colEntry.key;
       if (colKey == BackupCollectionCatalog.wallets ||
           colKey == BackupCollectionCatalog.transactions) {
+        continue;
+      }
+      // DATA-05: Partial/old backups missing a collection MUST NEVER wipe omitted collections!
+      if (!scopedCollections.contains(colKey)) {
         continue;
       }
       final incomingRows =
@@ -1266,7 +2370,38 @@ class FirestoreBackupRemoteDataSource {
         _userCol(targetUserId, colEntry.value),
       );
       for (final doc in existingDocs) {
-        if (incomingIds.contains(doc.id)) continue;
+        if (incomingIds.contains(doc.id)) {
+          // Prune obsolete vehicle/fund subcollections ONLY if those subcollections are in scope.
+          if (colKey == BackupCollectionCatalog.vehicles &&
+              scopedCollections.contains(
+                BackupCollectionCatalog.vehicleMaintenances,
+              )) {
+            await _pruneSubcollectionKeepingSession(
+              parentDocRef: doc.reference,
+              subName: 'maintenances',
+              colKey: BackupCollectionCatalog.vehicleMaintenances,
+              importSessionId: importSessionId,
+              pruneErrors: pruneErrors,
+            );
+          } else if (colKey == BackupCollectionCatalog.personalFunds) {
+            for (final pair in const [
+              (BackupCollectionCatalog.fundContributions, 'contributions'),
+              (BackupCollectionCatalog.fundExpenses, 'expenses'),
+              (BackupCollectionCatalog.fundAudits, 'fund_audits'),
+            ]) {
+              if (scopedCollections.contains(pair.$1)) {
+                await _pruneSubcollectionKeepingSession(
+                  parentDocRef: doc.reference,
+                  subName: pair.$2,
+                  colKey: pair.$1,
+                  importSessionId: importSessionId,
+                  pruneErrors: pruneErrors,
+                );
+              }
+            }
+          }
+          continue;
+        }
         if (doc.data()['lastRestoredSessionId'] == importSessionId) continue;
 
         if (colKey == BackupCollectionCatalog.vehicles) {
@@ -1276,9 +2411,19 @@ class FirestoreBackupRemoteDataSource {
                 doc.reference.collection(sub),
               );
               for (final s in subDocs) {
+                if (_onBeforePrune != null) {
+                  await _onBeforePrune(
+                    BackupCollectionCatalog.vehicleMaintenances,
+                    s.id,
+                  );
+                }
                 await s.reference.delete();
               }
-            } catch (_) {}
+            } catch (e) {
+              pruneErrors.add(
+                'Lỗi xóa subcollection "$sub" của xe "${doc.id}": $e',
+              );
+            }
           }
         } else if (colKey == BackupCollectionCatalog.personalFunds) {
           for (final sub in const [
@@ -1291,55 +2436,183 @@ class FirestoreBackupRemoteDataSource {
                 doc.reference.collection(sub),
               );
               for (final s in subDocs) {
+                if (_onBeforePrune != null) {
+                  await _onBeforePrune(
+                    BackupCollectionCatalog.personalFunds,
+                    s.id,
+                  );
+                }
                 await s.reference.delete();
               }
-            } catch (_) {}
+            } catch (e) {
+              pruneErrors.add(
+                'Lỗi xóa subcollection "$sub" của quỹ "${doc.id}": $e',
+              );
+            }
           }
         }
         try {
+          if (_onBeforePrune != null) {
+            await _onBeforePrune(colKey, doc.id);
+          }
           await doc.reference.delete();
-        } catch (_) {}
+        } catch (e) {
+          pruneErrors.add('Lỗi xóa bản ghi cũ "$colKey/${doc.id}": $e');
+        }
       }
     }
 
-    for (final tx in existingTxs) {
-      if (incomingTxIdSet.contains(tx.id)) continue;
-      if (immutableVerifiedTxIds.contains(tx.id)) {
-        warnings.add(
-          'Đã giữ nguyên giao dịch ngân hàng xác thực "${tx.id}" (bất biến).',
-        );
-        continue;
-      }
-      try {
-        await _userCol(targetUserId, 'transactions').doc(tx.id).delete();
-      } catch (_) {
-        warnings.add(
-          'Không thể xóa giao dịch cũ "${tx.id}" do quy tắc sổ cái bất biến.',
-        );
-      }
-    }
-
-    for (final w in existingWallets) {
-      if (incomingWalletIdSet.contains(w.id)) continue;
-      if (verifiedProtectedWalletIds.contains(w.id)) {
+    if (scopedCollections.contains(BackupCollectionCatalog.transactions)) {
+      for (final tx in existingTxs) {
+        if (incomingTxIdSet.contains(tx.id)) continue;
+        if (immutableVerifiedTxIds.contains(tx.id)) {
+          warnings.add(
+            'Đã giữ nguyên giao dịch ngân hàng xác thực "${tx.id}" (bất biến).',
+          );
+          continue;
+        }
         try {
-          await _userCol(targetUserId, 'wallets').doc(w.id).update({
-            'isArchived': true,
-            'archivedByRestoreSessionId': importSessionId,
-            'updatedAt': Timestamp.fromDate(DateTime.now()),
-          });
-        } catch (_) {}
-        warnings.add(
-          'Đã giữ lại ví "${w.name}" (chuyển sang lưu trữ) vì còn giao dịch ngân hàng đã xác thực.',
-        );
-        continue;
-      }
-      try {
-        await _userCol(targetUserId, 'wallets').doc(w.id).delete();
-      } catch (_) {
-        warnings.add('Không thể xóa ví cũ "${w.name}".');
+          if (_onBeforePrune != null) {
+            await _onBeforePrune(BackupCollectionCatalog.transactions, tx.id);
+          }
+          await _userCol(targetUserId, 'transactions').doc(tx.id).delete();
+        } catch (e) {
+          pruneErrors.add('Lỗi xóa giao dịch cũ "${tx.id}": $e');
+        }
       }
     }
+
+    if (scopedCollections.contains(BackupCollectionCatalog.wallets)) {
+      for (final w in existingWallets) {
+        if (incomingWalletIdSet.contains(w.id)) continue;
+        if (verifiedProtectedWalletIds.contains(w.id)) {
+          try {
+            if (_onBeforePrune != null) {
+              await _onBeforePrune(BackupCollectionCatalog.wallets, w.id);
+            }
+            await _userCol(targetUserId, 'wallets').doc(w.id).update({
+              'isArchived': true,
+              'archivedByRestoreSessionId': importSessionId,
+              'updatedAt': Timestamp.fromDate(DateTime.now()),
+            });
+            warnings.add(
+              'Đã giữ lại ví "${w.name}" (chuyển sang lưu trữ) vì còn giao dịch ngân hàng đã xác thực.',
+            );
+          } catch (e) {
+            pruneErrors.add('Lỗi lưu trữ ví bảo vệ "${w.name}": $e');
+          }
+          continue;
+        }
+        try {
+          if (_onBeforePrune != null) {
+            await _onBeforePrune(BackupCollectionCatalog.wallets, w.id);
+          }
+          await _userCol(targetUserId, 'wallets').doc(w.id).delete();
+        } catch (e) {
+          pruneErrors.add('Lỗi xóa ví cũ "${w.name}": $e');
+        }
+      }
+    }
+  }
+
+  Future<void> _pruneSubcollectionKeepingSession({
+    required DocumentReference<Map<String, dynamic>> parentDocRef,
+    required String subName,
+    required String colKey,
+    required String importSessionId,
+    required List<String> pruneErrors,
+  }) async {
+    try {
+      final subDocs = await _fetchCollectionPaginated(
+        parentDocRef.collection(subName),
+      );
+      for (final s in subDocs) {
+        if (s.data()['lastRestoredSessionId'] == importSessionId) continue;
+        if (_onBeforePrune != null) {
+          await _onBeforePrune(colKey, s.id);
+        }
+        await s.reference.delete();
+      }
+    } catch (e) {
+      pruneErrors.add('Lỗi dọn subcollection "$colKey": $e');
+    }
+  }
+
+  Future<void> _upsertWalletMetadata({
+    required String userId,
+    required _IncomingWalletSpec spec,
+    required String lastRestoredSessionId,
+  }) async {
+    final docRef = _userCol(userId, 'wallets').doc(spec.targetId);
+    await docRef.update({
+      'name': spec.name,
+      'type': spec.type.name,
+      'bankCode': spec.bankCode,
+      'maskedAccount': spec.maskedAccount,
+      if (spec.creditLimitMinor != null)
+        'creditLimitMinor': spec.creditLimitMinor,
+      'isEstimatedBalance': spec.isEstimatedBalance,
+      'lastRestoredSessionId': lastRestoredSessionId,
+      'updatedAt': Timestamp.fromDate(DateTime.now()),
+    });
+  }
+
+  Future<TransactionEntity> _writeRestoredTransactionDirect({
+    required String targetUserId,
+    required _IncomingTxSpec tx,
+    required String? reversedByIdInPlan,
+    required int? walletBalanceSnapshot,
+    required String lastRestoredSessionId,
+  }) async {
+    final txRef = _userCol(targetUserId, 'transactions').doc(tx.targetId);
+    final now = DateTime.now();
+    final payload = TransactionModel.toFirestoreMap(
+      id: tx.targetId,
+      operationId: tx.targetId,
+      ownerId: targetUserId,
+      walletId: tx.mappedWalletId,
+      targetWalletId: tx.mappedTargetWalletId,
+      categoryId: tx.categoryId,
+      categoryName: tx.categoryName.trim().isEmpty
+          ? 'Chi tiêu khác'
+          : tx.categoryName.trim(),
+      kind: tx.kind,
+      direction: tx.direction,
+      amountMinor: tx.amountMinor,
+      merchant: tx.merchant,
+      note: tx.note,
+      occurredAt: tx.occurredAt,
+      sourceKind: tx.sourceKind,
+      verification: tx.verification,
+      verificationStatus: reversedByIdInPlan != null
+          ? LedgerVerificationStatuses.reversed
+          : (tx.verificationStatus ??
+                LedgerVerificationStatuses.fromVerification(tx.verification)),
+      crossSourceFingerprint:
+          tx.raw['crossSourceFingerprint']?.toString() ??
+          'restore_${tx.targetId}',
+      reversalOfId: tx.mappedReversalOfId,
+      reversedById: reversedByIdInPlan,
+      isVehicleMaintenanceHint: tx.isVehicleMaintenanceHint,
+      isRefund: tx.isRefund,
+      splitLines: tx.splitLines,
+      balanceAfterMinor: walletBalanceSnapshot ?? tx.balanceAfterMinor,
+      observedBalanceMinor: null,
+      walletName: tx.raw['walletName']?.toString(),
+      now: now,
+    );
+    payload['ledgerApplied'] = tx.ledgerApplied;
+    payload['lastRestoredSessionId'] = lastRestoredSessionId;
+    final rawMonthKey = tx.raw['monthKey']?.toString().trim();
+    if (rawMonthKey != null && rawMonthKey.isNotEmpty) {
+      payload['monthKey'] = rawMonthKey;
+    }
+    if (tx.isRecurringCandidate) {
+      payload['isRecurringCandidate'] = true;
+    }
+    await txRef.set(payload);
+    final snap = await txRef.get();
+    return TransactionModel.fromFirestore(snap).entity;
   }
 
   Future<WalletEntity> _createMissingWalletDeterministic({
@@ -1959,6 +3232,27 @@ class FirestoreBackupRemoteDataSource {
     });
   }
 
+  static const Set<String> _forbiddenRestoredKeys = <String>{
+    '__tsFields',
+    'password',
+    'pin',
+    'otp',
+    'apiToken',
+    'accessToken',
+    'refreshToken',
+    'webhookSecret',
+    'secretKey',
+    'privateKey',
+    'credentials',
+    'serverBankClaims',
+    'sepayToken',
+    'sepayApiKey',
+    'bearerToken',
+    'authToken',
+    'verifiedByBank',
+    'bankClaimSignature',
+  };
+
   Map<String, dynamic> _prepareFirestorePayload({
     required String colKey,
     required String targetUserId,
@@ -1976,7 +3270,7 @@ class FirestoreBackupRemoteDataSource {
 
     final payload = <String, dynamic>{};
     for (final entry in rawRow.entries) {
-      if (entry.key == '__tsFields') continue;
+      if (_forbiddenRestoredKeys.contains(entry.key)) continue;
       final val = entry.value;
       if (tsFields.contains(entry.key) && val is String && val.isNotEmpty) {
         final dt = DateTime.tryParse(val);
@@ -2252,14 +3546,6 @@ class FirestoreBackupRemoteDataSource {
         _ => TransactionVerification.userConfirmed,
       };
 
-  static TransactionSourceKind _parseSourceKind(String? raw) => switch (raw) {
-    'androidNotification' => TransactionSourceKind.androidNotification,
-    'csv' => TransactionSourceKind.csv,
-    'bankApi' => TransactionSourceKind.bankApi,
-    'bankWebhook' => TransactionSourceKind.bankWebhook,
-    _ => TransactionSourceKind.manual,
-  };
-
   static String _resolveDirection({
     required TransactionKind kind,
     String? rawDirection,
@@ -2420,4 +3706,56 @@ class _MutableStats {
     skippedCount: skippedCount,
     failedCount: failedCount,
   );
+}
+
+class _InternalRestorePlan {
+  final BackupRestorePlan plan;
+  final List<WalletEntity> existingWallets;
+  final Map<String, WalletEntity> existingWalletsById;
+  final List<TransactionEntity> existingTxs;
+  final Map<String, TransactionEntity> existingTxById;
+  final Map<String, Map<String, dynamic>> rawExistingTxById;
+  final Set<String> immutableVerifiedTxIds;
+  final Set<String> verifiedProtectedWalletIds;
+  final List<_IncomingWalletSpec> incomingWallets;
+  final List<_IncomingTxSpec> incomingTxs;
+  final Map<String, int> pendingDeltaByWallet;
+  final Map<String, int> reconciledBalanceByWallet;
+  final List<String> otherCollectionsOrder;
+  final String Function(String colKey, String origId, int index) mapDocId;
+  final String Function(String? origWalletId) resolveWalletId;
+  final bool strippedForgedClaims;
+
+  const _InternalRestorePlan({
+    required this.plan,
+    required this.existingWallets,
+    required this.existingWalletsById,
+    required this.existingTxs,
+    required this.existingTxById,
+    required this.rawExistingTxById,
+    required this.immutableVerifiedTxIds,
+    required this.verifiedProtectedWalletIds,
+    required this.incomingWallets,
+    required this.incomingTxs,
+    required this.pendingDeltaByWallet,
+    required this.reconciledBalanceByWallet,
+    required this.otherCollectionsOrder,
+    required this.mapDocId,
+    required this.resolveWalletId,
+    required this.strippedForgedClaims,
+  });
+}
+
+class _PreRestoreSnapshot {
+  final Map<String, Map<String, Map<String, dynamic>>> topLevel;
+  final Map<String, Map<String, Map<String, Map<String, dynamic>>>> vehicleSubs;
+  final Map<String, Map<String, Map<String, Map<String, dynamic>>>> fundSubs;
+  final String concurrencyToken;
+
+  const _PreRestoreSnapshot({
+    required this.topLevel,
+    required this.vehicleSubs,
+    required this.fundSubs,
+    required this.concurrencyToken,
+  });
 }

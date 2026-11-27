@@ -2,7 +2,9 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:crypto/crypto.dart';
+import 'package:crypto/crypto.dart' as crypto_pkg;
+import 'package:cryptography/cryptography.dart' as cryptography;
+import 'package:cryptography/dart.dart' as cryptography_dart;
 
 import '../../../../core/backup/lifeos_backup_restore_engine.dart';
 import '../../../../core/utils/csv_sanitizer.dart';
@@ -11,8 +13,8 @@ import 'aes_gcm_256.dart';
 import 'backup_isolate_runner.dart';
 
 /// Pure-Dart versioned (`v4`) backup archive serializer, PBKDF2-HMAC-SHA256 +
-/// NIST AES-256-GCM authenticated encryptor, and backward-compatible
-/// (`v1`/`v2`/`v3`/`v4`) validator.
+/// audited `package:cryptography` AES-256-GCM authenticated encryptor, and
+/// backward-compatible (`v1`/`v2`/`v3`/`v4`) validator.
 class BackupArchiveCodec {
   static const int currentSchemaVersion = 4;
   static const int currentFormatVersion = 4;
@@ -111,6 +113,27 @@ class BackupArchiveCodec {
     required String cipher,
   }) => '$format|$formatVersion|$schemaVersion|$kdf|$iterations|$cipher';
 
+  static cryptography.Pbkdf2 _buildPbkdf2({
+    required int iterations,
+    required bool insideBackgroundIsolate,
+  }) {
+    final base = cryptography.Pbkdf2(
+      macAlgorithm: cryptography.Hmac.sha256(),
+      iterations: iterations,
+      bits: 256,
+    );
+    if (insideBackgroundIsolate && base is cryptography_dart.DartPbkdf2) {
+      return cryptography_dart.DartPbkdf2(
+        macAlgorithm: cryptography.Hmac.sha256(),
+        iterations: iterations,
+        bits: 256,
+        pauseFrequency: 0,
+        pausePeriod: Duration.zero,
+      );
+    }
+    return base;
+  }
+
   Future<String> encodeArchiveAsync({
     required String ownerId,
     required Map<String, List<Map<String, dynamic>>> collections,
@@ -139,6 +162,16 @@ class BackupArchiveCodec {
     allowPlaintextExport: allowPlaintextExport,
   );
 
+  Future<BackupArchivePreview> decodeArchiveAsync(
+    String rawArchiveText, {
+    String? passphrase,
+  }) => previewAndValidateAsync(rawArchiveText, passphrase: passphrase);
+
+  BackupArchivePreview decodeArchive(
+    String rawArchiveText, {
+    String? passphrase,
+  }) => previewAndValidateSync(rawArchiveText, passphrase: passphrase);
+
   Future<String> createArchiveAsync({
     required String ownerId,
     required Map<String, List<Map<String, dynamic>>> collections,
@@ -164,12 +197,11 @@ class BackupArchiveCodec {
     };
     final codec = this;
     return runBackupCryptoTask(
-      () => codec.createArchiveSync(
+      () => codec._createEncryptedArchiveWithCryptography(
         ownerId: ownerId,
         collections: clonedCollections,
         passphrase: cleanPass,
         exportedAtOverride: exportedAtOverride,
-        allowPlaintextExport: allowPlaintextExport,
       ),
     );
   }
@@ -187,11 +219,130 @@ class BackupArchiveCodec {
     if (!isEncrypted) {
       return previewAndValidateSync(rawArchiveText, passphrase: passphrase);
     }
+    final format = rootDecoded['format']?.toString() ?? '';
     final codec = this;
+    if (format == magicEnvelopeV4) {
+      return runBackupCryptoTask(
+        () => codec._decodeV4ArchiveAsync(
+          Map<String, dynamic>.from(rootDecoded),
+          passphrase: passphrase,
+          insideBackgroundIsolate: true,
+        ),
+      );
+    }
     return runBackupCryptoTask(
       () =>
           codec.previewAndValidateSync(rawArchiveText, passphrase: passphrase),
     );
+  }
+
+  Future<String> _createEncryptedArchiveWithCryptography({
+    required String ownerId,
+    required Map<String, List<Map<String, dynamic>>> collections,
+    required String passphrase,
+    DateTime? exportedAtOverride,
+  }) async {
+    final canonicalData = _buildCanonicalPayloadData(
+      ownerId: ownerId,
+      collections: collections,
+      exportedAtOverride: exportedAtOverride,
+    );
+    final payloadJson = jsonEncode(canonicalData);
+    final payloadBytes = Uint8List.fromList(utf8.encode(payloadJson));
+    if (payloadBytes.length > maxArchiveBytes) {
+      throw const FormatException(
+        'Dữ liệu sao lưu vượt quá giới hạn tối đa 25 MB.',
+      );
+    }
+    final sha256Hex = crypto_pkg.sha256.convert(payloadBytes).toString();
+
+    final rng = math.Random.secure();
+    final salt = Uint8List.fromList(
+      List<int>.generate(16, (_) => rng.nextInt(256)),
+    );
+    final aesGcm = cryptography.AesGcm.with256bits();
+    final nonce = Uint8List.fromList(aesGcm.newNonce());
+    final aad = buildV4Aad(
+      format: magicEnvelopeV4,
+      formatVersion: currentFormatVersion,
+      schemaVersion: currentSchemaVersion,
+      kdf: kdfLabel,
+      iterations: encryptIterations,
+      cipher: cipherLabelV4,
+    );
+
+    final pbkdf2 = _buildPbkdf2(
+      iterations: encryptIterations,
+      insideBackgroundIsolate: true,
+    );
+    final derivedKey = await pbkdf2.deriveKey(
+      secretKey: cryptography.SecretKeyData(utf8.encode(passphrase)),
+      nonce: salt,
+    );
+    final secretBox = await aesGcm.encrypt(
+      payloadBytes,
+      secretKey: derivedKey,
+      nonce: nonce,
+      aad: utf8.encode(aad),
+    );
+
+    final encodedEncrypted = const JsonEncoder.withIndent('  ')
+        .convert(<String, dynamic>{
+          'format': magicEnvelopeV4,
+          'formatVersion': currentFormatVersion,
+          'schemaVersion': currentSchemaVersion,
+          'encrypted': true,
+          'kdf': kdfLabel,
+          'iterations': encryptIterations,
+          'cipher': cipherLabelV4,
+          'aad': aad,
+          'saltB64': base64Encode(salt),
+          'nonceB64': base64Encode(secretBox.nonce),
+          'tagB64': base64Encode(secretBox.mac.bytes),
+          'ciphertextB64': base64Encode(secretBox.cipherText),
+          'plaintextSha256': sha256Hex,
+        });
+    _enforceMaxArchiveBytes(encodedEncrypted);
+    return encodedEncrypted;
+  }
+
+  Map<String, dynamic> _buildCanonicalPayloadData({
+    required String ownerId,
+    required Map<String, List<Map<String, dynamic>>> collections,
+    DateTime? exportedAtOverride,
+  }) {
+    final exportedAt = (exportedAtOverride ?? DateTime.now()).toUtc();
+    final canonicalCollections = <String, dynamic>{};
+
+    // Preserve ONLY collections explicitly present in `collections` so partial
+    // backups never masquerade as full wipes of omitted collections.
+    for (final key in BackupCollectionCatalog.allKeys) {
+      final list = collections[key];
+      if (list != null) {
+        canonicalCollections[key] = list
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+      }
+    }
+    for (final entry in collections.entries) {
+      if (!canonicalCollections.containsKey(entry.key)) {
+        canonicalCollections[entry.key] = entry.value
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+      }
+    }
+
+    final isFullOwnerBackup = BackupCollectionCatalog.allKeys.every(
+      canonicalCollections.containsKey,
+    );
+    return <String, dynamic>{
+      'schemaVersion': currentSchemaVersion,
+      'ownerId': ownerId,
+      'exportedAtUtc': exportedAt.toIso8601String(),
+      'archiveKind': isFullOwnerBackup ? 'full_owner_backup' : 'partial_backup',
+      'limitations': BackupCollectionCatalog.defaultLimitationsVi,
+      'collections': canonicalCollections,
+    };
   }
 
   String createArchiveSync({
@@ -208,31 +359,11 @@ class BackupArchiveCodec {
       );
     }
 
-    final exportedAt = (exportedAtOverride ?? DateTime.now()).toUtc();
-    final canonicalCollections = <String, dynamic>{};
-
-    for (final key in BackupCollectionCatalog.allKeys) {
-      final list = collections[key];
-      canonicalCollections[key] = list != null
-          ? list.map((m) => Map<String, dynamic>.from(m)).toList()
-          : <Map<String, dynamic>>[];
-    }
-    for (final entry in collections.entries) {
-      if (!canonicalCollections.containsKey(entry.key)) {
-        canonicalCollections[entry.key] = entry.value
-            .map((m) => Map<String, dynamic>.from(m))
-            .toList();
-      }
-    }
-
-    final canonicalData = <String, dynamic>{
-      'schemaVersion': currentSchemaVersion,
-      'ownerId': ownerId,
-      'exportedAtUtc': exportedAt.toIso8601String(),
-      'archiveKind': 'full_owner_backup',
-      'limitations': BackupCollectionCatalog.defaultLimitationsVi,
-      'collections': canonicalCollections,
-    };
+    final canonicalData = _buildCanonicalPayloadData(
+      ownerId: ownerId,
+      collections: collections,
+      exportedAtOverride: exportedAtOverride,
+    );
     final payloadJson = jsonEncode(canonicalData);
     final payloadBytes = utf8.encode(payloadJson);
     if (payloadBytes.length > maxArchiveBytes) {
@@ -240,7 +371,7 @@ class BackupArchiveCodec {
         'Dữ liệu sao lưu vượt quá giới hạn tối đa 25 MB.',
       );
     }
-    final sha256Hex = sha256.convert(payloadBytes).toString();
+    final sha256Hex = crypto_pkg.sha256.convert(payloadBytes).toString();
 
     if (cleanPass.isEmpty) {
       final encodedPlain = const JsonEncoder.withIndent('  ')
@@ -257,7 +388,7 @@ class BackupArchiveCodec {
       return encodedPlain;
     }
 
-    final encryptedPack = _encryptV4AesGcmPayload(
+    final encryptedPack = _encryptV4AesGcmPayloadSync(
       plainBytes: Uint8List.fromList(payloadBytes),
       passphrase: cleanPass,
       iterations: encryptIterations,
@@ -295,7 +426,7 @@ class BackupArchiveCodec {
     final format = root['format']?.toString() ?? '';
 
     if (format == magicEnvelopeV4) {
-      return _decodeV4Archive(root, passphrase: passphrase);
+      return _decodeV4ArchiveSync(root, passphrase: passphrase);
     }
 
     if (format == magicEnvelopeV3) {
@@ -314,6 +445,38 @@ class BackupArchiveCodec {
           legacy.collections[key] ?? const <Map<String, dynamic>>[],
         ),
     };
+
+    final legacyPresentKeys = <String>{};
+    if (format == LifeOsBackupRestoreEngine.magicEnvelope) {
+      if (root['encrypted'] == true) {
+        // v2 archives export coreKeys.
+        legacyPresentKeys.addAll(BackupCollectionCatalog.coreKeys);
+      } else if (root['payload'] is Map &&
+          (root['payload'] as Map)['collections'] is Map) {
+        final cols = (root['payload'] as Map)['collections'] as Map;
+        legacyPresentKeys.addAll(cols.keys.map((k) => k.toString()));
+      } else {
+        legacyPresentKeys.addAll(BackupCollectionCatalog.coreKeys);
+      }
+    } else {
+      if (root['collections'] is Map) {
+        legacyPresentKeys.addAll(
+          (root['collections'] as Map).keys.map((k) => k.toString()),
+        );
+      } else {
+        for (final key in BackupCollectionCatalog.allKeys) {
+          if (root.containsKey(key)) {
+            legacyPresentKeys.add(key);
+          }
+        }
+        if (root.containsKey('privateEvents')) {
+          legacyPresentKeys.add(BackupCollectionCatalog.events);
+        }
+        if (root.containsKey('bankAccounts')) {
+          legacyPresentKeys.add(BackupCollectionCatalog.bankAccounts);
+        }
+      }
+    }
 
     if (root['encrypted'] != true &&
         format != LifeOsBackupRestoreEngine.magicEnvelope) {
@@ -337,7 +500,7 @@ class BackupArchiveCodec {
       }
     }
 
-    final legacyPayloadSha = sha256
+    final legacyPayloadSha = crypto_pkg.sha256
         .convert(utf8.encode(jsonEncode(normalizedCols)))
         .toString();
 
@@ -357,6 +520,7 @@ class BackupArchiveCodec {
       isLegacyFormat: true,
       archiveSha256: legacyPayloadSha,
       collections: normalizedCols,
+      presentCollectionKeys: legacyPresentKeys,
       warnings: warnings,
     );
   }
@@ -392,10 +556,108 @@ class BackupArchiveCodec {
     }
   }
 
-  BackupArchivePreview _decodeV4Archive(
+  ({
+    int headerSchemaVer,
+    String cleanPass,
+    int iterations,
+    String expectedAad,
+    Uint8List salt,
+    Uint8List nonce,
+    Uint8List tag,
+    Uint8List ciphertext,
+    String expectedSha,
+  })
+  _parseAndValidateV4EncryptedHeader(
     Map<String, dynamic> root, {
+    required int headerSchemaVer,
     String? passphrase,
   }) {
+    final cleanPass = (passphrase ?? '').trim();
+    if (cleanPass.isEmpty) {
+      throw const FormatException(
+        'Bản sao lưu được mã hóa — vui lòng nhập mật khẩu giải mã.',
+      );
+    }
+    final kdf = (root['kdf'] ?? '').toString();
+    if (kdf != kdfLabel) {
+      throw FormatException(
+        'Thuật toán KDF không được hỗ trợ cho bản sao lưu v4: $kdf.',
+      );
+    }
+    final cipher = (root['cipher'] ?? '').toString();
+    if (cipher != cipherLabelV4) {
+      throw FormatException(
+        'Thuật toán mã hóa không được hỗ trợ cho bản sao lưu v4: $cipher.',
+      );
+    }
+    final rawIter = root['iterations'];
+    if (rawIter is! num || !rawIter.isFinite || rawIter != rawIter.toInt()) {
+      throw const FormatException(
+        'Thiếu hoặc sai số vòng lặp KDF trong tệp sao lưu v4.',
+      );
+    }
+    final iterations = rawIter.toInt();
+    if (iterations < minDecodeIterations || iterations > maxDecodeIterations) {
+      throw FormatException(
+        'Số vòng lặp KDF ($iterations) nằm ngoài ngưỡng an toàn ($minDecodeIterations..$maxDecodeIterations).',
+      );
+    }
+
+    final expectedAad = buildV4Aad(
+      format: magicEnvelopeV4,
+      formatVersion: currentFormatVersion,
+      schemaVersion: headerSchemaVer,
+      kdf: kdf,
+      iterations: iterations,
+      cipher: cipher,
+    );
+    if (root.containsKey('aad') && root['aad']?.toString() != expectedAad) {
+      throw const FormatException(
+        'Thông tin AAD trên tiêu đề tệp sao lưu không khớp — từ chối giải mã.',
+      );
+    }
+
+    late final Uint8List salt;
+    late final Uint8List nonce;
+    late final Uint8List tag;
+    late final Uint8List ciphertext;
+    try {
+      salt = base64Decode((root['saltB64'] ?? '').toString());
+      nonce = base64Decode((root['nonceB64'] ?? '').toString());
+      tag = base64Decode((root['tagB64'] ?? '').toString());
+      ciphertext = base64Decode((root['ciphertextB64'] ?? '').toString());
+    } on FormatException {
+      throw const FormatException(
+        'Cấu trúc mã hóa Base64 không hợp lệ hoặc tệp bị hỏng.',
+      );
+    }
+    if (salt.length != 16 ||
+        nonce.length != Aes256Gcm.recommendedNonceLengthBytes ||
+        tag.length != Aes256Gcm.tagLengthBytes) {
+      throw const FormatException(
+        'Tham số mã hóa AES-256-GCM không hợp lệ hoặc tệp bị cắt xén.',
+      );
+    }
+    if (ciphertext.length > maxArchiveBytes) {
+      throw const FormatException(
+        'Kích thước dữ liệu giải mã vượt quá giới hạn 25 MB.',
+      );
+    }
+    final expectedSha = (root['plaintextSha256'] ?? '').toString();
+    return (
+      headerSchemaVer: headerSchemaVer,
+      cleanPass: cleanPass,
+      iterations: iterations,
+      expectedAad: expectedAad,
+      salt: salt,
+      nonce: nonce,
+      tag: tag,
+      ciphertext: ciphertext,
+      expectedSha: expectedSha,
+    );
+  }
+
+  int _validateV4HeaderVersions(Map<String, dynamic> root) {
     final rawFormatVer = root['formatVersion'];
     if (rawFormatVer is! num ||
         !rawFormatVer.isFinite ||
@@ -412,104 +674,109 @@ class BackupArchiveCodec {
         'Phiên bản schema header v4 không hợp lệ: $rawHeaderSchemaVer.',
       );
     }
-    final headerSchemaVer = rawHeaderSchemaVer.toInt();
+    return rawHeaderSchemaVer.toInt();
+  }
 
+  Future<BackupArchivePreview> _decodeV4ArchiveAsync(
+    Map<String, dynamic> root, {
+    String? passphrase,
+    bool insideBackgroundIsolate = false,
+  }) async {
+    final headerSchemaVer = _validateV4HeaderVersions(root);
+    if (root['encrypted'] != true) {
+      return _decodeV4ArchiveSync(root, passphrase: passphrase);
+    }
+
+    final hdr = _parseAndValidateV4EncryptedHeader(
+      root,
+      headerSchemaVer: headerSchemaVer,
+      passphrase: passphrase,
+    );
+
+    final pbkdf2 = _buildPbkdf2(
+      iterations: hdr.iterations,
+      insideBackgroundIsolate: insideBackgroundIsolate,
+    );
+    final derivedKey = await pbkdf2.deriveKey(
+      secretKey: cryptography.SecretKeyData(utf8.encode(hdr.cleanPass)),
+      nonce: hdr.salt,
+    );
+
+    final aesGcm = cryptography.AesGcm.with256bits();
+    late final List<int> plainBytes;
+    try {
+      plainBytes = await aesGcm.decrypt(
+        cryptography.SecretBox(
+          hdr.ciphertext,
+          nonce: hdr.nonce,
+          mac: cryptography.Mac(hdr.tag),
+        ),
+        secretKey: derivedKey,
+        aad: utf8.encode(hdr.expectedAad),
+      );
+    } on cryptography.SecretBoxAuthenticationError {
+      throw const FormatException(
+        'Xác thực AEAD AES-256-GCM thất bại (sai mật khẩu hoặc tệp bị chỉnh sửa).',
+      );
+    }
+
+    final actualSha = crypto_pkg.sha256.convert(plainBytes).toString();
+    if (hdr.expectedSha.isEmpty || hdr.expectedSha != actualSha) {
+      throw const FormatException(
+        'Checksum SHA-256 sau giải mã không khớp — tệp bị hỏng.',
+      );
+    }
+    final decoded = jsonDecode(utf8.decode(plainBytes));
+    if (decoded is! Map) {
+      throw const FormatException('Dữ liệu sao lưu sau giải mã không hợp lệ.');
+    }
+    final payloadMap = Map<String, dynamic>.from(decoded);
+    if ((payloadMap['schemaVersion'] as num?)?.toInt() != headerSchemaVer) {
+      throw const FormatException(
+        'Phiên bản schema bên trong payload không khớp tiêu đề tệp sao lưu.',
+      );
+    }
+
+    return _buildPreviewFromPayload(
+      payloadMap: payloadMap,
+      sha256Hex: actualSha,
+      isEncrypted: true,
+      isLegacyFormat: false,
+    );
+  }
+
+  BackupArchivePreview _decodeV4ArchiveSync(
+    Map<String, dynamic> root, {
+    String? passphrase,
+  }) {
+    final headerSchemaVer = _validateV4HeaderVersions(root);
     final isEncrypted = root['encrypted'] == true;
     late final Map<String, dynamic> payloadMap;
     late final String sha256Hex;
     final warnings = <String>[];
 
     if (isEncrypted) {
-      final cleanPass = (passphrase ?? '').trim();
-      if (cleanPass.isEmpty) {
-        throw const FormatException(
-          'Bản sao lưu được mã hóa — vui lòng nhập mật khẩu giải mã.',
-        );
-      }
-      final kdf = (root['kdf'] ?? '').toString();
-      if (kdf != kdfLabel) {
-        throw FormatException(
-          'Thuật toán KDF không được hỗ trợ cho bản sao lưu v4: $kdf.',
-        );
-      }
-      final cipher = (root['cipher'] ?? '').toString();
-      if (cipher != cipherLabelV4) {
-        throw FormatException(
-          'Thuật toán mã hóa không được hỗ trợ cho bản sao lưu v4: $cipher.',
-        );
-      }
-      final rawIter = root['iterations'];
-      if (rawIter is! num || !rawIter.isFinite || rawIter != rawIter.toInt()) {
-        throw const FormatException(
-          'Thiếu hoặc sai số vòng lặp KDF trong tệp sao lưu v4.',
-        );
-      }
-      final iterations = rawIter.toInt();
-      if (iterations < minDecodeIterations ||
-          iterations > maxDecodeIterations) {
-        throw FormatException(
-          'Số vòng lặp KDF ($iterations) nằm ngoài ngưỡng an toàn ($minDecodeIterations..$maxDecodeIterations).',
-        );
-      }
-
-      final expectedAad = buildV4Aad(
-        format: magicEnvelopeV4,
-        formatVersion: currentFormatVersion,
-        schemaVersion: headerSchemaVer,
-        kdf: kdf,
-        iterations: iterations,
-        cipher: cipher,
+      final hdr = _parseAndValidateV4EncryptedHeader(
+        root,
+        headerSchemaVer: headerSchemaVer,
+        passphrase: passphrase,
       );
-      if (root.containsKey('aad') && root['aad']?.toString() != expectedAad) {
-        throw const FormatException(
-          'Thông tin AAD trên tiêu đề tệp sao lưu không khớp — từ chối giải mã.',
-        );
-      }
-
-      late final Uint8List salt;
-      late final Uint8List nonce;
-      late final Uint8List tag;
-      late final Uint8List ciphertext;
-      try {
-        salt = base64Decode((root['saltB64'] ?? '').toString());
-        nonce = base64Decode((root['nonceB64'] ?? '').toString());
-        tag = base64Decode((root['tagB64'] ?? '').toString());
-        ciphertext = base64Decode((root['ciphertextB64'] ?? '').toString());
-      } on FormatException {
-        throw const FormatException(
-          'Cấu trúc mã hóa Base64 không hợp lệ hoặc tệp bị hỏng.',
-        );
-      }
-      if (salt.length != 16 ||
-          nonce.length != Aes256Gcm.recommendedNonceLengthBytes ||
-          tag.length != Aes256Gcm.tagLengthBytes) {
-        throw const FormatException(
-          'Tham số mã hóa AES-256-GCM không hợp lệ hoặc tệp bị cắt xén.',
-        );
-      }
-      if (ciphertext.length > maxArchiveBytes) {
-        throw const FormatException(
-          'Kích thước dữ liệu giải mã vượt quá giới hạn 25 MB.',
-        );
-      }
-
       final key = pbkdf2HmacSha256(
-        passwordBytes: utf8.encode(cleanPass),
-        salt: salt,
-        iterations: iterations,
+        passwordBytes: utf8.encode(hdr.cleanPass),
+        salt: hdr.salt,
+        iterations: hdr.iterations,
         dkLen: Aes256Gcm.keyLengthBytes,
       );
       final plainBytes = Aes256Gcm.decrypt(
         key: key,
-        nonce: nonce,
-        ciphertext: ciphertext,
-        tag: tag,
-        aad: Uint8List.fromList(utf8.encode(expectedAad)),
+        nonce: hdr.nonce,
+        ciphertext: hdr.ciphertext,
+        tag: hdr.tag,
+        aad: Uint8List.fromList(utf8.encode(hdr.expectedAad)),
       );
 
-      final expectedSha = (root['plaintextSha256'] ?? '').toString();
-      final actualSha = sha256.convert(plainBytes).toString();
-      if (expectedSha.isEmpty || expectedSha != actualSha) {
+      final actualSha = crypto_pkg.sha256.convert(plainBytes).toString();
+      if (hdr.expectedSha.isEmpty || hdr.expectedSha != actualSha) {
         throw const FormatException(
           'Checksum SHA-256 sau giải mã không khớp — tệp bị hỏng.',
         );
@@ -534,7 +801,7 @@ class BackupArchiveCodec {
       }
       final mapPayload = Map<String, dynamic>.from(rawPayload);
       final expectedSha = (root['sha256'] ?? '').toString();
-      final actualSha = sha256
+      final actualSha = crypto_pkg.sha256
           .convert(utf8.encode(jsonEncode(mapPayload)))
           .toString();
       if (expectedSha.isEmpty || expectedSha != actualSha) {
@@ -626,7 +893,7 @@ class BackupArchiveCodec {
         iterations: iterations,
       );
       final expectedSha = (root['plaintextSha256'] ?? '').toString();
-      final actualSha = sha256.convert(plainBytes).toString();
+      final actualSha = crypto_pkg.sha256.convert(plainBytes).toString();
       if (expectedSha.isEmpty || expectedSha != actualSha) {
         throw const FormatException(
           'Checksum SHA-256 sau giải mã không khớp — tệp bị hỏng.',
@@ -647,7 +914,7 @@ class BackupArchiveCodec {
       }
       final mapPayload = Map<String, dynamic>.from(rawPayload);
       final expectedSha = (root['sha256'] ?? '').toString();
-      final actualSha = sha256
+      final actualSha = crypto_pkg.sha256
           .convert(utf8.encode(jsonEncode(mapPayload)))
           .toString();
       if (expectedSha.isEmpty || expectedSha != actualSha) {
@@ -691,6 +958,9 @@ class BackupArchiveCodec {
         ? Map<String, dynamic>.from(payloadMap['collections'] as Map)
         : const <String, dynamic>{};
 
+    final presentKeys = <String>{
+      for (final key in rawCols.keys) key.toString(),
+    };
     final collections = <String, List<Map<String, dynamic>>>{};
     for (final key in BackupCollectionCatalog.allKeys) {
       collections[key] = _readMapList(rawCols[key]);
@@ -727,6 +997,7 @@ class BackupArchiveCodec {
       isLegacyFormat: isLegacyFormat,
       archiveSha256: sha256Hex,
       collections: collections,
+      presentCollectionKeys: presentKeys,
       warnings: warnings,
       limitationsVi: limitations.isEmpty
           ? BackupCollectionCatalog.defaultLimitationsVi
@@ -787,40 +1058,57 @@ class BackupArchiveCodec {
   }
 
   static String computeArchiveSha256(String archiveContent) =>
-      sha256.convert(utf8.encode(archiveContent)).toString();
+      crypto_pkg.sha256.convert(utf8.encode(archiveContent)).toString();
 
-  /// RFC 2898 / NIST SP 800-132 PBKDF2-HMAC-SHA256 key derivation.
+  /// RFC 2898 / NIST SP 800-132 PBKDF2-HMAC-SHA256 key derivation backed by
+  /// `package:cryptography`'s `Hmac.sha256().toSync()`.
   static Uint8List pbkdf2HmacSha256({
     required List<int> passwordBytes,
     required List<int> salt,
     required int iterations,
     int dkLen = 32,
   }) {
-    final hmac = Hmac(sha256, passwordBytes);
-    final numBlocks = (dkLen + 31) ~/ 32;
-    final out = Uint8List(dkLen);
-    final blockInput = Uint8List(salt.length + 4);
-    blockInput.setAll(0, salt);
+    final macAlgorithm = cryptography.Hmac.sha256().toSync();
+    final secretKeyData = cryptography.SecretKeyData(passwordBytes);
+    final macSink = macAlgorithm.newMacSinkSync(secretKeyData: secretKeyData);
+    try {
+      final numBlocks = (dkLen + 31) ~/ 32;
+      final out = Uint8List(dkLen);
+      final blockInput = Uint8List(salt.length + 4);
+      blockInput.setAll(0, salt);
 
-    for (var blockIdx = 1; blockIdx <= numBlocks; blockIdx++) {
-      blockInput[salt.length] = (blockIdx >> 24) & 0xFF;
-      blockInput[salt.length + 1] = (blockIdx >> 16) & 0xFF;
-      blockInput[salt.length + 2] = (blockIdx >> 8) & 0xFF;
-      blockInput[salt.length + 3] = blockIdx & 0xFF;
+      for (var blockIdx = 1; blockIdx <= numBlocks; blockIdx++) {
+        blockInput[salt.length] = (blockIdx >> 24) & 0xFF;
+        blockInput[salt.length + 1] = (blockIdx >> 16) & 0xFF;
+        blockInput[salt.length + 2] = (blockIdx >> 8) & 0xFF;
+        blockInput[salt.length + 3] = blockIdx & 0xFF;
 
-      var u = hmac.convert(blockInput).bytes;
-      final t = Uint8List.fromList(u);
-      for (var i = 1; i < iterations; i++) {
-        u = hmac.convert(u).bytes;
-        for (var j = 0; j < 32; j++) {
-          t[j] ^= u[j];
+        macSink.initializeSync(secretKey: secretKeyData, nonce: const <int>[]);
+        macSink.addSlice(blockInput, 0, blockInput.length, true);
+        final first = Uint8List.fromList(macSink.macBytes);
+        final t = Uint8List.fromList(first);
+        final previous = Uint8List.fromList(first);
+
+        for (var i = 1; i < iterations; i++) {
+          macSink.initializeSync(
+            secretKey: secretKeyData,
+            nonce: const <int>[],
+          );
+          macSink.addSlice(previous, 0, previous.length, true);
+          final u = macSink.macBytes;
+          for (var j = 0; j < 32; j++) {
+            t[j] ^= u[j];
+            previous[j] = u[j];
+          }
         }
+        final offset = (blockIdx - 1) * 32;
+        final toCopy = math.min(32, dkLen - offset);
+        out.setRange(offset, offset + toCopy, t);
       }
-      final offset = (blockIdx - 1) * 32;
-      final toCopy = math.min(32, dkLen - offset);
-      out.setRange(offset, offset + toCopy, t);
+      return out;
+    } finally {
+      macSink.close();
     }
-    return out;
   }
 
   static ({
@@ -830,7 +1118,7 @@ class BackupArchiveCodec {
     Uint8List ciphertext,
     Uint8List tag,
   })
-  _encryptV4AesGcmPayload({
+  _encryptV4AesGcmPayloadSync({
     required Uint8List plainBytes,
     required String passphrase,
     required int iterations,
@@ -840,10 +1128,7 @@ class BackupArchiveCodec {
       List<int>.generate(16, (_) => rng.nextInt(256)),
     );
     final nonce = Uint8List.fromList(
-      List<int>.generate(
-        Aes256Gcm.recommendedNonceLengthBytes,
-        (_) => rng.nextInt(256),
-      ),
+      cryptography.AesGcm.with256bits().newNonce(),
     );
     final aad = buildV4Aad(
       format: magicEnvelopeV4,
@@ -886,12 +1171,13 @@ class BackupArchiveCodec {
     required int iterations,
   }) {
     final keys = _deriveLegacyV3EncAndMacKeys(passphrase, salt, iterations);
-    final actualMac = Hmac(sha256, keys.macKey).convert(<int>[
-      ..._buildLegacyV3MacContextPrefix(iterations),
-      ...salt,
-      ...nonce,
-      ...ciphertext,
-    ]).bytes;
+    final actualMac =
+        crypto_pkg.Hmac(crypto_pkg.sha256, keys.macKey).convert(<int>[
+          ..._buildLegacyV3MacContextPrefix(iterations),
+          ...salt,
+          ...nonce,
+          ...ciphertext,
+        ]).bytes;
     if (actualMac.length != expectedMac.length) {
       throw const FormatException(
         'Mật khẩu giải mã không đúng hoặc tệp bị sửa đổi.',
@@ -920,7 +1206,7 @@ class BackupArchiveCodec {
       iterations: iterations,
       dkLen: 32,
     );
-    final expand = Hmac(sha256, masterKey);
+    final expand = crypto_pkg.Hmac(crypto_pkg.sha256, masterKey);
     final encKey = expand.convert(const <int>[..._hkdfEncInfo, 0x01]).bytes;
     final macKey = expand.convert(const <int>[..._hkdfMacInfo, 0x01]).bytes;
     return (encKey: encKey, macKey: macKey);
@@ -932,7 +1218,7 @@ class BackupArchiveCodec {
     Uint8List nonce,
   ) {
     final out = Uint8List(input.length);
-    final hmac = Hmac(sha256, encKey);
+    final hmac = crypto_pkg.Hmac(crypto_pkg.sha256, encKey);
     var counter = 0;
     var offset = 0;
     while (offset < input.length) {

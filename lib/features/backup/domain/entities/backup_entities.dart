@@ -209,6 +209,7 @@ class BackupArchivePreview extends Equatable {
   final bool isLegacyFormat;
   final String archiveSha256;
   final Map<String, List<Map<String, dynamic>>> collections;
+  final Set<String>? presentCollectionKeys;
   final List<String> warnings;
   final List<String> limitationsVi;
 
@@ -221,9 +222,16 @@ class BackupArchivePreview extends Equatable {
     this.isLegacyFormat = false,
     required this.archiveSha256,
     required this.collections,
+    this.presentCollectionKeys,
     this.warnings = const <String>[],
     this.limitationsVi = BackupCollectionCatalog.defaultLimitationsVi,
   });
+
+  /// Returns only the collection keys explicitly present in the archive.
+  /// Partial/legacy archives omit collections they did not export, preventing
+  /// `replaceConfirmed` mode from wiping omitted live collections.
+  Set<String> get scopedCollectionKeys =>
+      presentCollectionKeys ?? collections.keys.toSet();
 
   int countOf(String key) => (collections[key] ?? const []).length;
 
@@ -263,6 +271,7 @@ class BackupArchivePreview extends Equatable {
     isLegacyFormat,
     archiveSha256,
     collections,
+    presentCollectionKeys,
     warnings,
     limitationsVi,
   ];
@@ -356,6 +365,10 @@ class BackupRestoreExecutionReport extends Equatable {
   final List<String> failureMessages;
   final List<String> warnings;
   final List<String> detailsVi;
+  final bool rolledBack;
+  final bool rollbackSucceeded;
+  final List<String> pruneErrors;
+  final String? checkpointStatus;
 
   const BackupRestoreExecutionReport({
     required this.mode,
@@ -369,13 +382,21 @@ class BackupRestoreExecutionReport extends Equatable {
     this.failureMessages = const <String>[],
     this.warnings = const <String>[],
     required this.detailsVi,
+    this.rolledBack = false,
+    this.rollbackSucceeded = true,
+    this.pruneErrors = const <String>[],
+    this.checkpointStatus,
   });
 
   bool get hasBalanceMismatches => walletBalanceChecks.any((w) => !w.matched);
 
-  bool get isPartialFailure => failedCount > 0;
+  bool get isPartialFailure => failedCount > 0 || pruneErrors.isNotEmpty;
 
-  bool get isCleanSuccess => !isPartialFailure && !hasBalanceMismatches;
+  bool get isCleanSuccess =>
+      !isPartialFailure &&
+      !hasBalanceMismatches &&
+      pruneErrors.isEmpty &&
+      !rolledBack;
 
   @override
   List<Object?> get props => [
@@ -390,5 +411,9 @@ class BackupRestoreExecutionReport extends Equatable {
     failureMessages,
     warnings,
     detailsVi,
+    rolledBack,
+    rollbackSucceeded,
+    pruneErrors,
+    checkpointStatus,
   ];
 }
