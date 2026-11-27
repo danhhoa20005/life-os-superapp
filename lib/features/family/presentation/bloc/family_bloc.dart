@@ -554,8 +554,12 @@ class FamilyBloc extends Bloc<FamilyEvent, FamilyState> {
                 (list.isNotEmpty ? list.first.id : null);
             final isChangingFamily =
                 chosenId != null && chosenId != state.selectedFamilyId;
+            final lostAllFamilies =
+                list.isEmpty && state.selectedFamilyId != null;
             if (isChangingFamily) {
               add(FamilyShoppingWatchRequested(chosenId));
+            } else if (lostAllFamilies) {
+              add(const FamilyShoppingWatchRequested(''));
             }
             final shouldClearOldLists = list.isEmpty || isChangingFamily;
             return state.copyWith(
@@ -563,6 +567,8 @@ class FamilyBloc extends Bloc<FamilyEvent, FamilyState> {
               families: list,
               selectedFamilyId: chosenId,
               clearSelectedFamily: list.isEmpty,
+              clearLatestInviteCode: shouldClearOldLists,
+              clearPreviewedInvite: list.isEmpty,
               shoppingItems: shouldClearOldLists
                   ? const []
                   : state.shoppingItems,
@@ -584,6 +590,22 @@ class FamilyBloc extends Bloc<FamilyEvent, FamilyState> {
     FamilyShoppingWatchRequested event,
     Emitter<FamilyState> emit,
   ) async {
+    if (event.familyId.trim().isEmpty) {
+      add(const FamilySettlementRequestsWatchRequested(''));
+      emit(
+        state.copyWith(
+          clearSelectedFamily: true,
+          isLoading: false,
+          shoppingItems: const [],
+          sharedBills: const [],
+          settlements: const [],
+          settlementRequests: const [],
+          clearLatestInviteCode: true,
+          clearPreviewedInvite: true,
+        ),
+      );
+      return;
+    }
     final isSwitchingFamily = state.selectedFamilyId != event.familyId;
     emit(
       state.copyWith(
@@ -647,6 +669,9 @@ class FamilyBloc extends Bloc<FamilyEvent, FamilyState> {
     FamilySettlementRequestsWatchRequested event,
     Emitter<FamilyState> emit,
   ) async {
+    if (event.familyId.trim().isEmpty) {
+      return;
+    }
     late final Stream<Result<List<SettlementRequestEntity>>> stream;
     try {
       stream = _repository.watchSettlementRequests(event.familyId);
@@ -899,20 +924,22 @@ class FamilyBloc extends Bloc<FamilyEvent, FamilyState> {
       userId: event.userId,
       familyId: event.familyId,
     );
-    res.fold(
-      (f) => emit(state.copyWith(isSubmitting: false, failure: f)),
-      (_) => emit(
+    res.fold((f) => emit(state.copyWith(isSubmitting: false, failure: f)), (_) {
+      add(const FamilyShoppingWatchRequested(''));
+      emit(
         state.copyWith(
           isSubmitting: false,
           clearSelectedFamily: true,
+          clearLatestInviteCode: true,
+          clearPreviewedInvite: true,
           shoppingItems: const [],
           sharedBills: const [],
           settlements: const [],
           settlementRequests: const [],
           message: 'Đã rời nhóm và thu hồi quyền chia sẻ.',
         ),
-      ),
-    );
+      );
+    });
   }
 
   Future<void> _onAddShoppingItem(

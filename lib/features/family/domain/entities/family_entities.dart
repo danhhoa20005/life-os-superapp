@@ -1,6 +1,8 @@
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 import 'package:equatable/equatable.dart';
+
 import '../../../../core/security/bank_notification_parser.dart';
 
 enum HouseholdRole {
@@ -176,7 +178,10 @@ class FamilyPendingInviteEntity extends Equatable {
   }) : inviteId = inviteId ?? inviteCode,
        inviteKind =
            inviteKind ??
-           ((intendedRecipientHash != null && intendedRecipientHash != '')
+           (((inviteeUid != null && inviteeUid != '') ||
+                   (inviteeEmail != null && inviteeEmail != '') ||
+                   (intendedRecipientHash != null &&
+                       intendedRecipientHash != ''))
                ? InviteKind.targeted
                : (maxUses > 1 ? InviteKind.reusableGroup : InviteKind.oneTime)),
        status =
@@ -197,8 +202,7 @@ class FamilyPendingInviteEntity extends Equatable {
       (inviteeUid != null && inviteeUid!.trim().isNotEmpty) ||
       (inviteeEmail != null && inviteeEmail!.trim().isNotEmpty) ||
       (intendedRecipientHash != null &&
-          intendedRecipientHash!.trim().isNotEmpty) ||
-      isTargetedInvite;
+          intendedRecipientHash!.trim().isNotEmpty);
 
   bool get hasRemainingUses => usedCount < maxUses;
 
@@ -343,17 +347,27 @@ class FamilyEntity extends Equatable {
     required this.createdAt,
   });
 
+  bool isMember(String userId) =>
+      memberIds.contains(userId) || members.any((m) => m.userId == userId);
+
   HouseholdRole roleOf(String userId) {
     final m = members.where((e) => e.userId == userId).firstOrNull;
     return m?.role ?? HouseholdRole.member;
   }
 
   bool isManager(String userId) {
+    if (!isMember(userId)) return false;
     final r = roleOf(userId);
     return r == HouseholdRole.owner || r == HouseholdRole.admin;
   }
 
-  bool isOwnerUser(String userId) => roleOf(userId) == HouseholdRole.owner;
+  bool isOwnerUser(String userId) =>
+      isMember(userId) && roleOf(userId) == HouseholdRole.owner;
+
+  int get ownerCount =>
+      members.where((m) => m.role == HouseholdRole.owner).length;
+
+  bool get hasOwner => ownerCount >= 1;
 
   List<FamilyPendingInviteEntity> activePendingInvites([DateTime? now]) {
     final refNow = now ?? DateTime.now();
