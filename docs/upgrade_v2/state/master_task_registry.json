@@ -30,15 +30,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Archived/deleted wallet filtering, nullable netWorth sentinel, partial-source error isolation & DashboardSessionCleared; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M01.02",
@@ -58,15 +61,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "LifeTimelineEngine UTC sort + local grouping + overdue preservation + 5,000-entry pagination & route auth guard; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M01.03",
@@ -86,15 +92,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Quick create double-submit lock, cancel zero-write & BLoC-confirmed group split feedback; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M01.04",
@@ -114,15 +123,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "HomeWidgetReadModel & HomeWidgetSyncGuard (uid+generation, zero minor leak when hideBalances=true, A->B->A clear); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M01.05",
@@ -142,15 +154,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 7,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "TodayPage pinned card reorder/reset & empty/dark/accessibility verified; live 5-10 user usability study tracked in X09.07.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M02.01",
@@ -169,15 +184,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "AuthSessionPhase FSM, offline non-destructive stale session vs revoked token recoveryRequired & SplashPage 12s timeout; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M02.02",
@@ -196,15 +214,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "AuthErrorClassifier taxonomy, password redaction in AuthEvent.toString, non-enumerating password reset & double-submit lock; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M02.03",
@@ -252,15 +273,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "AuthProfilePatchValidator owner-only guard blocking privileged fields + versioned ConsentRecord tracking; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M02.05",
@@ -453,15 +477,18 @@
         "X03.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "CategoryAndMerchantRuleEngine (id-preserving rename, idempotent seed, bank_verified protection) & fixed context.watch violation; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M03.06",
@@ -480,15 +507,18 @@
         "X03.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "TransactionReportAndCsvEngine (CSV formula injection escaping =/+/-/@/tab/CR, secret redaction, 29/02 leap day, transfer/rejected exclusion); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M03.07",
@@ -507,15 +537,18 @@
         "X03.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "SplitBillCalculator BigInt deterministic rounding (1 VND/3 people), negative-weight guard, 20-member cap & non-settling QR request; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M03.08",
@@ -534,15 +567,18 @@
         "X03.01"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "TransactionCsvImportEngine (UTF-8 BOM strip, malformed row report, externalRef operationId dedup, blocks bank_verified spoofing); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M04.01",
@@ -809,15 +845,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "BudgetLifecycleEngine amount/period/29-02 validation & versioned updates; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M05.02",
@@ -836,15 +875,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Unclamped >100% overspend & negative remainingMinor, transfer/rejected/duplicate exclusion & zero-div guard; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M05.03",
@@ -863,15 +905,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Alert dedup (budgetId|monthKey|threshold|version) & idempotent period rollover without overwriting prior period; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M05.04",
@@ -890,15 +935,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "SavingsGoalIntegrityGuard separating earmarked savings from wallet cashflow (no double counting); PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M05.05",
@@ -917,15 +965,18 @@
         "M03.03"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "FinancePage unclamped overspend badge, negative remaining display & accessible tabular numbers; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M06.01",
@@ -1060,15 +1111,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Zero-sum split netting, historical participant ID preservation & QR DebtSettlementRequested confirmation flow; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M06.06",
@@ -1116,15 +1170,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Fixed FamilyBloc buildWhen stale render, revoked role filtering, role badge & disabled actions on revoked role; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M07.01",
@@ -2190,15 +2247,18 @@
         "X02.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Schema v2 fail-closed validator, DSL allowlist, cycle detection, v1->v2 migration; v2_w4_automation_auth_test PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M13.02",
@@ -2218,15 +2278,18 @@
         "X02.02"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "P0 AutomationAuthorizationGuard + OmniActionExecutor guard (UID/scope/role/wallet/deletion/unverified/malicious); draft-only finance; v2_w4_automation_auth_test PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M13.03",
@@ -2246,15 +2309,18 @@
         "X02.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Execution key ruleId:version:triggerId, persistent queue/dedup, 1k storm, backoff/dead-letter, loop guard & quiet hours; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M13.04",
@@ -2274,15 +2340,18 @@
         "X02.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Fixed immutable compensating undo (no update on automation_audits), zero-mutation dry-run & PII redaction; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M13.05",
@@ -2302,15 +2371,18 @@
         "X02.02"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Local opt-out template service, explainWhy, no-data/unsupported states & AutomationStudioPage UI; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "M14.01",
@@ -4007,15 +4079,18 @@
         "X04.04"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "kLifeOsPermissionCoordinatorMatrix + 24h anti-nag cooldown + single-flight lock + fail-closed missing driver; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "X07.02",
@@ -4034,15 +4109,18 @@
         "X04.04"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 9,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "P0 LifeOsBridgeSecurity (path traversal/canonical containment/HTTPS scheme/alarm extras), BootReceiver exported=false, Dart/Kotlin session generation guards & onDestroy cleanup; Flutter+Gradle PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "X07.03",
@@ -4061,15 +4139,18 @@
         "X04.04"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "Android background/Doze/reboot/FCM/exact-alarm boundaries verified & documented in DEVICE_MATRIX.md; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "X07.04",
@@ -4088,15 +4169,18 @@
         "X04.04"
       ],
       "required_tier": "emulator_and_unit",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "P0 Removed cleartext LAN IP 192.168.1.29 from main network_security_config (debug-only loopback), verified play vs github manifests & ABIs; physical 16KB device test NOT_RUN.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "X07.05",
@@ -4115,15 +4199,18 @@
         "X04.04"
       ],
       "required_tier": "unit_and_widget",
-      "status": "OPEN",
-      "rubric_score": null,
+      "status": "VERIFIED_AUTOMATED",
+      "rubric_score": 8,
       "retries": 0,
-      "last_sha": "",
-      "evidence_ids": [],
-      "notes": "",
+      "last_sha": "04ea408",
+      "evidence_ids": [
+        "GATE-20261127-200526-FAST",
+        "GATE-20261127-200708-FLUTTER"
+      ],
+      "notes": "PlatformCapabilityProvider honest fail-closed capability matrix for Android Play/GitHub, Web & iOS; documented in DEVICE_MATRIX.md; PASS.",
       "blocker_reason": "",
       "owner_action": "",
-      "updated_at": "2026-11-27T15:35:43+07:00"
+      "updated_at": "2026-11-27T13:11:35.017087+00:00"
     },
     {
       "id": "X08.01",

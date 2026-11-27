@@ -1,31 +1,31 @@
 # LIFE OS — MASTER TASK REGISTRY (186 Tasks — Master Spec v2)
 
-- **Generated:** 2026-11-27T19:27:57+07:00
+- **Generated:** 2026-11-27T20:11:35+07:00
 - **Baseline:** `v3.27.3+48` (`41ed426f8a4a02ed80fb1350ac7692098beb06dc`)
-- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `34b301ff4bd52a2ba974412cdeea75fd647d0426`
-- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `116` · VERIFIED_AUTOMATED: `60`
+- **Current HEAD:** `agy/v3.27.4-security-stabilization` @ `04ea408d5e2c20a17511ff5e7f310d83bd0187de`
+- **Summary:** Total `186` | BLOCKED: `10` · OPEN: `87` · VERIFIED_AUTOMATED: `89`
 
 | ID | Wave | Prio | Weight | Role | Status | Score | Retries | Title | Last SHA | Evidence / Blocker |
 |---|---|---|---:|---|---|---:|---:|---|---|---|
-| **M01.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tổng hợp dữ liệu trang chủ | `-` | — |
-| **M01.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Today & Life Timeline | `-` | — |
-| **M01.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Quick create và command palette | `-` | — |
-| **M01.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Widget Android và privacy | `-` | — |
-| **M01.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Cá nhân hóa dashboard và thông tin | `-` | — |
-| **M02.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Splash/khởi tạo session | `-` | — |
-| **M02.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Đăng ký/đăng nhập/khôi phục | `-` | — |
+| **M01.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Tổng hợp dữ liệu trang chủ | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M01.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Today & Life Timeline | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M01.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Quick create và command palette | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M01.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Widget Android và privacy | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M01.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 7 | 0 | Cá nhân hóa dashboard và thông tin | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M02.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Splash/khởi tạo session | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M02.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Đăng ký/đăng nhập/khôi phục | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M02.03** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Session coordinator | `2f50b46` | GATE-20261127-183528-FLUTTER |
-| **M02.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Hồ sơ, quyền và privacy center | `-` | — |
+| **M02.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Hồ sơ, quyền và privacy center | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M02.05** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Account deletion backend-only | `44684ad` | V3274-BASELINE-GATE |
 | **M02.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Migration & xóa hợp pháp | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **M03.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Money Value Object và input | `55e4a64` | GATE-20261127-174145-FULL |
 | **M03.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | Tạo và xác nhận thu/chi | `44684ad` | V3274-BASELINE-GATE |
 | **M03.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Ví/tài khoản và ledger | `44684ad` | V3274-BASELINE-GATE |
 | **M03.04** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Transfer/refund/reversal | `44684ad` | V3274-BASELINE-GATE |
-| **M03.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Danh mục, merchant rules, chỉnh sửa giao dịch | `-` | — |
-| **M03.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Báo cáo và tài sản ròng | `-` | — |
-| **M03.07** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền và debt settlement | `-` | — |
-| **M03.08** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Nhập/export/import transactions | `-` | — |
+| **M03.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Danh mục, merchant rules, chỉnh sửa giao dịch | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M03.06** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Báo cáo và tài sản ròng | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M03.07** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Chia tiền và debt settlement | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M03.08** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Nhập/export/import transactions | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M04.01** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Permission và consent ngân hàng | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **M04.02** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Parser notification và mapping | `34b301f` | GATE-20261127-192239-FLUTTER |
 | **M04.03** | W3 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Link/unlink SePay | `34b301f` | GATE-20261127-192239-FLUTTER |
@@ -34,18 +34,18 @@
 | **M04.06** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | FCM lifecycle, token ownership và Soundbox | `44684ad` | V3274-BASELINE-GATE |
 | **M04.07** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 6 | 0 | VietQR/payment order | `44684ad` | V3274-BASELINE-GATE |
 | **M04.08** | W3 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Activity Center & observability | `34b301f` | GATE-20261127-192239-FLUTTER |
-| **M05.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tạo/sửa ngân sách | `-` | — |
-| **M05.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Tính spent/remaining | `-` | — |
-| **M05.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Cảnh báo và rollover | `-` | — |
-| **M05.04** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Kế hoạch tiết kiệm | `-` | — |
-| **M05.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UI và insight | `-` | — |
+| **M05.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Tạo/sửa ngân sách | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M05.02** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Tính spent/remaining | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M05.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Cảnh báo và rollover | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M05.04** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Kế hoạch tiết kiệm | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M05.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UI và insight | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M06.01** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Tạo nhóm và membership | `55e4a64` | GATE-20261127-174145-FULL |
 | **M06.02** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Invite | `55e4a64` | GATE-20261127-174145-FULL |
 | **M06.03** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Privacy lịch và công việc | `55e4a64` | GATE-20261127-174145-FULL |
 | **M06.04** | W1 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Quỹ chung/quỹ cá nhân và audit | `55e4a64` | GATE-20261127-174145-FULL |
-| **M06.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Chia tiền, settle và lịch sử chung | `-` | — |
+| **M06.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chia tiền, settle và lịch sử chung | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M06.06** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Chuyển owner/rời nhóm/xóa nhóm | `44684ad` | V3274-BASELINE-GATE |
-| **M06.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | UX collaboration | `-` | — |
+| **M06.07** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | UX collaboration | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Model thời gian và sự kiện | `-` | — |
 | **M07.02** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Connect Google Calendar | `-` | — |
 | **M07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Sync hai chiều | `-` | — |
@@ -83,11 +83,11 @@
 | **M12.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Smart notes, search và drafts | `-` | — |
 | **M12.06** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Salary planning | `-` | — |
 | **M12.07** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Directory/feature discovery | `-` | — |
-| **M13.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Rule schema và editor | `-` | — |
-| **M13.02** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Execution authorization | `-` | — |
-| **M13.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Scheduling & dedup | `-` | — |
-| **M13.04** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Simulation/audit/undo | `-` | — |
-| **M13.05** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Template UX | `-` | — |
+| **M13.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Rule schema và editor | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M13.02** | W4 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Execution authorization | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M13.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Scheduling & dedup | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M13.04** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Simulation/audit/undo | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **M13.05** | W4 | P2 | 1 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Template UX | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **M14.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Habit & streak | `-` | — |
 | **M14.02** | W4 | P2 | 1 | developer | `OPEN` | UNKNOWN | 0 | Focus timer | `-` | — |
 | **M14.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Subscription/warranty | `-` | — |
@@ -148,11 +148,11 @@
 | **X06.02** | W2 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Native key & secret handling | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X06.03** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Atomic file operations | `2f50b46` | GATE-20261127-183528-FLUTTER |
 | **X06.04** | W2 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Backup compatibility và recovery | `2f50b46` | GATE-20261127-183528-FLUTTER |
-| **X07.01** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Permission coordinator | `-` | — |
-| **X07.02** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Native bridge contract | `-` | — |
-| **X07.03** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Background/Doze/reboot | `-` | — |
-| **X07.04** | W4 | P0 | 5 | developer | `OPEN` | UNKNOWN | 0 | Build variants & binary | `-` | — |
-| **X07.05** | W4 | P1 | 3 | developer | `OPEN` | UNKNOWN | 0 | Platform support matrix | `-` | — |
+| **X07.01** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Permission coordinator | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **X07.02** | W4 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 9 | 0 | Native bridge contract | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **X07.03** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Background/Doze/reboot | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **X07.04** | W4 | P0 | 5 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Build variants & binary | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
+| **X07.05** | W4 | P1 | 3 | developer | `VERIFIED_AUTOMATED` | 8 | 0 | Platform support matrix | `04ea408` | GATE-20261127-200526-FAST, GATE-20261127-200708-FLUTTER |
 | **X08.01** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Model & dataset governance | `-` | — |
 | **X08.02** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Safety and deterministic action boundary | `-` | — |
 | **X08.03** | W5 | P1 | 3 | architect | `OPEN` | UNKNOWN | 0 | Local/cloud privacy | `-` | — |
