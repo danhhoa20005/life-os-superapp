@@ -3,114 +3,412 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Yêu cầu Xóa Tài khoản & Dữ liệu Cá nhân — LifeOS</title>
+  <meta name="color-scheme" content="light dark" />
+  <title>Yêu cầu Xóa Tài khoản &amp; Dữ liệu Cá nhân — LifeOS</title>
   <style>
+    :root {
+      --bg-page: #f5fbf8;
+      --bg-card: #ffffff;
+      --bg-subtle: #edf7f2;
+      --bg-notice: #fff3f2;
+      --border-notice: #fecdca;
+      --text-notice: #912018;
+      --bg-ok: #ecfdf3;
+      --border-ok: #abefc6;
+      --text-ok: #067647;
+      --border: #cfe6dc;
+      --text-primary: #10241d;
+      --text-secondary: #3f5950;
+      --accent: #0d7a5f;
+      --accent-strong: #095c47;
+      --danger: #b42318;
+      --danger-hover: #912018;
+      --table-head: #e6f4ee;
+      --input-bg: #ffffff;
+      --input-border: #bfd8ce;
+      --shadow: 0 10px 32px rgba(13, 122, 95, 0.08);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg-page: #0b1411;
+        --bg-card: #12201b;
+        --bg-subtle: #182c25;
+        --bg-notice: #2e1516;
+        --border-notice: #7a271a;
+        --text-notice: #fda29b;
+        --bg-ok: #102b20;
+        --border-ok: #1f6f4c;
+        --text-ok: #6ce9a6;
+        --border: #27443a;
+        --text-primary: #ebf7f2;
+        --text-secondary: #b5cec4;
+        --accent: #34d399;
+        --accent-strong: #6ee7b7;
+        --danger: #f04438;
+        --danger-hover: #d92d20;
+        --table-head: #193129;
+        --input-bg: #0f1b17;
+        --input-border: #2f5447;
+        --shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+      }
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
     body {
+      margin: 0;
+      padding: 24px 16px 64px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      max-width: 780px;
-      margin: 0 auto;
-      padding: 32px 20px 64px;
       line-height: 1.65;
-      color: #11221c;
-      background: #f6fbf8;
+      color: var(--text-primary);
+      background: var(--bg-page);
     }
+
+    .container {
+      max-width: 920px;
+      margin: 0 auto;
+    }
+
     .card {
-      background: #ffffff;
-      border-radius: 16px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
       padding: 28px;
-      box-shadow: 0 4px 20px rgba(13, 122, 95, 0.08);
-      border: 1px solid #d9ece4;
+      box-shadow: var(--shadow);
     }
-    h1 { color: #b42318; margin-top: 0; font-size: 1.65rem; }
-    h2 { color: #0f5e4a; margin-top: 22px; font-size: 1.15rem; }
-    label { display: block; font-weight: 600; margin-top: 14px; margin-bottom: 6px; }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 700;
+      background: var(--bg-subtle);
+      color: var(--accent-strong);
+      border: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0 0 12px;
+      color: var(--danger);
+      font-size: 1.78rem;
+      line-height: 1.25;
+    }
+
+    h2 {
+      margin: 26px 0 12px;
+      color: var(--accent-strong);
+      font-size: 1.22rem;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    h3 {
+      margin: 16px 0 8px;
+      font-size: 1.03rem;
+      color: var(--text-primary);
+    }
+
+    ul, ol {
+      margin: 0 0 14px;
+      padding-left: 22px;
+    }
+
+    li {
+      margin-bottom: 8px;
+    }
+
+    .notice {
+      background: var(--bg-notice);
+      border: 1px solid var(--border-notice);
+      color: var(--text-notice);
+      border-radius: 14px;
+      padding: 14px 18px;
+      margin-bottom: 18px;
+    }
+
+    .method-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin: 14px 0 18px;
+    }
+
+    .method-card {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+    }
+
+    .table-wrap {
+      width: 100%;
+      overflow-x: auto;
+      margin: 14px 0 20px;
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+
+    table {
+      width: 100%;
+      min-width: 640px;
+      border-collapse: collapse;
+      font-size: 0.92rem;
+    }
+
+    th, td {
+      padding: 12px 14px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--border);
+    }
+
+    th {
+      background: var(--table-head);
+      color: var(--accent-strong);
+      font-weight: 700;
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    label {
+      display: block;
+      font-weight: 600;
+      margin-top: 14px;
+      margin-bottom: 6px;
+    }
+
     input, textarea, select {
       width: 100%;
-      box-sizing: border-box;
-      padding: 10px 12px;
-      border-radius: 10px;
-      border: 1px solid #bfd8ce;
+      min-height: 48px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid var(--input-border);
+      background: var(--input-bg);
+      color: var(--text-primary);
       font-size: 1rem;
     }
+
+    textarea {
+      min-height: 96px;
+    }
+
     button {
       margin-top: 18px;
-      background: #b42318;
+      min-height: 48px;
+      background: var(--danger);
       color: #ffffff;
       border: none;
       border-radius: 999px;
-      padding: 12px 22px;
+      padding: 12px 24px;
       font-size: 1rem;
       font-weight: 700;
       cursor: pointer;
     }
-    .notice {
-      background: #fff4f2;
-      border: 1px solid #fecdca;
-      border-radius: 10px;
-      padding: 12px 16px;
-      margin-bottom: 18px;
+
+    button:hover {
+      background: var(--danger-hover);
     }
+
     #statusBox {
       display: none;
       margin-top: 16px;
-      padding: 14px;
-      border-radius: 10px;
-      background: #ecfdf3;
-      border: 1px solid #abefc6;
-      color: #067647;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: var(--bg-ok);
+      border: 1px solid var(--border-ok);
+      color: var(--text-ok);
       font-weight: 600;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      padding: 1px 5px;
+      border-radius: 6px;
+      background: var(--bg-card);
+    }
+
+    a {
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .en-box {
+      margin-top: 26px;
+      padding: 20px;
+      border-radius: 16px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+
+    footer {
+      margin-top: 22px;
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+
+    @media (max-width: 600px) {
+      .card {
+        padding: 18px;
+        border-radius: 16px;
+      }
+      h1 {
+        font-size: 1.48rem;
+      }
     }
   </style>
 </head>
 <body>
-  <div class="card">
-    <h1>Yêu cầu Xóa Tài khoản &amp; Dữ liệu Cá nhân LifeOS</h1>
-    <div class="notice">
-      <strong>Cách nhanh nhất (Tức thì):</strong> Mở ứng dụng <strong>LifeOS (vn.lifeos.app.life_os)</strong> &rarr; vào <strong>Hồ sơ &amp; Bảo mật Tài khoản &rarr; Xóa tài khoản</strong> để tự xóa vĩnh viễn tài khoản và toàn bộ dữ liệu ngay lập tức.
-      <br />
-      Trang Web này hỗ trợ người dùng không còn cài ứng dụng tạo <strong>email xác nhận chính chủ</strong> gửi tới <code>support@lifeos.vn</code>.
-    </div>
+  <main class="container">
+    <article class="card">
+      <header>
+        <div class="badge-row">
+          <span class="badge">Public Logged-Out Access</span>
+          <span class="badge">vn.lifeos.app.life_os</span>
+          <span class="badge">Cập nhật: 27/11/2026</span>
+        </div>
+        <h1>Yêu cầu Xóa Tài khoản &amp; Dữ liệu Cá nhân — LifeOS</h1>
+        <div class="notice">
+          <strong>Cách nhanh nhất (Tức thì):</strong> Mở ứng dụng <strong>LifeOS (vn.lifeos.app.life_os)</strong> &rarr; vào
+          <strong>Hồ sơ &amp; Bảo mật Tài khoản &rarr; Xóa tài khoản</strong> để tự xóa vĩnh viễn tài khoản và toàn bộ dữ liệu cá nhân.
+          <br />
+          Trang Web công khai này hoạt động ở trạng thái không cần đăng nhập (<em>logged-out</em>), hỗ trợ người dùng đã gỡ ứng dụng hoặc không thể đăng nhập gửi yêu cầu xóa chính chủ tới
+          <a href="mailto:support@lifeos.vn">support@lifeos.vn</a>.
+        </div>
+      </header>
 
-    <h2>1. Phương thức xóa và thời hạn xử lý (SLA)</h2>
-    <ul>
-      <li><strong>Xóa tức thì trong ứng dụng (Khuyên dùng):</strong> Vào <strong>Hồ sơ &amp; Bảo mật Tài khoản &rarr; Xóa tài khoản</strong>. Hệ thống xác thực lại phiên đăng nhập và xóa vĩnh viễn dữ liệu ngay lập tức.</li>
-      <li><strong>Yêu cầu qua biểu mẫu Web (Tạo email xác minh tới support@lifeos.vn):</strong> Biểu mẫu bên dưới <em>không tự động gửi ngầm lên máy chủ</em>, mà sẽ mở trình gửi email sẵn nội dung xác minh tới <strong>support@lifeos.vn</strong> từ đúng địa chỉ Email đã đăng ký của bạn để chống giả mạo yêu cầu xóa trái phép.</li>
-      <li><strong>Thời hạn hoàn tất qua Web/Email:</strong> Tối đa <strong>7 ngày làm việc</strong> kể từ khi bộ phận bảo vệ dữ liệu xác nhận thành công quyền sở hữu tài khoản qua email.</li>
-    </ul>
+      <section aria-labelledby="sec-methods">
+        <h2 id="sec-methods">1. Hai phương thức Xóa tài khoản &amp; Quy trình kỹ thuật</h2>
+        <div class="method-grid">
+          <div class="method-card">
+            <h3>Cách A — Xóa trực tiếp trong ứng dụng LifeOS (Khuyên dùng)</h3>
+            <ol>
+              <li>Mở ứng dụng &rarr; <strong>Hồ sơ &amp; Bảo mật Tài khoản &rarr; Xóa tài khoản</strong> và xác nhận thao tác không thể hoàn tác.</li>
+              <li><strong>Kiểm tra tư cách chủ sở hữu gia đình cuối cùng:</strong> Nếu bạn đang là chủ sở hữu của nhóm gia đình có nhiều thành viên (từ 2 thành viên trở lên), hệ thống sẽ nhắc bạn chuyển quyền chủ sở hữu hoặc xóa thành viên khác trước khi xóa tài khoản (<code>FAMILY_OWNER_TRANSFER_REQUIRED</code>). Nếu nhóm chỉ có mình bạn, toàn bộ nhóm và mã mời sẽ được xóa nguyên tử cùng tài khoản.</li>
+              <li><strong>Xác thực lại gần đây (Re-authentication):</strong> Vì lý do an toàn, hệ thống yêu cầu phiên đăng nhập mới trong vòng <strong>5 phút</strong> (<code>auth_time &le; 300s</code> / <code>REQUIRES_RECENT_LOGIN</code>) trước khi thực thi xóa.</li>
+              <li><strong>Thu hồi liên kết &amp; xử lý đồng bộ/bất đồng bộ:</strong> Hệ thống thu hồi kết nối ngân hàng SePay &amp; quyền sở hữu tài khoản ngân hàng (<code>server_bank_connections</code>, <code>server_bank_account_claims</code>), ngắt token OAuth Google Calendar đã lưu phiên, hủy đăng ký thông báo đẩy FCM (<code>users/{uid}/devices</code>), tắt Notification Access listener và xóa hàng đợi cục bộ, hủy báo thức cục bộ, xóa khóa Keystore &amp; tệp két tài liệu trên máy, đồng thời gọi Cloud Function <code>deleteUserAccountData</code> xóa toàn bộ dữ liệu máy chủ và tài khoản Firebase Auth. Nếu mất mạng giữa chừng, tác vụ quét định kỳ phía máy chủ (mỗi 15 phút) và dấu vết dọn cục bộ bền vững sẽ tự động hoàn tất bất đồng bộ.</li>
+            </ol>
+          </div>
+          <div class="method-card">
+            <h3>Cách B — Yêu cầu xóa qua Web / Email (Khi không đăng nhập được app)</h3>
+            <ol>
+              <li>Điền thông tin vào biểu mẫu trực tuyến bên dưới (không yêu cầu đăng nhập vào LifeOS).</li>
+              <li>Biểu mẫu <em>không gửi dữ liệu ngầm trái phép</em> mà chuẩn bị sẵn thư xác minh gửi tới <strong>support@lifeos.vn</strong> từ chính địa chỉ Email đã đăng ký tài khoản LifeOS của bạn để chống giả mạo xóa nhầm tài khoản người khác.</li>
+              <li>Hoặc bạn có thể gửi email trực tiếp từ hộp thư đã đăng ký tới <a href="mailto:support@lifeos.vn?subject=Yeu%20cau%20xoa%20tai%20khoan%20LifeOS">support@lifeos.vn</a> (ghi rõ Email tài khoản, phạm vi xóa và UID nếu có).</li>
+              <li><strong>Thời hạn hoàn tất qua Web/Email:</strong> Tối đa <strong>7 ngày làm việc</strong> kể từ khi bộ phận bảo vệ dữ liệu xác nhận thành công quyền sở hữu tài khoản qua email.</li>
+            </ol>
+          </div>
+        </div>
+      </section>
 
-    <h2>2. Danh mục dữ liệu bị xóa và thời hạn lưu giữ</h2>
-    <ul>
-      <li><strong>Dữ liệu bị xóa vĩnh viễn 100%:</strong> Hồ sơ Firebase Auth (Email, Họ tên, Số điện thoại, UID), toàn bộ ví, giao dịch thu chi, ngân sách, lịch hẹn, công việc, phương tiện, tài liệu cá nhân, cấu hình kết nối ngân hàng máy chủ (<code>server_bank_connections</code>, <code>server_bank_account_claims</code>), sự kiện webhook (<code>sepay_webhook_inbox</code>) và hàng đợi thông báo (<code>notification_outbox</code>).</li>
-      <li><strong>Dữ liệu trong nhóm gia đình chung:</strong> Tư cách thành viên của bạn sẽ bị gỡ khỏi nhóm gia đình. Nếu bạn đang là chủ sở hữu duy nhất của nhóm có nhiều thành viên, bạn cần chuyển quyền chủ sở hữu hoặc xác nhận giải tán nhóm khi xác minh.</li>
-      <li><strong>Dữ liệu buộc phải giữ:</strong> LifeOS <strong>không giữ lại bất kỳ dữ liệu cá nhân nào</strong> sau khi quá trình xóa hoàn tất. Nhật ký hệ thống ẩn danh không gắn với UID tự động hết hạn sau 30 ngày.</li>
-    </ul>
+      <section aria-labelledby="sec-scope">
+        <h2 id="sec-scope">2. Bảng minh bạch Phạm vi Dữ liệu bị Xóa, Ẩn danh hóa &amp; Lưu giữ tối thiểu</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Nhóm dữ liệu</th>
+                <th>Hành động khi Xóa tài khoản</th>
+                <th>Chi tiết kỹ thuật &amp; Thời hạn xử lý</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Dữ liệu bị xóa hoàn toàn 100%</strong><br />(Tài khoản, Tài chính, Lịch, Thiết bị, Ngân hàng)</td>
+                <td>Xóa vĩnh viễn không thể khôi phục</td>
+                <td>
+                  Bao gồm hồ sơ Firebase Auth (UID, Email, Họ tên, SĐT, refresh tokens), toàn bộ dữ liệu cá nhân trong <code>users/{uid}/**</code>:
+                  ví, giao dịch, kiểm toán sổ cái (<code>ledger_audits</code>), chụp tài sản ròng, ngân sách, quỹ cá nhân, lịch riêng, sự kiện, công việc, phương tiện (bảo dưỡng/nhiên liệu), hóa đơn, ghi chú, đi chợ, thói quen, nước uống, cấu hình/quy tắc AI;
+                  tệp két tài liệu mã hóa cục bộ (<code>.enc</code>) &amp; khóa Android Keystore (mã PIN, khóa Gemini API);
+                  hàng đợi thông báo ngân hàng cục bộ, liên kết SePay &amp; sự kiện webhook (<code>server_bank_connections</code>, <code>server_bank_account_claims</code>, <code>server_source_events</code>, <code>sepay_webhook_inbox</code>, <code>notification_outbox</code>, <code>bank_reconciliation_jobs</code>);
+                  token thiết bị FCM (<code>devices</code>) và nhóm gia đình chỉ có 1 thành viên kèm <code>family_invites</code>.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Dữ liệu chia sẻ nhóm (Nhiều thành viên)</strong><br />(Chính sách bảo toàn sổ chung)</td>
+                <td>Gỡ tư cách thành viên &amp; ẩn danh hóa liên kết cá nhân</td>
+                <td>
+                  Khi bạn là thành viên thường rời/xóa tài khoản khỏi nhóm còn thành viên khác hoạt động, hệ thống xóa UID của bạn khỏi <code>memberIds</code>, xóa mục <code>memberRoles</code>/<code>memberNames</code> của bạn và xóa lịch rảnh cá nhân (<code>availability</code>).
+                  Các giao dịch chia hóa đơn/quỹ chung đã ghi nhận cho những thành viên còn lại được bảo toàn với định danh đã gỡ liên kết/ẩn danh hóa để không làm sai lệch số dư chung của nhóm.
+                </td>
+              </tr>
+              <tr>
+                <td><strong>Nhật ký kiểm toán tối thiểu đã che PII &amp; Tombstone vận hành</strong></td>
+                <td>Chỉ giữ tối thiểu trong hạn TTL ngắn, <strong>0 PII</strong></td>
+                <td>
+                  Xóa trong app hoàn tất tức thì (hoặc tự đồng bộ lại qua sweeper 15 phút nếu rớt mạng); xóa qua Web/Email hoàn tất trong tối đa <strong>7 ngày làm việc</strong>.
+                  Sau khi xóa, hệ thống chỉ giữ tạm bản ghi kiểm soát pha xóa &amp; chống ghi sót (<code>account_deletion_jobs</code>, <code>account_deletion_tombstones</code> chỉ gồm mã UID ẩn, <code>jobId</code>, trạng thái pha và mốc thời gian — hoàn toàn không chứa Email, SĐT, Họ tên, số tiền hay nội dung giao dịch) tối đa <strong>30 ngày</strong> rồi tự động xóa vĩnh viễn.
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-    <h2>3. Biểu mẫu gửi yêu cầu xóa trực tuyến</h2>
-    <form id="deleteForm" onsubmit="handleDeletionRequest(event)">
-      <label for="email">Email đăng ký tài khoản LifeOS *</label>
-      <input type="email" id="email" required placeholder="vidu@email.com" />
+      <section aria-labelledby="sec-form">
+        <h2 id="sec-form">3. Biểu mẫu gửi yêu cầu xóa trực tuyến (Không cần đăng nhập)</h2>
+        <form id="deleteForm" onsubmit="handleDeletionRequest(event)">
+          <label for="email">Email đăng ký tài khoản LifeOS *</label>
+          <input type="email" id="email" required placeholder="taikhoan@hopthu.vn" />
 
-      <label for="uid">Mã định danh tài khoản (UID — tùy chọn)</label>
-      <input type="text" id="uid" placeholder="Nhập UID nếu bạn đã sao chép từ mục Hồ sơ" />
+          <label for="uid">Mã định danh tài khoản (UID — tùy chọn)</label>
+          <input type="text" id="uid" placeholder="Nhập UID nếu bạn đã sao chép từ mục Hồ sơ" />
 
-      <label for="scope">Phạm vi yêu cầu *</label>
-      <select id="scope">
-        <option value="full_account">Xóa vĩnh viễn tài khoản và toàn bộ dữ liệu cá nhân</option>
-        <option value="data_only">Chỉ xóa dữ liệu đồng bộ đám mây (giữ lại tài khoản đăng nhập)</option>
-      </select>
+          <label for="scope">Phạm vi yêu cầu *</label>
+          <select id="scope">
+            <option value="full_account">Xóa vĩnh viễn tài khoản và toàn bộ dữ liệu cá nhân</option>
+            <option value="data_only">Chỉ xóa dữ liệu đồng bộ đám mây (giữ lại tài khoản đăng nhập)</option>
+          </select>
 
-      <label for="reason">Ghi chú bổ sung (Tùy chọn)</label>
-      <textarea id="reason" rows="3" placeholder="Ghi chú xác minh hoặc yêu cầu cụ thể..."></textarea>
+          <label for="reason">Ghi chú bổ sung (Tùy chọn)</label>
+          <textarea id="reason" rows="3" placeholder="Ghi chú xác minh hoặc thông tin nhóm gia đình cần hỗ trợ..."></textarea>
 
-      <button type="submit">Mở email xác nhận gửi support@lifeos.vn</button>
-    </form>
+          <button type="submit">Mở email xác nhận gửi support@lifeos.vn</button>
+        </form>
 
-    <div id="statusBox"></div>
-    <p style="margin-top: 20px; font-size: 0.92rem;">
-      Hoặc gửi email trực tiếp từ email đăng ký tới: <a href="mailto:support@lifeos.vn?subject=Yeu%20cau%20xoa%20tai%20khoan%20LifeOS">support@lifeos.vn</a> &middot;
-      <a href="/privacy-policy.html">Xem Chính sách Quyền riêng tư</a>
-    </p>
-  </div>
+        <div id="statusBox" role="status" aria-live="polite"></div>
+        <p style="margin-top: 18px; font-size: 0.94rem;">
+          Hoặc gửi email trực tiếp từ email đăng ký tới:
+          <a href="mailto:support@lifeos.vn?subject=Yeu%20cau%20xoa%20tai%20khoan%20LifeOS">support@lifeos.vn</a> &middot;
+          <a href="/privacy-policy.html">Xem Chính sách Quyền riêng tư</a>
+        </p>
+      </section>
+
+      <section class="en-box" lang="en" aria-labelledby="sec-en-del">
+        <h2 id="sec-en-del" style="margin-top: 0;">4. English Summary — Account &amp; Data Deletion (For Google Play Reviewers)</h2>
+        <p>
+          <strong>Package:</strong> <code>vn.lifeos.app.life_os</code> &middot;
+          <strong>Support Email:</strong> <a href="mailto:support@lifeos.vn">support@lifeos.vn</a> &middot;
+          <strong>Access:</strong> Public logged-out web page.
+        </p>
+        <ul>
+          <li><strong>In-App Deletion (Immediate):</strong> Open LifeOS &rarr; <em>Account &amp; Security Profile (Hồ sơ &amp; Bảo mật Tài khoản)</em> &rarr; <em>Delete Account (Xóa tài khoản)</em>. Enforces recent sign-in (<code>auth_time &le; 5 minutes</code>), prevents deletion while still sole owner of a multi-member family group until ownership is transferred, revokes SePay bank connections &amp; account claims, clears cached Google Calendar OAuth tokens, deactivates FCM device tokens, stops Android Notification Listener &amp; wipes local queues, erases local AES-256-GCM vault files/keys, and triggers the authoritative <code>deleteUserAccountData</code> Cloud Function (with 15-minute async sweeper recovery if interrupted).</li>
+          <li><strong>Logged-Out Web / Email Deletion (Up to 7 Business Days):</strong> Users who no longer have app access can submit the form above or email <a href="mailto:support@lifeos.vn">support@lifeos.vn</a> from their registered email address. Ownership is verified and deletion completes within <strong>7 business days</strong>.</li>
+          <li><strong>Deleted vs. Shared Group &amp; Minimal Audit Retention:</strong> Firebase Auth account, personal wallets, transactions, ledger audits, budgets, calendars, tasks, vehicles, notes, document metadata/local encrypted attachments, bank signals, SePay records, and FCM tokens are permanently deleted (100%). In multi-member family spaces, the user's membership and personal availability are removed and shared ledger entries remain anonymized/unlinked for remaining active members (solo families and invites are deleted 100%). Only PII-free operational deletion tombstones (opaque UID, job status, timestamps — zero email/phone/amounts) are retained for up to <strong>30 days</strong> to guarantee crash-recovery idempotency before auto-purge.</li>
+        </ul>
+      </section>
+
+      <footer>
+        LifeOS Super App (<code>vn.lifeos.app.life_os</code>) &middot; Cập nhật ngày 27/11/2026 &middot;
+        <a href="mailto:support@lifeos.vn">support@lifeos.vn</a> &middot;
+        <a href="/privacy-policy.html">Chính sách Quyền riêng tư</a>
+      </footer>
+    </article>
+  </main>
 
   <script>
     function handleDeletionRequest(e) {
