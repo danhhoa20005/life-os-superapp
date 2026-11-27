@@ -15,19 +15,39 @@ abstract interface class AutomationRepository {
     String auditId,
     DateTime undoneAt,
   );
+
+  Future<List<AutomationQueuedExecution>> loadExecutionQueue(String userId);
+  Future<void> saveExecutionQueue(
+    String userId,
+    List<AutomationQueuedExecution> queue,
+  );
+  Future<Set<String>> loadProcessedExecutionKeys(String userId);
+  Future<void> addProcessedExecutionKeys(String userId, Set<String> keys);
+  Future<bool> loadPersonalizationOptIn(String userId);
+  Future<void> savePersonalizationOptIn(String userId, bool optIn);
 }
 
 class AutomationSnapshot extends Equatable {
   final List<AutomationRuleEntity> rules;
   final List<AutomationAuditEntry> audits;
   final List<AutomationActionSuggestion> pendingSuggestions;
+  final List<AutomationQueuedExecution> queuedExecutions;
+  final bool personalizationOptIn;
 
   const AutomationSnapshot({
     required this.rules,
     required this.audits,
     this.pendingSuggestions = const <AutomationActionSuggestion>[],
+    this.queuedExecutions = const <AutomationQueuedExecution>[],
+    this.personalizationOptIn = true,
   });
 
   @override
-  List<Object?> get props => [rules, audits, pendingSuggestions];
+  List<Object?> get props => [
+    rules,
+    audits,
+    pendingSuggestions,
+    queuedExecutions,
+    personalizationOptIn,
+  ];
 }

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../features/authentication/domain/entities/user_entity.dart';
+import '../../features/automation/domain/services/automation_rule_validator.dart';
 import '../../features/budgets/domain/usecases/budget_usecases.dart';
 import '../../features/budgets/presentation/bloc/budget_bloc.dart';
 import '../../features/calendar/domain/entities/calendar_entities.dart';
@@ -32,6 +33,187 @@ abstract final class OmniActionExecutor {
   static const Uuid _uuid = Uuid();
   static const Duration _kConfirmTimeout = Duration(seconds: 8);
 
+  static const Set<OmniActionKind> defaultAllowedKinds = <OmniActionKind>{
+    OmniActionKind.transaction,
+    OmniActionKind.groupSplit,
+    OmniActionKind.calendarEvent,
+    OmniActionKind.task,
+    OmniActionKind.grocery,
+    OmniActionKind.waterLog,
+  };
+
+  static const Set<String> _forbiddenOriginTags = <String>{
+    'bank_verified',
+    'verified_by_bank',
+    'verifiedbybank',
+    'bankapi',
+    'bankwebhook',
+    'sepayapi',
+    'sepaywebhook',
+  };
+
+  /// Fail-closed pre-execution authorization & allowlist check (M13.02).
+  static (bool allowed, String? deniedReasonVi) validateDraftAuthorization({
+    required OmniActionDraft draft,
+    required UserEntity user,
+    required String walletId,
+    List<WalletEntity> availableWallets = const <WalletEntity>[],
+    bool isAccountDeleting = false,
+    bool fromAutomation = false,
+    bool userConfirmedAutomation = false,
+    bool isSourceVerified = true,
+    Set<String>? allowedFamilyIds,
+    Set<String>? allowedWalletIds,
+    Set<OmniActionKind> allowedKinds = defaultAllowedKinds,
+    Map<String, Object?>? structuredMetadata,
+  }) {
+    if (user.id.trim().isEmpty || isAccountDeleting) {
+      return (
+        false,
+        'Tài khoản đang trong quá trình xóa hoặc chưa xác thực — đã chặn thao tác.',
+      );
+    }
+    if (!allowedKinds.contains(draft.kind)) {
+      return (false, 'Hành động không nằm trong danh sách được phép thực thi.');
+    }
+    if (fromAutomation && !isSourceVerified) {
+      return (
+        false,
+        'Thông báo chưa được xác thực không thể tự động thực thi hành động.',
+      );
+    }
+    if ((fromAutomation || draft.requiresConfirmation) &&
+        !userConfirmedAutomation) {
+      return (
+        false,
+        'Hành động tự động hóa bắt buộc có xác nhận trực tiếp từ người dùng.',
+      );
+    }
+
+    // Reject script/URL/NoSQL/prototype-pollution & bank_verified provenance tampering
+    final textFields = <String?>[
+      draft.id,
+      draft.title,
+      draft.categoryId,
+      draft.categoryName,
+      draft.noteText,
+      draft.originLabel,
+      draft.sourceWalletHint,
+      draft.destinationWalletHint,
+      draft.vehicleHint,
+      draft.location,
+    ];
+    for (final text in textFields) {
+      if (AutomationRuleValidator.containsForbiddenScriptOrUrl(text)) {
+        return (
+          false,
+          'Nội dung lệnh chứa script hoặc URL ngoài không được phép.',
+        );
+      }
+    }
+
+    final normalizedOrigin = draft.originLabel.trim().toLowerCase();
+    for (final tag in _forbiddenOriginTags) {
+      if (normalizedOrigin.contains(tag)) {
+        return (
+          false,
+          'Từ chối lệnh cố gắng giả mạo nguồn xác thực ngân hàng.',
+        );
+      }
+    }
+
+    if (structuredMetadata != null &&
+        AutomationRuleValidator.containsForbiddenInputValue(
+          structuredMetadata,
+        )) {
+      return (
+        false,
+        'Dữ liệu đầu vào chứa khóa cấu hình nhạy cảm hoặc cố gắng vượt quyền.',
+      );
+    }
+
+    // Family scope check for group/shared operations
+    final subtype = draft.resolvedSubtype;
+    if ((draft.kind == OmniActionKind.groupSplit ||
+            subtype == OmniIntentSubtype.groupBillSplit) &&
+        allowedFamilyIds != null &&
+        user.activeFamilyId != null &&
+        user.activeFamilyId!.trim().isNotEmpty &&
+        !allowedFamilyIds.contains(user.activeFamilyId!.trim())) {
+      return (false, 'Bạn không còn quyền thực hiện thao tác trong nhóm này.');
+    }
+
+    // Wallet ownership check for financial writes when wallet catalog or allowlist is provided
+    final isFinancialWrite =
+        draft.kind == OmniActionKind.transaction ||
+        (subtype == OmniIntentSubtype.vehicleMaintenance &&
+            draft.amountMinor > 0);
+    if (isFinancialWrite &&
+        (availableWallets.isNotEmpty || allowedWalletIds != null)) {
+      final resolvedSource =
+          _resolveWalletId(
+            hint: draft.sourceWalletHint,
+            wallets: availableWallets,
+          ) ??
+          walletId;
+      if (!_isWalletAuthorized(
+        walletId: resolvedSource,
+        userId: user.id,
+        availableWallets: availableWallets,
+        allowedWalletIds: allowedWalletIds,
+      )) {
+        return (
+          false,
+          'Ví nguồn không tồn tại hoặc không thuộc quyền sở hữu của tài khoản.',
+        );
+      }
+      if (draft.transactionKind == TransactionKind.transfer ||
+          subtype == OmniIntentSubtype.internalTransfer) {
+        final resolvedDest = _resolveWalletId(
+          hint: draft.destinationWalletHint,
+          wallets: availableWallets,
+          excludeWalletId: resolvedSource,
+        );
+        if (resolvedDest == null ||
+            !_isWalletAuthorized(
+              walletId: resolvedDest,
+              userId: user.id,
+              availableWallets: availableWallets,
+              allowedWalletIds: allowedWalletIds,
+            )) {
+          return (
+            false,
+            'Ví đích không hợp lệ hoặc không thuộc quyền sở hữu của tài khoản.',
+          );
+        }
+      }
+    }
+
+    return (true, null);
+  }
+
+  static bool _isWalletAuthorized({
+    required String walletId,
+    required String userId,
+    required List<WalletEntity> availableWallets,
+    Set<String>? allowedWalletIds,
+  }) {
+    final cleanId = walletId.trim();
+    if (cleanId.isEmpty) return false;
+    if (allowedWalletIds != null && !allowedWalletIds.contains(cleanId)) {
+      return false;
+    }
+    if (availableWallets.isNotEmpty) {
+      for (final w in availableWallets) {
+        if (w.id == cleanId && w.ownerId.trim() == userId.trim()) {
+          return true;
+        }
+      }
+      return false;
+    }
+    return true;
+  }
+
   static Future<bool> executeDraft({
     required BuildContext toastContext,
     required OmniActionDraft draft,
@@ -46,7 +228,40 @@ abstract final class OmniActionExecutor {
     BudgetBloc? budgetBloc,
     VehicleBloc? vehicleBloc,
     bool showSuccessToast = true,
+    bool isAccountDeleting = false,
+    bool fromAutomation = false,
+    bool userConfirmedAutomation = false,
+    bool isSourceVerified = true,
+    Set<String>? allowedFamilyIds,
+    Set<String>? allowedWalletIds,
+    Set<OmniActionKind> allowedKinds = defaultAllowedKinds,
+    Map<String, Object?>? structuredMetadata,
   }) async {
+    final (allowed, deniedReasonVi) = validateDraftAuthorization(
+      draft: draft,
+      user: user,
+      walletId: walletId,
+      availableWallets: availableWallets,
+      isAccountDeleting: isAccountDeleting,
+      fromAutomation: fromAutomation,
+      userConfirmedAutomation: userConfirmedAutomation,
+      isSourceVerified: isSourceVerified,
+      allowedFamilyIds: allowedFamilyIds,
+      allowedWalletIds: allowedWalletIds,
+      allowedKinds: allowedKinds,
+      structuredMetadata: structuredMetadata,
+    );
+    if (!allowed) {
+      if (toastContext.mounted && deniedReasonVi != null) {
+        LifeOsTopToast.show(
+          toastContext,
+          deniedReasonVi,
+          kind: LifeOsToastKind.error,
+        );
+      }
+      return false;
+    }
+
     final subtype = draft.resolvedSubtype;
 
     // 1. Read-only financial query -> never mutates ledger
@@ -139,7 +354,19 @@ abstract final class OmniActionExecutor {
         vehicleBloc != null &&
         !vehicleBloc.isClosed &&
         vehicleBloc.state.vehicles.isNotEmpty) {
-      final vehicles = vehicleBloc.state.vehicles;
+      final vehicles = vehicleBloc.state.vehicles
+          .where((v) => v.ownerId.trim().isEmpty || v.ownerId == user.id)
+          .toList(growable: false);
+      if (vehicles.isEmpty) {
+        if (toastContext.mounted) {
+          LifeOsTopToast.show(
+            toastContext,
+            'Không tìm thấy phương tiện thuộc quyền sở hữu của bạn.',
+            kind: LifeOsToastKind.error,
+          );
+        }
+        return false;
+      }
       var matchedVehicle = vehicles.first;
       if (draft.vehicleHint != null && draft.vehicleHint!.trim().isNotEmpty) {
         final hintLower = draft.vehicleHint!.toLowerCase();
@@ -305,6 +532,22 @@ abstract final class OmniActionExecutor {
             LifeOsTopToast.show(
               toastContext,
               'Không thể khởi tạo nhóm chia tiền — vui lòng thử lại.',
+              kind: LifeOsToastKind.error,
+            );
+          }
+          return false;
+        }
+        final activeMembers =
+            targetFamily?.members ?? const <FamilyMemberInfo>[];
+        final isRemovedFromGroup =
+            (allowedFamilyIds != null && !allowedFamilyIds.contains(famId)) ||
+            (activeMembers.isNotEmpty &&
+                !activeMembers.any((m) => m.userId == user.id));
+        if (isRemovedFromGroup) {
+          if (toastContext.mounted) {
+            LifeOsTopToast.show(
+              toastContext,
+              'Bạn không còn là thành viên hợp lệ của nhóm này.',
               kind: LifeOsToastKind.error,
             );
           }
