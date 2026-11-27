@@ -1,12 +1,37 @@
 import * as crypto from "node:crypto";
 import * as admin from "firebase-admin";
 import { HttpsError } from "firebase-functions/v2/https";
-import { assertAllowedKeys, assertBoundedString, assertPerUidRateLimit } from "./requestGuards";
+import {
+  assertAllowedKeys,
+  assertBoundedString,
+  assertPerUidRateLimit,
+  buildRedactedTelemetryEvent,
+  hashTelemetryActor,
+  RedactedTelemetryEvent
+} from "./requestGuards";
 
 export const RECENT_LOGIN_MAX_AGE_SECONDS = 300; // 5 minutes
 export const DEFAULT_DELETION_LEASE_MS = 5 * 60 * 1000; // 5 minutes
 export const DEFAULT_RETENTION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 export const MAX_DELETION_RECOVERY_ATTEMPTS = 10;
+export const MAX_RETENTION_CLEANUP_BATCH_SIZE = 400; // Bounded <= 400 (< Firestore 500 batch limit)
+
+/**
+ * X05.04: Enforces non-empty single-document UID scope so deletion/cleanup never traverses outside `uid`.
+ */
+export function validateScopedUid(uid: string): string {
+  const clean = typeof uid === "string" ? uid.trim() : "";
+  if (
+    !clean ||
+    clean.length > 128 ||
+    clean.includes("/") ||
+    clean.includes("\\") ||
+    clean.includes("..")
+  ) {
+    throw new HttpsError("invalid-argument", "Mã định danh tài khoản (uid) không hợp lệ cho phạm vi xóa.");
+  }
+  return clean;
+}
 
 export const OWNER_SCOPED_SERVER_COLLECTIONS = [
   "server_bank_connections",
@@ -95,12 +120,29 @@ export interface DeleteAccountResult {
   readonly leaseEpoch: number;
 }
 
+export interface RetentionCleanupCheckpoint {
+  readonly lastRunAtMs: number;
+  readonly correlationId: string;
+  readonly lastJobExpiresAtMs?: number | null;
+  readonly lastTombstoneExpiresAtMs?: number | null;
+  readonly totalPurgedJobs: number;
+  readonly totalPurgedTombstones: number;
+  readonly deadLetterJobs: number;
+  readonly hasMore: boolean;
+}
+
 export interface RecoverStaleDeletionsResult {
   readonly checkedJobs: number;
   readonly resumedJobs: number;
   readonly failedResumes: number;
+  readonly deadLetterJobs: number;
+  readonly deadLetterRefHashes: readonly string[];
   readonly purgedExpiredJobs: number;
   readonly purgedExpiredTombstones: number;
+  readonly batchLimitApplied: number;
+  readonly hasMore: boolean;
+  readonly checkpoint: RetentionCleanupCheckpoint;
+  readonly telemetry: RedactedTelemetryEvent;
 }
 
 function isAuthUserNotFoundError(err: unknown): boolean {
@@ -177,11 +219,13 @@ export function assertRecentAuthTime(
 
 async function deleteQueryInBatches(
   db: admin.firestore.Firestore,
-  queryFactory: () => admin.firestore.Query
+  queryFactory: () => admin.firestore.Query,
+  batchSize: number = MAX_RETENTION_CLEANUP_BATCH_SIZE
 ): Promise<number> {
+  const boundedLimit = Math.max(1, Math.min(Math.floor(batchSize), MAX_RETENTION_CLEANUP_BATCH_SIZE));
   let deleted = 0;
   while (true) {
-    const snap = await queryFactory().limit(400).get();
+    const snap = await queryFactory().limit(boundedLimit).get();
     if (snap.empty) break;
     const batch = db.batch();
     for (const doc of snap.docs) {
@@ -189,15 +233,16 @@ async function deleteQueryInBatches(
     }
     await batch.commit();
     deleted += snap.size;
-    if (snap.size < 400) break;
+    if (snap.size < boundedLimit) break;
   }
   return deleted;
 }
 
 export async function purgeServerCollectionsForOwner(
   db: admin.firestore.Firestore,
-  cleanUid: string
+  rawUid: string
 ): Promise<number> {
+  const cleanUid = validateScopedUid(rawUid);
   let deletedCount = 0;
   for (const colName of OWNER_SCOPED_SERVER_COLLECTIONS) {
     deletedCount += await deleteQueryInBatches(db, () =>
@@ -265,10 +310,11 @@ export async function verifySharedReferencesClean(
 
 export async function verifyOwnerAccountClean(
   db: admin.firestore.Firestore,
-  cleanUid: string,
+  rawUid: string,
   checkUserSubtree: boolean,
   discoveredFamilies: readonly DiscoveredFamilyTarget[] = []
 ): Promise<boolean> {
+  const cleanUid = validateScopedUid(rawUid);
   if (checkUserSubtree) {
     const userDocRef = db.collection("users").doc(cleanUid);
     const [userSnap, subCols] = await Promise.all([
@@ -522,10 +568,7 @@ export async function runAccountDeletion(
   uid: string,
   options: DeleteAccountOptions = {}
 ): Promise<DeleteAccountResult> {
-  const cleanUid = uid.trim();
-  if (!cleanUid) {
-    throw new HttpsError("invalid-argument", "Thiếu mã người dùng cần xóa dữ liệu.");
-  }
+  const cleanUid = validateScopedUid(uid);
 
   const getNowMs = () => (options.nowProvider ? options.nowProvider() : options.nowMs ?? Date.now());
   const nowMs = getNowMs();
@@ -1239,30 +1282,50 @@ const RESUMABLE_IN_PROGRESS_PHASES = new Set<string>([
 ]);
 
 /**
- * Scheduled recovery & PII minimization sweeper:
+ * Scheduled recovery & PII minimization sweeper (X05.04):
  * 1. Resumes stalled `account_deletion_jobs` stuck in `in_progress` (any interrupted phase:
  *    `DISCOVERED`, `PURGING_SHARED_REFERENCES`, `PURGING_PRIVATE_DATA`, `VERIFYING`, `AUTH_DELETED`)
  *    past `leaseExpiresAtMs`, plus `RETRYABLE` / `failed` jobs.
- * 2. Purges ONLY terminal expired `completed` jobs (never active/uncompleted jobs) and `deleted` tombstones past `expiresAtMs`.
+ * 2. Purges ONLY terminal expired `completed` / `BLOCKED_PRECONDITION` jobs and `deleted` tombstones
+ *    past `expiresAtMs`, strictly bounded to `<= MAX_RETENTION_CLEANUP_BATCH_SIZE` (`400`) per batch.
+ * 3. Tracks dead-lettered `NEEDS_OPERATOR` jobs without deleting them, supports resumable checkpointing,
+ *    and emits a redacted zero-PII structured telemetry event (`X15.01`).
  */
 export async function recoverStaleAccountDeletionJobs(params: {
   readonly db: admin.firestore.Firestore;
   readonly authClient: AccountDeletionAuthClient;
   readonly nowMs?: number;
   readonly batchLimit?: number;
+  readonly correlationId?: string;
+  readonly checkpoint?: Partial<RetentionCleanupCheckpoint>;
+  readonly persistCheckpoint?: boolean;
 }): Promise<RecoverStaleDeletionsResult> {
+  const sweepWallStartMs = Date.now();
   const { db, authClient, nowMs = Date.now(), batchLimit = 25 } = params;
+  const effectiveBatchLimit =
+    typeof batchLimit === "number" && Number.isFinite(batchLimit)
+      ? Math.max(1, Math.min(Math.floor(batchLimit), MAX_RETENTION_CLEANUP_BATCH_SIZE))
+      : 25;
+  const correlationId =
+    typeof params.correlationId === "string" && params.correlationId.trim().length > 0
+      ? params.correlationId.trim().slice(0, 128)
+      : `ret_${crypto.randomUUID()}`;
+
   let checkedJobs = 0;
   let resumedJobs = 0;
   let failedResumes = 0;
   let purgedExpiredJobs = 0;
   let purgedExpiredTombstones = 0;
+  let maxPurgedJobExpiresAtMs: number | null = params.checkpoint?.lastJobExpiresAtMs ?? null;
+  let maxPurgedTombstoneExpiresAtMs: number | null =
+    params.checkpoint?.lastTombstoneExpiresAtMs ?? null;
   const handledJobIds = new Set<string>();
+  const deadLetterRefHashes = new Set<string>();
 
   const inProgressSnap = await db
     .collection("account_deletion_jobs")
     .where("status", "==", "in_progress")
-    .limit(batchLimit)
+    .limit(effectiveBatchLimit)
     .get();
 
   for (const jobDoc of inProgressSnap.docs) {
@@ -1270,12 +1333,16 @@ export async function recoverStaleAccountDeletionJobs(params: {
     handledJobIds.add(jobDoc.id);
     checkedJobs += 1;
     const d = jobDoc.data() ?? {};
+    const phase = typeof d.phase === "string" ? d.phase : "";
+    if (phase === "NEEDS_OPERATOR") {
+      deadLetterRefHashes.add(hashTelemetryActor(jobDoc.id));
+      continue;
+    }
     const leaseExpiresAtMs = typeof d.leaseExpiresAtMs === "number" ? d.leaseExpiresAtMs : 0;
     if (leaseExpiresAtMs > nowMs) {
       continue;
     }
-    const phase = typeof d.phase === "string" ? d.phase : "";
-    if (phase === "BLOCKED_PRECONDITION" || phase === "NEEDS_OPERATOR") {
+    if (phase === "BLOCKED_PRECONDITION") {
       continue;
     }
     try {
@@ -1294,13 +1361,13 @@ export async function recoverStaleAccountDeletionJobs(params: {
   const failedSnap = await db
     .collection("account_deletion_jobs")
     .where("status", "==", "failed")
-    .limit(batchLimit)
+    .limit(effectiveBatchLimit)
     .get();
 
   const retryableSnap = await db
     .collection("account_deletion_jobs")
     .where("phase", "==", "RETRYABLE")
-    .limit(batchLimit)
+    .limit(effectiveBatchLimit)
     .get();
 
   for (const jobDoc of [...failedSnap.docs, ...retryableSnap.docs]) {
@@ -1309,12 +1376,14 @@ export async function recoverStaleAccountDeletionJobs(params: {
     const lastError = typeof d.lastError === "string" ? d.lastError : "";
     const phase = typeof d.phase === "string" ? d.phase : "";
     const attemptCount = typeof d.attemptCount === "number" ? d.attemptCount : 0;
+    if (phase === "NEEDS_OPERATOR" || attemptCount >= MAX_DELETION_RECOVERY_ATTEMPTS) {
+      deadLetterRefHashes.add(hashTelemetryActor(jobDoc.id));
+      continue;
+    }
     if (
       phase === "BLOCKED_PRECONDITION" ||
-      phase === "NEEDS_OPERATOR" ||
       phase === "COMPLETED" ||
-      lastError === "FAMILY_OWNER_TRANSFER_REQUIRED" ||
-      attemptCount >= MAX_DELETION_RECOVERY_ATTEMPTS
+      lastError === "FAMILY_OWNER_TRANSFER_REQUIRED"
     ) {
       continue;
     }
@@ -1339,18 +1408,42 @@ export async function recoverStaleAccountDeletionJobs(params: {
     }
   }
 
-  // Purge ONLY terminal expired `completed` jobs (NEVER purge active/uncompleted/retryable jobs!)
+  // Surface any dead-lettered `NEEDS_OPERATOR` jobs in redacted audit telemetry (never auto-purged)
+  const deadLetterSnap = await db
+    .collection("account_deletion_jobs")
+    .where("phase", "==", "NEEDS_OPERATOR")
+    .limit(effectiveBatchLimit)
+    .get();
+  for (const doc of deadLetterSnap.docs) {
+    deadLetterRefHashes.add(hashTelemetryActor(doc.id));
+  }
+
+  // Purge ONLY terminal expired `completed` / `BLOCKED_PRECONDITION` jobs (NEVER active/retryable/dead-letter jobs!)
   const expiredJobsSnap = await db
     .collection("account_deletion_jobs")
     .where("expiresAtMs", "<=", nowMs)
-    .limit(batchLimit)
+    .limit(effectiveBatchLimit)
     .get();
 
   if (!expiredJobsSnap.empty) {
     const batch = db.batch();
     let count = 0;
     for (const doc of expiredJobsSnap.docs) {
+      if (count >= effectiveBatchLimit) break;
       const d = doc.data() ?? {};
+      const expiresAtMs =
+        typeof d.expiresAtMs === "number" && Number.isFinite(d.expiresAtMs) ? d.expiresAtMs : null;
+      if (expiresAtMs === null || expiresAtMs > nowMs) {
+        continue;
+      }
+      // Scope guard: only purge records cleanly bound to this single UID doc id
+      if (!doc.id.trim() || (typeof d.uid === "string" && d.uid.trim() !== doc.id)) {
+        continue;
+      }
+      if (d.phase === "NEEDS_OPERATOR") {
+        deadLetterRefHashes.add(hashTelemetryActor(doc.id));
+        continue;
+      }
       const isCompletedClean = d.status === "completed" && d.verifiedClean === true;
       const isBlockedPrecondition =
         d.status === "failed" &&
@@ -1358,6 +1451,9 @@ export async function recoverStaleAccountDeletionJobs(params: {
       if (isCompletedClean || isBlockedPrecondition) {
         batch.delete(doc.ref);
         count += 1;
+        if (maxPurgedJobExpiresAtMs === null || expiresAtMs > maxPurgedJobExpiresAtMs) {
+          maxPurgedJobExpiresAtMs = expiresAtMs;
+        }
       }
     }
     if (count > 0) {
@@ -1369,17 +1465,32 @@ export async function recoverStaleAccountDeletionJobs(params: {
   const expiredTombstonesSnap = await db
     .collection("account_deletion_tombstones")
     .where("expiresAtMs", "<=", nowMs)
-    .limit(batchLimit)
+    .limit(effectiveBatchLimit)
     .get();
 
   if (!expiredTombstonesSnap.empty) {
     const batch = db.batch();
     let count = 0;
     for (const doc of expiredTombstonesSnap.docs) {
+      if (count >= effectiveBatchLimit) break;
       const d = doc.data() ?? {};
+      const expiresAtMs =
+        typeof d.expiresAtMs === "number" && Number.isFinite(d.expiresAtMs) ? d.expiresAtMs : null;
+      if (expiresAtMs === null || expiresAtMs > nowMs) {
+        continue;
+      }
+      if (!doc.id.trim() || (typeof d.uid === "string" && d.uid.trim() !== doc.id)) {
+        continue;
+      }
       if (d.status === "deleted") {
         batch.delete(doc.ref);
         count += 1;
+        if (
+          maxPurgedTombstoneExpiresAtMs === null ||
+          expiresAtMs > maxPurgedTombstoneExpiresAtMs
+        ) {
+          maxPurgedTombstoneExpiresAtMs = expiresAtMs;
+        }
       }
     }
     if (count > 0) {
@@ -1388,11 +1499,69 @@ export async function recoverStaleAccountDeletionJobs(params: {
     }
   }
 
+  const sortedDeadLetters = Array.from(deadLetterRefHashes).sort();
+  const deadLetterJobs = sortedDeadLetters.length;
+  const hasMore =
+    (purgedExpiredJobs > 0 && expiredJobsSnap.size >= effectiveBatchLimit) ||
+    (purgedExpiredTombstones > 0 && expiredTombstonesSnap.size >= effectiveBatchLimit) ||
+    (resumedJobs > 0 && inProgressSnap.size >= effectiveBatchLimit);
+
+  const nextCheckpoint: RetentionCleanupCheckpoint = {
+    lastRunAtMs: nowMs,
+    correlationId,
+    lastJobExpiresAtMs: maxPurgedJobExpiresAtMs,
+    lastTombstoneExpiresAtMs: maxPurgedTombstoneExpiresAtMs,
+    totalPurgedJobs: (params.checkpoint?.totalPurgedJobs ?? 0) + purgedExpiredJobs,
+    totalPurgedTombstones: (params.checkpoint?.totalPurgedTombstones ?? 0) + purgedExpiredTombstones,
+    deadLetterJobs,
+    hasMore
+  };
+
+  if (params.persistCheckpoint) {
+    await db
+      .collection("system_retention_checkpoints")
+      .doc("account_deletion")
+      .set(nextCheckpoint, { merge: true });
+  }
+
+  const telemetryStatus =
+    failedResumes > 0
+      ? "partial_failure"
+      : deadLetterJobs > 0
+        ? "completed_with_dead_letters"
+        : "completed";
+  const telemetry = buildRedactedTelemetryEvent({
+    correlationId,
+    eventCode: "ACCOUNT_DELETION_RETENTION_SWEEP",
+    status: telemetryStatus,
+    stage: "cleanup",
+    latencyMs: Math.max(0, Date.now() - sweepWallStartMs),
+    retryCount: failedResumes,
+    timestampMs: nowMs,
+    metadata: {
+      checkedJobs,
+      resumedJobs,
+      failedResumes,
+      deadLetterJobs,
+      deadLetterRefHashes: sortedDeadLetters.slice(0, 25),
+      purgedExpiredJobs,
+      purgedExpiredTombstones,
+      batchLimitApplied: effectiveBatchLimit,
+      hasMore
+    }
+  });
+
   return {
     checkedJobs,
     resumedJobs,
     failedResumes,
+    deadLetterJobs,
+    deadLetterRefHashes: sortedDeadLetters,
     purgedExpiredJobs,
-    purgedExpiredTombstones
+    purgedExpiredTombstones,
+    batchLimitApplied: effectiveBatchLimit,
+    hasMore,
+    checkpoint: nextCheckpoint,
+    telemetry
   };
 }
