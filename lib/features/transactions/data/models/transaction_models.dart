@@ -14,6 +14,8 @@ class WalletModel {
   final bool isEstimatedBalance;
   final String? lastAuditId;
   final bool hasPendingWrites;
+  final bool isArchived;
+  final bool isDeleted;
 
   const WalletModel({
     required this.id,
@@ -27,6 +29,8 @@ class WalletModel {
     required this.isEstimatedBalance,
     this.lastAuditId,
     required this.hasPendingWrites,
+    this.isArchived = false,
+    this.isDeleted = false,
   });
 
   factory WalletModel.fromFirestore(
@@ -52,6 +56,8 @@ class WalletModel {
       isEstimatedBalance: (d['isEstimatedBalance'] as bool?) ?? true,
       lastAuditId: d['lastAuditId'] as String?,
       hasPendingWrites: doc.metadata.hasPendingWrites,
+      isArchived: (d['isArchived'] as bool?) ?? false,
+      isDeleted: (d['isDeleted'] as bool?) ?? (d['deletedAt'] != null),
     );
   }
 
@@ -68,6 +74,8 @@ class WalletModel {
       isEstimatedBalance: isEstimatedBalance,
       lastAuditId: lastAuditId,
       hasPendingWrites: hasPendingWrites,
+      isArchived: isArchived,
+      isDeleted: isDeleted,
     );
   }
 }
@@ -78,6 +86,8 @@ class CategoryModel {
   final String name;
   final String direction;
   final String iconKey;
+  final bool isArchived;
+  final bool isSystem;
 
   const CategoryModel({
     required this.id,
@@ -85,6 +95,8 @@ class CategoryModel {
     required this.name,
     required this.direction,
     required this.iconKey,
+    this.isArchived = false,
+    this.isSystem = false,
   });
 
   factory CategoryModel.fromFirestore(
@@ -97,6 +109,8 @@ class CategoryModel {
       name: (d['name'] as String?) ?? 'Khác',
       direction: (d['direction'] as String?) ?? 'debit',
       iconKey: (d['iconKey'] as String?) ?? 'category',
+      isArchived: (d['isArchived'] as bool?) ?? false,
+      isSystem: (d['isSystem'] as bool?) ?? false,
     );
   }
 
@@ -107,6 +121,8 @@ class CategoryModel {
       name: name,
       direction: direction,
       iconKey: iconKey,
+      isArchived: isArchived,
+      isSystem: isSystem,
     );
   }
 }

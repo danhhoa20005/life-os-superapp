@@ -97,4 +97,22 @@ abstract interface class TransactionRepository {
     required String monthKey,
     required FinancialAggregationResult summary,
   });
+
+  Future<Result<CategoryEntity>> renameCategory({
+    required String userId,
+    required String categoryId,
+    required String nextName,
+  });
+
+  Future<Result<int>> archiveAndRemapCategory({
+    required String userId,
+    required String sourceCategoryId,
+    required String targetCategoryId,
+  });
+
+  Future<Result<int>> importCsvTransactions({
+    required String userId,
+    required String walletId,
+    required String rawCsv,
+  });
 }

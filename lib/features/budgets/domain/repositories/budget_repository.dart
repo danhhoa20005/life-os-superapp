@@ -1,5 +1,6 @@
 import '../../../../core/error/app_exception.dart';
 import '../entities/budget_entities.dart';
+import '../entities/budget_lifecycle_engine.dart';
 
 abstract interface class BudgetRepository {
   Stream<Result<List<BudgetEntity>>> watchBudgets({
@@ -19,6 +20,13 @@ abstract interface class BudgetRepository {
     required String monthKey,
     required int limitMinor,
     int alertThresholdPct = 80,
+    BudgetRolloverPolicy rolloverPolicy = BudgetRolloverPolicy.reset,
+  });
+
+  Future<Result<int>> rolloverBudgetsToMonth({
+    required String userId,
+    required String sourceMonthKey,
+    required String targetMonthKey,
   });
 
   Future<Result<void>> createFund({

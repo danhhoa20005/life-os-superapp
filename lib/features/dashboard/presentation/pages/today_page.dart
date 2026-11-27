@@ -185,7 +185,7 @@ class _TodayPageState extends State<TodayPage> {
     ),
   ];
 
-  final Set<String> _pinnedIds = <String>{
+  static const List<String> _defaultPinnedIds = <String>[
     'bank_qr',
     'vehicles',
     'kitchen',
@@ -194,7 +194,10 @@ class _TodayPageState extends State<TodayPage> {
     'notes_salary',
     'habits',
     'settings',
-  };
+  ];
+
+  // LinkedHashSet preserves user's custom pinned order cleanly.
+  final Set<String> _pinnedIds = Set<String>.from(_defaultPinnedIds);
 
   bool _hideBalances = false;
   bool _isSyncingHideBalances = false;
@@ -228,6 +231,12 @@ class _TodayPageState extends State<TodayPage> {
     } else if (_hydratedUserId != currentUid) {
       _hydratedUserId = currentUid;
       _sessionDismissedRecIds.clear();
+      _pinnedIds
+        ..clear()
+        ..addAll(_defaultPinnedIds);
+      _hideBalances = false;
+      _personalizationSettings = const PersonalizationSettings();
+      _habits = const <HabitShortcut>[];
       _hydrateUserPrefs();
     }
     if (isTickerEnabled && isCurrentRoute) {
@@ -357,29 +366,80 @@ class _TodayPageState extends State<TodayPage> {
     return 'Thứ ${_weekdayVi(dt.weekday)}, ${dt.day} tháng ${dt.month}';
   }
 
+  void _reorderPinnedShortcut(String id, int delta) {
+    final list = _pinnedIds.toList();
+    final idx = list.indexOf(id);
+    final nextIdx = idx + delta;
+    if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return;
+    final moved = list.removeAt(idx);
+    list.insert(nextIdx, moved);
+    setState(() {
+      _pinnedIds
+        ..clear()
+        ..addAll(list);
+      _personalizationSettings = _personalizationSettings.copyWith(
+        pinnedFeatureIds: List<String>.unmodifiable(_pinnedIds),
+      );
+    });
+    UserBehaviorPrefs.savePinnedShortcuts(_pinnedIds);
+  }
+
+  void _resetPinnedShortcuts() {
+    setState(() {
+      _pinnedIds
+        ..clear()
+        ..addAll(_defaultPinnedIds);
+      _personalizationSettings = _personalizationSettings.copyWith(
+        pinnedFeatureIds: List<String>.unmodifiable(_pinnedIds),
+      );
+    });
+    UserBehaviorPrefs.savePinnedShortcuts(_pinnedIds);
+  }
+
   void _showCustomizeShortcutsSheet(BuildContext context) {
     final c = TammySemanticColors.of(context);
+    final byId = <String, _ShortcutSpec>{
+      for (final item in _allShortcuts) item.id: item,
+    };
     showModalBottomSheet<void>(
       context: context,
       useRootNavigator: true,
       useSafeArea: true,
+      isScrollControlled: true,
       builder: (sheetCtx) {
         return StatefulBuilder(
-          builder: (ctx, setModal) => Padding(
+          builder: (ctx, setModal) => SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(18, 8, 18, 22),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Ghim tiện ích yêu thích trên Trang chủ',
-                  style: TextStyle(
-                    fontSize: 16.5,
-                    fontWeight: FontWeight.w800,
-                    color: c.textPrimary,
-                  ),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      'Ghim & sắp xếp tiện ích Trang chủ',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                        color: c.textPrimary,
+                      ),
+                    ),
+                    TextButton.icon(
+                      key: const Key('today_reset_shortcuts_button'),
+                      onPressed: () {
+                        _resetPinnedShortcuts();
+                        setModal(() {});
+                      },
+                      icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                      label: const Text('Khôi phục mặc định'),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -431,6 +491,59 @@ class _TodayPageState extends State<TodayPage> {
                     );
                   }).toList(),
                 ),
+                const SizedBox(height: 14),
+                Text(
+                  'Thứ tự hiển thị (${_pinnedIds.length} thẻ)',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: c.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                for (final entry in _pinnedIds.toList().asMap().entries)
+                  if (byId[entry.value] != null)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '${entry.key + 1}. ${byId[entry.value]!.label}',
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 13.2,
+                              fontWeight: FontWeight.w600,
+                              color: c.textPrimary,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Đưa lên',
+                          icon: const Icon(
+                            Icons.arrow_upward_rounded,
+                            size: 18,
+                          ),
+                          onPressed: entry.key == 0
+                              ? null
+                              : () {
+                                  _reorderPinnedShortcut(entry.value, -1);
+                                  setModal(() {});
+                                },
+                        ),
+                        IconButton(
+                          tooltip: 'Đưa xuống',
+                          icon: const Icon(
+                            Icons.arrow_downward_rounded,
+                            size: 18,
+                          ),
+                          onPressed: entry.key >= _pinnedIds.length - 1
+                              ? null
+                              : () {
+                                  _reorderPinnedShortcut(entry.value, 1);
+                                  setModal(() {});
+                                },
+                        ),
+                      ],
+                    ),
               ],
             ),
           ),
@@ -958,8 +1071,12 @@ class _TodayPageState extends State<TodayPage> {
                       );
                     }
 
-                    final pinnedSpecs = _allShortcuts
-                        .where((s) => _pinnedIds.contains(s.id))
+                    final shortcutById = <String, _ShortcutSpec>{
+                      for (final s in _allShortcuts) s.id: s,
+                    };
+                    final pinnedSpecs = _pinnedIds
+                        .map((id) => shortcutById[id])
+                        .whereType<_ShortcutSpec>()
                         .toList();
 
                     return Center(
@@ -1249,7 +1366,7 @@ class _TodayMintSummarySection extends StatelessWidget {
     );
     final hasConfiguredBudget = totalBudgetLimit > 0;
     final spentPct = hasConfiguredBudget
-        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).clamp(0, 999).round()
+        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).round()
         : 0;
 
     final inboxCount =
@@ -1388,7 +1505,7 @@ class _TodayScheduleAndSpendRow extends StatelessWidget {
     );
     final hasConfiguredBudget = totalBudgetLimit > 0;
     final spentPct = hasConfiguredBudget
-        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).clamp(0, 999).round()
+        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).round()
         : 0;
 
     return IntrinsicHeight(
@@ -2182,7 +2299,7 @@ class _TodayInboxSection extends StatelessWidget {
     );
     final hasConfiguredBudget = totalBudgetLimit > 0;
     final spentPct = hasConfiguredBudget
-        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).clamp(0, 999).round()
+        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).round()
         : 0;
 
     final inboxItems = <_InboxActionItem>[
@@ -2918,7 +3035,7 @@ class _TodayRecommendationsCardSection extends StatelessWidget {
     );
     final hasConfiguredBudget = totalBudgetLimit > 0;
     final spentPct = hasConfiguredBudget
-        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).clamp(0, 999).round()
+        ? ((monthlyExpenseMinor * 100) / totalBudgetLimit).round()
         : 0;
     final budgetUsageRatio = hasConfiguredBudget
         ? (monthlyExpenseMinor / totalBudgetLimit).clamp(0.0, 2.0)

@@ -26,6 +26,7 @@ import '../../../budgets/presentation/bloc/budget_bloc.dart';
 import '../../../vehicles/domain/entities/vehicle_entities.dart';
 import '../../../vehicles/presentation/bloc/vehicle_bloc.dart';
 import '../../domain/entities/transaction_entities.dart';
+import '../../domain/entities/transaction_report_and_csv_engine.dart';
 import '../bloc/transaction_bloc.dart';
 import '../bloc/transaction_event.dart';
 import '../bloc/transaction_state.dart';
@@ -324,39 +325,15 @@ class _FinancePageState extends State<FinancePage> {
     required List<TransactionEntity> transactions,
     required List<WalletEntity> wallets,
   }) async {
-    final walletNames = <String, String>{for (final w in wallets) w.id: w.name};
-    String esc(String input) {
-      final cleaned = input.replaceAll('"', '""').replaceAll('\n', ' ');
-      return '"$cleaned"';
-    }
-
-    final buf = StringBuffer()
-      ..writeln(
-        'ThoiGian,MaButToan,TaiKhoanVi,PhanLoai,HangMuc,NoiDung,SoTienVND,SoDuSauGD,TrangThai',
-      );
-
-    for (final tx in transactions) {
-      final dt =
-          '${tx.occurredAt.year}-${tx.occurredAt.month.toString().padLeft(2, '0')}-${tx.occurredAt.day.toString().padLeft(2, '0')} '
-          '${tx.occurredAt.hour.toString().padLeft(2, '0')}:${tx.occurredAt.minute.toString().padLeft(2, '0')}';
-      final wName = tx.walletName ?? walletNames[tx.walletId] ?? tx.walletId;
-      final signedAmt = tx.direction == 'credit'
-          ? tx.amountMinor
-          : -tx.amountMinor;
-      final balAfter = tx.balanceAfterMinor?.toString() ?? '';
-      final status = tx.isReversed
-          ? 'REVERSED'
-          : tx.verification.name.toUpperCase();
-      buf.writeln(
-        '${esc(dt)},${esc(tx.id)},${esc(wName)},${esc(tx.kind.name)},${esc(tx.categoryName)},'
-        '${esc(tx.merchant)},$signedAmt,$balAfter,${esc(status)}',
-      );
-    }
+    final csvContent = TransactionReportAndCsvEngine.exportStatementCsv(
+      transactions: transactions,
+      wallets: wallets,
+    );
 
     final fileName = 'SaoKe_LifeOS_$monthKey.csv';
     final savedPath = await sl<NativeAppUpdaterBridge>().shareTextFile(
       fileName: fileName,
-      content: buf.toString(),
+      content: csvContent,
       mimeType: 'text/csv',
       title: 'Sao kê Sổ cái Life OS ($monthKey)',
     );
@@ -3643,9 +3620,15 @@ class _BudgetsAndFundsTabView extends StatelessWidget {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Đã chi: ${_fmtMoney(b.spentMinor)} / Hạn mức: ${_fmtMoney(b.limitMinor)}',
+                              b.remainingMinor < 0
+                                  ? 'Đã chi: ${_fmtMoney(b.spentMinor)} / ${_fmtMoney(b.limitMinor)} · Vượt hạn mức: -${_fmtMoney(b.remainingMinor.abs())}'
+                                  : 'Đã chi: ${_fmtMoney(b.spentMinor)} / ${_fmtMoney(b.limitMinor)} · Còn lại: ${_fmtMoney(b.remainingMinor)}',
+                              softWrap: true,
                               style: Theme.of(context).textTheme.bodySmall
                                   ?.copyWith(
+                                    color: b.isExceeded
+                                        ? c.error
+                                        : c.textSecondary,
                                     fontFeatures: const [
                                       FontFeature.tabularFigures(),
                                     ],

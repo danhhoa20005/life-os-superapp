@@ -17,6 +17,8 @@ class FinancialAggregationResult extends Equatable {
   final int liquidAssetsMinor;
   final int savingsAssetsMinor;
   final int creditLiabilityMinor;
+  final int archivedWalletsBalanceMinor;
+  final int activeWalletCount;
   final int incomeMinor;
   final int grossExpenseMinor;
   final int refundMinor;
@@ -40,6 +42,8 @@ class FinancialAggregationResult extends Equatable {
     this.liquidAssetsMinor = 0,
     this.savingsAssetsMinor = 0,
     this.creditLiabilityMinor = 0,
+    this.archivedWalletsBalanceMinor = 0,
+    this.activeWalletCount = 0,
     required this.incomeMinor,
     required this.grossExpenseMinor,
     this.refundMinor = 0,
@@ -99,6 +103,8 @@ class FinancialAggregationResult extends Equatable {
     liquidAssetsMinor,
     savingsAssetsMinor,
     creditLiabilityMinor,
+    archivedWalletsBalanceMinor,
+    activeWalletCount,
     incomeMinor,
     grossExpenseMinor,
     refundMinor,
@@ -132,6 +138,7 @@ abstract final class FinancialAggregationEngine {
     List<TransactionEntity> transactions,
     DateTime day, {
     List<WalletEntity> wallets = const [],
+    bool includeArchivedWallets = false,
   }) {
     final start = day.isUtc
         ? DateTime.utc(day.year, day.month, day.day)
@@ -142,6 +149,7 @@ abstract final class FinancialAggregationEngine {
       startInclusive: start,
       endExclusive: end,
       wallets: wallets,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -150,6 +158,7 @@ abstract final class FinancialAggregationEngine {
     List<TransactionEntity> transactions,
     DateTime anchorDate, {
     List<WalletEntity> wallets = const [],
+    bool includeArchivedWallets = false,
   }) {
     final dayStart = anchorDate.isUtc
         ? DateTime.utc(anchorDate.year, anchorDate.month, anchorDate.day)
@@ -163,6 +172,7 @@ abstract final class FinancialAggregationEngine {
       startInclusive: start,
       endExclusive: end,
       wallets: wallets,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -173,6 +183,7 @@ abstract final class FinancialAggregationEngine {
     int month, {
     List<WalletEntity> wallets = const [],
     bool useUtc = false,
+    bool includeArchivedWallets = false,
   }) {
     final start = useUtc
         ? DateTime.utc(year, month, 1)
@@ -185,6 +196,7 @@ abstract final class FinancialAggregationEngine {
       startInclusive: start,
       endExclusive: end,
       wallets: wallets,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -193,6 +205,7 @@ abstract final class FinancialAggregationEngine {
     List<TransactionEntity> transactions,
     String monthKey, {
     List<WalletEntity> wallets = const [],
+    bool includeArchivedWallets = false,
   }) {
     final parts = monthKey.split('-');
     if (parts.length == 2) {
@@ -202,13 +215,15 @@ abstract final class FinancialAggregationEngine {
         final matching = transactions
             .where((tx) {
               if (tx.monthKey == monthKey) return true;
-              return tx.occurredAt.year == year && tx.occurredAt.month == month;
+              final local = tx.occurredAt.toLocal();
+              return local.year == year && local.month == month;
             })
             .toList(growable: false);
         return aggregate(
           matching,
           wallets: wallets,
           allReferenceTransactions: transactions,
+          includeArchivedWallets: includeArchivedWallets,
         );
       }
     }
@@ -219,6 +234,7 @@ abstract final class FinancialAggregationEngine {
       matching,
       wallets: wallets,
       allReferenceTransactions: transactions,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -229,6 +245,7 @@ abstract final class FinancialAggregationEngine {
     int quarter, {
     List<WalletEntity> wallets = const [],
     bool useUtc = false,
+    bool includeArchivedWallets = false,
   }) {
     final q = quarter.clamp(1, 4);
     final startMonth = (q - 1) * 3 + 1;
@@ -243,6 +260,7 @@ abstract final class FinancialAggregationEngine {
       startInclusive: start,
       endExclusive: end,
       wallets: wallets,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -252,6 +270,7 @@ abstract final class FinancialAggregationEngine {
     int year, {
     List<WalletEntity> wallets = const [],
     bool useUtc = false,
+    bool includeArchivedWallets = false,
   }) {
     final start = useUtc ? DateTime.utc(year, 1, 1) : DateTime(year, 1, 1);
     final end = useUtc
@@ -262,6 +281,7 @@ abstract final class FinancialAggregationEngine {
       startInclusive: start,
       endExclusive: end,
       wallets: wallets,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -274,6 +294,7 @@ abstract final class FinancialAggregationEngine {
     required DateTime startInclusive,
     required DateTime endExclusive,
     List<WalletEntity> wallets = const [],
+    bool includeArchivedWallets = false,
   }) {
     final sliced = transactions
         .where(
@@ -286,6 +307,7 @@ abstract final class FinancialAggregationEngine {
       sliced,
       wallets: wallets,
       allReferenceTransactions: transactions,
+      includeArchivedWallets: includeArchivedWallets,
     );
   }
 
@@ -305,6 +327,7 @@ abstract final class FinancialAggregationEngine {
     List<TransactionEntity> transactions, {
     List<WalletEntity> wallets = const [],
     List<TransactionEntity>? allReferenceTransactions,
+    bool includeArchivedWallets = false,
   }) {
     final refList = allReferenceTransactions ?? transactions;
     final reversedTargetIds = <String>{};
@@ -317,11 +340,21 @@ abstract final class FinancialAggregationEngine {
       }
     }
 
-    final netWorth = wallets.fold<int>(0, (sum, w) => sum + w.balanceMinor);
+    var netWorth = 0;
     var liquidAssets = 0;
     var savingsAssets = 0;
     var creditLiability = 0;
+    var archivedWalletsBalance = 0;
+    var activeWalletCount = 0;
+
     for (final w in wallets) {
+      if (w.isDeleted) continue;
+      if (w.isArchived) {
+        archivedWalletsBalance += w.balanceMinor;
+        if (!includeArchivedWallets) continue;
+      }
+      activeWalletCount += 1;
+      netWorth += w.balanceMinor;
       switch (w.type) {
         case WalletType.cash:
         case WalletType.bank:
@@ -437,6 +470,8 @@ abstract final class FinancialAggregationEngine {
       liquidAssetsMinor: liquidAssets,
       savingsAssetsMinor: savingsAssets,
       creditLiabilityMinor: creditLiability,
+      archivedWalletsBalanceMinor: archivedWalletsBalance,
+      activeWalletCount: activeWalletCount,
       incomeMinor: incomeMinor,
       grossExpenseMinor: grossExpenseMinor,
       refundMinor: refundMinor,

@@ -133,19 +133,22 @@ class FamilyRemoteDataSource {
           const <dynamic, dynamic>{},
     );
 
-    final members = rawMemberIds.map((uid) {
-      final roleStr = rawRoles[uid]?.toString() ?? 'member';
-      final role = switch (roleStr) {
-        'owner' => HouseholdRole.owner,
-        'admin' => HouseholdRole.admin,
-        _ => HouseholdRole.member,
-      };
-      return FamilyMemberInfo(
-        userId: uid,
-        fullName: rawNames[uid]?.toString() ?? 'Thành viên',
-        role: role,
-      );
-    }).toList();
+    final members = rawMemberIds
+        .where((uid) => rawRoles[uid]?.toString() != 'revoked')
+        .map((uid) {
+          final roleStr = rawRoles[uid]?.toString() ?? 'member';
+          final role = switch (roleStr) {
+            'owner' => HouseholdRole.owner,
+            'admin' => HouseholdRole.admin,
+            _ => HouseholdRole.member,
+          };
+          return FamilyMemberInfo(
+            userId: uid,
+            fullName: rawNames[uid]?.toString() ?? 'Thành viên',
+            role: role,
+          );
+        })
+        .toList();
 
     final spaceType = _parseSpaceType(d['spaceType'] as String?);
     final famId = (d['id'] as String?) ?? doc.id;
@@ -220,7 +223,7 @@ class FamilyRemoteDataSource {
       name: famName,
       spaceType: spaceType,
       createdBy: (d['createdBy'] as String?) ?? '',
-      memberIds: rawMemberIds,
+      memberIds: members.map((m) => m.userId).toList(growable: false),
       members: members,
       pendingInvites: List.unmodifiable(pendingInvites),
       createdAt: _readDateTime(d['createdAt'], now),

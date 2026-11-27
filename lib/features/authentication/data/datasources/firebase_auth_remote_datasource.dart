@@ -7,6 +7,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 
 import '../../../../app/config/firebase_config.dart';
 import '../../../../core/error/app_exception.dart';
+import '../../domain/entities/auth_session_fsm.dart';
 import '../models/user_model.dart';
 
 typedef GoogleAuthHandler = Future<UserCredential> Function(FirebaseAuth auth);
@@ -582,8 +583,19 @@ class FirebaseAuthRemoteDataSource {
     }
     try {
       await currentUser.reload();
+    } on FirebaseAuthException catch (e) {
+      final kind = AuthErrorClassifier.classify(
+        code: e.code,
+        message: e.message ?? '',
+      );
+      if (kind == AuthErrorKind.disabled ||
+          kind == AuthErrorKind.requiresRecentLogin ||
+          e.code == 'user-token-expired' ||
+          e.code == 'user-not-found') {
+        rethrow;
+      }
     } catch (_) {
-      // Safe fallback for mock auth instances that do not implement network reload.
+      // Safe fallback only for mock auth instances lacking network reload().
     }
     final refreshedUser = _firebaseAuth.currentUser ?? currentUser;
     final userRef = _firestore.collection('users').doc(refreshedUser.uid);
@@ -618,17 +630,27 @@ class FirebaseAuthRemoteDataSource {
     return UserModel.fromFirestore(updatedSnap);
   }
 
+  void _assertOwnerAndAllowedPatch({
+    required String targetUserId,
+    required Map<String, dynamic> updates,
+  }) {
+    final currentUser = _firebaseAuth.currentUser;
+    final violation = AuthProfilePatchValidator.validateOwnerMutation(
+      authenticatedUid: currentUser?.uid,
+      targetUserId: targetUserId,
+      updateKeys: updates.keys,
+    );
+    if (violation != null) {
+      throw AppException(code: 'PERMISSION_DENIED', message: violation);
+    }
+  }
+
   Future<UserModel> updateUserProfile({
     required String userId,
     required String fullName,
     String? phoneNumber,
     String? timezone,
   }) async {
-    final currentUser = _firebaseAuth.currentUser;
-    if (currentUser != null && currentUser.uid == userId) {
-      await currentUser.updateDisplayName(fullName);
-    }
-    final ref = _firestore.collection('users').doc(userId);
     final updates = <String, dynamic>{
       'fullName': fullName,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
@@ -641,6 +663,10 @@ class FirebaseAuthRemoteDataSource {
     if (timezone != null && timezone.trim().isNotEmpty) {
       updates['timezone'] = timezone.trim();
     }
+    _assertOwnerAndAllowedPatch(targetUserId: userId, updates: updates);
+    final currentUser = _firebaseAuth.currentUser!;
+    await currentUser.updateDisplayName(fullName);
+    final ref = _firestore.collection('users').doc(userId);
     await ref.update(updates);
     final snap = await ref.get();
     return UserModel.fromFirestore(snap);
@@ -704,11 +730,13 @@ class FirebaseAuthRemoteDataSource {
   }
 
   Future<UserModel> completeOnboarding({required String userId}) async {
-    final ref = _firestore.collection('users').doc(userId);
-    await ref.update({
+    final updates = <String, dynamic>{
       'onboardingCompleted': true,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
-    });
+    };
+    _assertOwnerAndAllowedPatch(targetUserId: userId, updates: updates);
+    final ref = _firestore.collection('users').doc(userId);
+    await ref.update(updates);
     final snap = await ref.get();
     return UserModel.fromFirestore(snap);
   }
@@ -718,18 +746,33 @@ class FirebaseAuthRemoteDataSource {
     bool? availabilityOptIn,
     String? activeFamilyId,
   }) async {
+    final now = DateTime.now();
     final ref = _firestore.collection('users').doc(userId);
-    final updates = <String, dynamic>{
-      'updatedAt': Timestamp.fromDate(DateTime.now()),
-    };
+    final existingSnap = await ref.get();
+    final existingConsents = existingSnap.exists
+        ? UserModel.fromFirestore(existingSnap).consents
+        : const <ConsentRecord>[];
+
+    final updates = <String, dynamic>{'updatedAt': Timestamp.fromDate(now)};
     if (availabilityOptIn != null) {
       updates['availabilityOptIn'] = availabilityOptIn;
+      final updatedList = <ConsentRecord>[
+        ...existingConsents.where((c) => c.purpose != 'family_availability'),
+        ConsentRecord(
+          purpose: 'family_availability',
+          version: 'v2',
+          granted: availabilityOptIn,
+          updatedAtUtc: now.toUtc(),
+        ),
+      ];
+      updates['consents'] = updatedList.map((c) => c.toMap()).toList();
     }
     if (activeFamilyId != null) {
       updates['activeFamilyId'] = activeFamilyId.isEmpty
           ? null
           : activeFamilyId;
     }
+    _assertOwnerAndAllowedPatch(targetUserId: userId, updates: updates);
     await ref.update(updates);
     final snap = await ref.get();
     return UserModel.fromFirestore(snap);

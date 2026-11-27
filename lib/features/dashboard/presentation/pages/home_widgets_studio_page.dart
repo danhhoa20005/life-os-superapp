@@ -24,6 +24,7 @@ import '../../../transactions/domain/entities/transaction_entities.dart';
 import '../../../transactions/presentation/bloc/transaction_bloc.dart';
 import '../../../transactions/presentation/bloc/transaction_event.dart';
 import '../../../transactions/presentation/bloc/transaction_state.dart';
+import '../../domain/entities/home_widget_read_model.dart';
 import '../bloc/dashboard_bloc.dart';
 
 /// Google Material You (Material 3) Interactive Home-Screen AppWidget Studio & Auto-Sync Hub.
@@ -49,10 +50,18 @@ class _HomeWidgetsStudioPageState extends State<HomeWidgetsStudioPage> {
   String _groupLiveStatus = 'Chọn số người rồi chạm mức chia nhanh bên dưới';
 
   int _safeWidgetMode = 0; // 0 = Safe Spend, 1 = Hydration
+  bool _isSubmittingQuickAction = false;
+  final HomeWidgetSyncGuard _widgetSyncGuard = HomeWidgetSyncGuard();
+  String? _boundUid;
 
   @override
   void initState() {
     super.initState();
+    try {
+      final uid = context.read<AuthBloc>().state.user?.id;
+      _boundUid = uid;
+      _widgetSyncGuard.bindSession(uid);
+    } catch (_) {}
     UserBehaviorPrefs.loadHideBalances().then((masked) {
       if (mounted) {
         setState(() => _hideBalances = masked);
@@ -65,6 +74,34 @@ class _HomeWidgetsStudioPageState extends State<HomeWidgetsStudioPage> {
         setState(() => _groupMembers = fam.members.length.clamp(2, 20));
       }
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    String? currentUid;
+    try {
+      currentUid = context.read<AuthBloc>().state.user?.id;
+    } catch (_) {
+      currentUid = null;
+    }
+    if (currentUid != _boundUid) {
+      final prevUid = _boundUid;
+      _boundUid = currentUid;
+      _widgetSyncGuard.bindSession(currentUid);
+      _lastUndoTxId = null;
+      _lastUndoLabel = null;
+      _voiceStatusHint = 'Chạm nói, gõ nhanh hoặc bấm mức bên dưới';
+      _groupLiveStatus = 'Chọn số người rồi chạm mức chia nhanh bên dưới';
+      if (currentUid == null || (prevUid != null && prevUid != currentUid)) {
+        sl<NativeHomeWidgetBridge>().clearWidgetsOnSignOut();
+      }
+      UserBehaviorPrefs.loadHideBalances().then((masked) {
+        if (mounted) {
+          setState(() => _hideBalances = masked);
+        }
+      });
+    }
   }
 
   String _formatVndOrMasked(int minor, {String signPrefix = ''}) {
@@ -106,29 +143,52 @@ class _HomeWidgetsStudioPageState extends State<HomeWidgetsStudioPage> {
     required int usedPct,
   }) async {
     final dash = context.read<DashboardBloc>().state.data;
-    await sl<NativeHomeWidgetBridge>().syncWidgets(
-      netWorth: VndAmount.format(dash.netWorthMinor),
-      monthlyIncome: '+${VndAmount.format(dash.monthlyIncomeMinor)}',
-      monthlyExpense: '-${VndAmount.format(dash.monthlyExpenseMinor)}',
-      todayExpense: VndAmount.format(dash.todayExpenseMinor),
-      safeDaily: VndAmount.format(dash.dailySafeToSpendMinor),
+    final uid = context.read<AuthBloc>().state.user?.id ?? _boundUid;
+    if (uid == null || uid.trim().isEmpty) {
+      await sl<NativeHomeWidgetBridge>().clearWidgetsOnSignOut();
+      return;
+    }
+    final gen = _widgetSyncGuard.bindSession(uid);
+    final readModel = HomeWidgetReadModel.fromDashboard(
+      uid: uid,
+      generation: gen,
+      widgetId: 'studio_all_widgets',
+      dashboard: dash,
+      hideBalances: _hideBalances,
       wealthBadge: autoConfirm ? 'Auto-Ledger' : 'Đổi góc nhìn',
       groupTitle: groupTitle,
       groupStatus: _groupLiveStatus,
       runwayLabel: runwayLabel,
       dailyUsedPct: usedPct,
-      netWorthMinor: dash.netWorthMinor,
-      monthlyIncomeMinor: dash.monthlyIncomeMinor,
-      monthlyExpenseMinor: dash.monthlyExpenseMinor,
-      todayExpenseMinor: dash.todayExpenseMinor,
-      safeDailyMinor: dash.dailySafeToSpendMinor,
       groupMemberCount: _groupMembers,
-      hideBalances: _hideBalances,
+    );
+    _widgetSyncGuard.storeSnapshot(readModel);
+
+    await sl<NativeHomeWidgetBridge>().syncWidgets(
+      netWorth: readModel.netWorthLabel,
+      monthlyIncome: readModel.monthlyIncomeLabel,
+      monthlyExpense: readModel.monthlyExpenseLabel,
+      todayExpense: readModel.todayExpenseLabel,
+      safeDaily: readModel.safeDailyLabel,
+      wealthBadge: readModel.wealthBadge,
+      groupTitle: readModel.groupTitle,
+      groupStatus: readModel.groupStatus,
+      runwayLabel: readModel.runwayLabel,
+      dailyUsedPct: readModel.dailyUsedPct,
+      netWorthMinor: readModel.netWorthMinor,
+      monthlyIncomeMinor: readModel.monthlyIncomeMinor,
+      monthlyExpenseMinor: readModel.monthlyExpenseMinor,
+      todayExpenseMinor: readModel.todayExpenseMinor,
+      safeDailyMinor: readModel.dailySafeToSpendMinor,
+      groupMemberCount: readModel.groupMemberCount,
+      hideBalances: readModel.hideBalances,
     );
     if (!context.mounted) return;
     LifeOsTopToast.show(
       context,
-      'Đã đồng bộ số liệu & trạng thái tương tác ra cả 4 Widget màn hình chính!',
+      _hideBalances
+          ? 'Đã đồng bộ Widget ở chế độ che số dư riêng tư!'
+          : 'Đã đồng bộ số liệu & trạng thái tương tác ra cả 4 Widget màn hình chính!',
     );
   }
 
@@ -140,44 +200,52 @@ class _HomeWidgetsStudioPageState extends State<HomeWidgetsStudioPage> {
     required int amountMinor,
     TransactionKind kind = TransactionKind.expense,
   }) async {
-    final opId = _uuid.v4();
-    final walletId = _resolveWalletId(context);
-    final outcome = await context
-        .read<TransactionActionBloc>()
-        .submitAndAwaitCreate(
-          TransactionCreateSubmitted(
-            operationId: opId,
-            userId: user.id,
-            walletId: walletId,
-            categoryId: categoryId,
-            categoryName: categoryName,
-            kind: kind,
-            amountMinor: amountMinor,
-            merchant: label,
-            note: 'Ghi nhanh ngay trên Widget',
-            occurredAt: DateTime.now(),
-          ),
+    if (_isSubmittingQuickAction) return;
+    setState(() => _isSubmittingQuickAction = true);
+    try {
+      final opId = _uuid.v4();
+      final walletId = _resolveWalletId(context);
+      final outcome = await context
+          .read<TransactionActionBloc>()
+          .submitAndAwaitCreate(
+            TransactionCreateSubmitted(
+              operationId: opId,
+              userId: user.id,
+              walletId: walletId,
+              categoryId: categoryId,
+              categoryName: categoryName,
+              kind: kind,
+              amountMinor: amountMinor,
+              merchant: label,
+              note: 'Ghi nhanh ngay trên Widget',
+              occurredAt: DateTime.now(),
+            ),
+          );
+      if (!mounted) return;
+      final createdTx = outcome.lastCreatedTransaction;
+      if (outcome.status != ActionStatus.success || createdTx == null) {
+        LifeOsTopToast.show(
+          context,
+          outcome.failure?.message ??
+              'Không thể lưu giao dịch từ Widget — vui lòng thử lại.',
+          kind: LifeOsToastKind.error,
         );
-    if (!mounted) return;
-    final createdTx = outcome.lastCreatedTransaction;
-    if (outcome.status != ActionStatus.success || createdTx == null) {
+        return;
+      }
+      setState(() {
+        _lastUndoTxId = createdTx.id;
+        _lastUndoLabel = label;
+        _voiceStatusHint = 'Đã ghi: $label (${VndAmount.format(amountMinor)})';
+      });
       LifeOsTopToast.show(
         context,
-        outcome.failure?.message ??
-            'Không thể lưu giao dịch từ Widget — vui lòng thử lại.',
-        kind: LifeOsToastKind.error,
+        'Widget đã ghi tại chỗ: $label (${VndAmount.format(amountMinor)})',
       );
-      return;
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmittingQuickAction = false);
+      }
     }
-    setState(() {
-      _lastUndoTxId = createdTx.id;
-      _lastUndoLabel = label;
-      _voiceStatusHint = 'Đã ghi: $label (${VndAmount.format(amountMinor)})';
-    });
-    LifeOsTopToast.show(
-      context,
-      'Widget đã ghi tại chỗ: $label (${VndAmount.format(amountMinor)})',
-    );
   }
 
   void _undoLastWidgetExpense(UserEntity user) {
@@ -218,31 +286,47 @@ class _HomeWidgetsStudioPageState extends State<HomeWidgetsStudioPage> {
     required String label,
     required int amountMinor,
   }) async {
-    final members = _groupMembers.clamp(2, 20);
-    final perPerson = amountMinor ~/ members;
-    final status =
-        'Đã chia $label: ${VndAmount.format(perPerson)}/người ($members người)';
-    setState(() {
-      _groupLiveStatus = status;
-      _voiceStatusHint = status;
-    });
-    await OmniActionExecutor.executeDraft(
-      toastContext: context,
-      draft: OmniActionDraft(
-        id: _uuid.v4(),
-        kind: OmniActionKind.groupSplit,
-        title: label,
-        amountMinor: amountMinor,
-        participantCount: members,
-        originLabel: 'Widget màn hình chính',
-      ),
-      user: user,
-      walletId: _resolveWalletId(context),
-      familyBloc: context.read<FamilyBloc>(),
-      showSuccessToast: false,
-    );
-    if (!mounted) return;
-    LifeOsTopToast.show(context, status);
+    if (_isSubmittingQuickAction) return;
+    setState(() => _isSubmittingQuickAction = true);
+    try {
+      final members = _groupMembers.clamp(2, 20);
+      final perPerson = amountMinor ~/ members;
+      final successStatus =
+          'Đã chia $label: ${VndAmount.format(perPerson)}/người ($members người)';
+      final executed = await OmniActionExecutor.executeDraft(
+        toastContext: context,
+        draft: OmniActionDraft(
+          id: _uuid.v4(),
+          kind: OmniActionKind.groupSplit,
+          title: label,
+          amountMinor: amountMinor,
+          participantCount: members,
+          originLabel: 'Widget màn hình chính',
+        ),
+        user: user,
+        walletId: _resolveWalletId(context),
+        familyBloc: context.read<FamilyBloc>(),
+        showSuccessToast: false,
+      );
+      if (!mounted) return;
+      if (!executed) {
+        LifeOsTopToast.show(
+          context,
+          'Không thể ghi khoản chia nhóm — vui lòng thử lại.',
+          kind: LifeOsToastKind.error,
+        );
+        return;
+      }
+      setState(() {
+        _groupLiveStatus = successStatus;
+        _voiceStatusHint = successStatus;
+      });
+      LifeOsTopToast.show(context, successStatus);
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmittingQuickAction = false);
+      }
+    }
   }
 
   void _recordQuickWater(UserEntity user, int deltaMl) {

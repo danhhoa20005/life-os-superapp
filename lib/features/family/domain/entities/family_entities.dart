@@ -732,9 +732,20 @@ abstract final class SplitBillCalculator {
     required List<String> participantIds,
     required String payerUserId,
   }) {
-    final uniqueIds = participantIds.toSet().toList();
+    final uniqueIds = participantIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .toList();
     if (totalAmountMinor <= 0 || uniqueIds.isEmpty) {
       return const {};
+    }
+    if (uniqueIds.length > SharedBillSplitEntity.maxSplitParticipants) {
+      throw ArgumentError.value(
+        uniqueIds.length,
+        'participantIds',
+        'Số thành viên tham gia chia vượt quá giới hạn ${SharedBillSplitEntity.maxSplitParticipants}.',
+      );
     }
     // Order deterministically: payer first (absorbs 1 VND remainder transparently), then sorted IDs
     uniqueIds.sort((a, b) {
@@ -759,23 +770,45 @@ abstract final class SplitBillCalculator {
     required int totalAmountMinor,
     required Map<String, int> weightsByUserId,
   }) {
+    for (final entry in weightsByUserId.entries) {
+      if (entry.value < 0) {
+        throw ArgumentError.value(
+          entry.value,
+          'weightsByUserId[${entry.key}]',
+          'Trọng số chia tiền không được âm.',
+        );
+      }
+    }
     final activeEntries =
-        weightsByUserId.entries.where((e) => e.value > 0).toList()
+        weightsByUserId.entries
+            .where((e) => e.key.trim().isNotEmpty && e.value > 0)
+            .toList()
           ..sort((a, b) => a.key.compareTo(b.key));
     if (totalAmountMinor <= 0 || activeEntries.isEmpty) {
       return const {};
     }
+    if (activeEntries.length > SharedBillSplitEntity.maxSplitParticipants) {
+      throw ArgumentError.value(
+        activeEntries.length,
+        'weightsByUserId',
+        'Số thành viên tham gia chia vượt quá giới hạn ${SharedBillSplitEntity.maxSplitParticipants}.',
+      );
+    }
 
-    final totalWeight = activeEntries.fold<int>(0, (sum, e) => sum + e.value);
-    if (totalWeight <= 0) return const {};
+    final totalWeight = activeEntries.fold<BigInt>(
+      BigInt.zero,
+      (sum, e) => sum + BigInt.from(e.value),
+    );
+    if (totalWeight <= BigInt.zero) return const {};
 
+    final totalBig = BigInt.from(totalAmountMinor);
     final floors = <String, int>{};
-    final remainders = <({String userId, int rem})>[];
+    final remainders = <({String userId, BigInt rem})>[];
     var floorSum = 0;
 
     for (final entry in activeEntries) {
-      final numerator = totalAmountMinor * entry.value;
-      final q = numerator ~/ totalWeight;
+      final numerator = totalBig * BigInt.from(entry.value);
+      final q = (numerator ~/ totalWeight).toInt();
       floors[entry.key] = q;
       floorSum += q;
       remainders.add((userId: entry.key, rem: numerator % totalWeight));

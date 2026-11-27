@@ -19,6 +19,10 @@ final class AuthSignInSubmitted extends AuthEvent {
 
   @override
   List<Object?> get props => [email, password];
+
+  @override
+  String toString() =>
+      'AuthSignInSubmitted(email: $email, password: ***REDACTED***)';
 }
 
 final class AuthSignUpSubmitted extends AuthEvent {
@@ -47,6 +51,10 @@ final class AuthSignUpSubmitted extends AuthEvent {
     phoneNumber,
     acceptedTerms,
   ];
+
+  @override
+  String toString() =>
+      'AuthSignUpSubmitted(email: $email, fullName: $fullName, acceptedTerms: $acceptedTerms, password: ***REDACTED***)';
 }
 
 final class AuthGoogleSignInRequested extends AuthEvent {
@@ -101,6 +109,10 @@ final class AuthPasswordChangeSubmitted extends AuthEvent {
 
   @override
   List<Object?> get props => [currentPassword, newPassword, confirmPassword];
+
+  @override
+  String toString() =>
+      'AuthPasswordChangeSubmitted(hasCurrentPassword: ${currentPassword != null && currentPassword!.isNotEmpty}, newPassword: ***REDACTED***)';
 }
 
 final class AuthOnboardingCompleted extends AuthEvent {

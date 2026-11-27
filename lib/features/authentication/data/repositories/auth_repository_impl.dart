@@ -1,5 +1,8 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/error_mapper.dart';
+import '../../../../core/error/failure.dart';
+import '../../domain/entities/auth_session_fsm.dart';
 import '../../domain/entities/user_entity.dart';
 import '../../domain/repositories/auth_repository.dart';
 import '../datasources/firebase_auth_remote_datasource.dart';
@@ -9,6 +12,33 @@ class AuthRepositoryImpl implements AuthRepository {
   UserEntity? _cachedUser;
 
   AuthRepositoryImpl(this._remoteDataSource);
+
+  Failure _mapAuthFailure(Object e) {
+    final mapped = ErrorMapper.map(e);
+    final rawCode = e is FirebaseAuthException
+        ? e.code
+        : (e is AppException ? e.code : mapped.code);
+    final kind = AuthErrorClassifier.classify(
+      code: rawCode,
+      message: mapped.message,
+    );
+    if (kind == AuthErrorKind.network) {
+      return NetworkFailure(
+        message: AuthErrorClassifier.safeMessageFor(kind),
+        code: AuthErrorClassifier.canonicalCode(kind),
+      );
+    }
+    if (kind == AuthErrorKind.invalidCredentials ||
+        kind == AuthErrorKind.throttled ||
+        kind == AuthErrorKind.disabled ||
+        kind == AuthErrorKind.requiresRecentLogin) {
+      return AuthenticationFailure(
+        message: AuthErrorClassifier.safeMessageFor(kind),
+        code: AuthErrorClassifier.canonicalCode(kind),
+      );
+    }
+    return mapped;
+  }
 
   @override
   UserEntity? get currentCachedUser => _cachedUser;
@@ -39,7 +69,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -57,7 +87,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -69,7 +99,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -81,7 +111,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -91,7 +121,16 @@ class AuthRepositoryImpl implements AuthRepository {
       await _remoteDataSource.sendPasswordReset(email: email);
       return const Success(null);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      final rawCode = e is FirebaseAuthException
+          ? e.code
+          : (e is AppException ? e.code : '');
+      if (AuthErrorClassifier.shouldSuppressPasswordResetEnumeration(
+        code: rawCode,
+        message: e.toString(),
+      )) {
+        return const Success(null);
+      }
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -101,7 +140,7 @@ class AuthRepositoryImpl implements AuthRepository {
       await _remoteDataSource.sendEmailVerification();
       return const Success(null);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -113,7 +152,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -135,7 +174,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -155,7 +194,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -169,7 +208,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -189,7 +228,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = entity;
       return Success(entity);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 
@@ -200,7 +239,7 @@ class AuthRepositoryImpl implements AuthRepository {
       _cachedUser = null;
       return const Success(null);
     } catch (e) {
-      return Err(ErrorMapper.map(e));
+      return Err(_mapAuthFailure(e));
     }
   }
 }

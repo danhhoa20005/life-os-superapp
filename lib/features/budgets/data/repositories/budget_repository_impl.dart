@@ -8,10 +8,10 @@ import '../../../../core/error/error_mapper.dart';
 import '../../../../core/security/bank_notification_parser.dart';
 import '../../../../core/utils/stream_combiner.dart';
 import '../../../transactions/data/models/transaction_models.dart';
-import '../../../transactions/domain/entities/financial_aggregation_engine.dart';
 import '../../../transactions/domain/entities/ledger_integrity_engine.dart';
 import '../../../transactions/domain/entities/transaction_entities.dart';
 import '../../domain/entities/budget_entities.dart';
+import '../../domain/entities/budget_lifecycle_engine.dart';
 import '../../domain/repositories/budget_repository.dart';
 
 class BudgetRemoteDataSource {
@@ -21,6 +21,14 @@ class BudgetRemoteDataSource {
 
   const BudgetRemoteDataSource(this._firestore, {FirebaseAuth? firebaseAuth})
     : _firebaseAuth = firebaseAuth;
+
+  static BudgetRolloverPolicy _parseRolloverPolicy(String? raw) {
+    return switch (raw) {
+      'carryRemaining' => BudgetRolloverPolicy.carryRemaining,
+      'capHalf' => BudgetRolloverPolicy.capHalf,
+      _ => BudgetRolloverPolicy.reset,
+    };
+  }
 
   Stream<List<BudgetEntity>> watchBudgets({
     required String userId,
@@ -44,21 +52,27 @@ class BudgetRemoteDataSource {
       final txs = txSnap.docs
           .map((doc) => TransactionModel.fromFirestore(doc).entity)
           .toList(growable: false);
-      final agg = FinancialAggregationEngine.aggregate(txs);
-      final spentByCat = agg.expenseByCategory;
 
       return bSnap.docs.map((doc) {
         final d = doc.data();
-        final catName = (d['categoryName'] as String?) ?? 'Danh mục';
-        return BudgetEntity(
+        final baseBudget = BudgetEntity(
           id: (d['id'] as String?) ?? doc.id,
           ownerId: (d['ownerId'] as String?) ?? userId,
           categoryId: (d['categoryId'] as String?) ?? '',
-          categoryName: catName,
+          categoryName: (d['categoryName'] as String?) ?? 'Danh mục',
           monthKey: (d['monthKey'] as String?) ?? monthKey,
           limitMinor: (d['limitMinor'] as num?)?.toInt() ?? 0,
-          spentMinor: spentByCat[catName] ?? 0,
           alertThresholdPct: (d['alertThresholdPct'] as num?)?.toInt() ?? 80,
+          version: (d['version'] as num?)?.toInt() ?? 1,
+          rolloverPolicy: _parseRolloverPolicy(d['rolloverPolicy'] as String?),
+        );
+        final usage = BudgetLifecycleEngine.computeUsageForBudget(
+          budget: baseBudget,
+          transactions: txs,
+        );
+        return baseBudget.withSpent(
+          usage.confirmedSpentMinor,
+          provisionalMinor: usage.provisionalSpentMinor,
         );
       }).toList();
     });
@@ -302,23 +316,142 @@ class BudgetRemoteDataSource {
     required String monthKey,
     required int limitMinor,
     required int alertThresholdPct,
+    BudgetRolloverPolicy rolloverPolicy = BudgetRolloverPolicy.reset,
   }) async {
+    final err = BudgetLifecycleEngine.validateBudgetInput(
+      monthKey: monthKey,
+      limitMinor: limitMinor,
+      alertThresholdPct: alertThresholdPct,
+      categoryName: categoryName,
+    );
+    if (err != null) {
+      throw AppException(code: 'VALIDATION_FAILURE', message: err);
+    }
     final id = '${monthKey}_$categoryId';
-    await _firestore
+    final ref = _firestore
         .collection('users')
         .doc(userId)
         .collection('budgets')
-        .doc(id)
-        .set({
-          'id': id,
-          'ownerId': userId,
-          'categoryId': categoryId,
-          'categoryName': categoryName,
-          'monthKey': monthKey,
-          'limitMinor': limitMinor,
-          'alertThresholdPct': alertThresholdPct,
-          'updatedAt': Timestamp.fromDate(DateTime.now()),
+        .doc(id);
+    await _firestore.runTransaction((tx) async {
+      final existing = await tx.get(ref);
+      final prevVersion = existing.exists
+          ? ((existing.data()?['version'] as num?)?.toInt() ?? 1)
+          : 0;
+      tx.set(ref, {
+        'id': id,
+        'ownerId': userId,
+        'categoryId': categoryId,
+        'categoryName': categoryName.trim(),
+        'monthKey': monthKey.trim(),
+        'limitMinor': limitMinor,
+        'alertThresholdPct': alertThresholdPct,
+        'rolloverPolicy': rolloverPolicy.name,
+        'version': prevVersion + 1,
+        'updatedAt': Timestamp.fromDate(DateTime.now()),
+      });
+    });
+  }
+
+  Future<int> rolloverBudgetsToMonth({
+    required String userId,
+    required String sourceMonthKey,
+    required String targetMonthKey,
+  }) async {
+    if (BudgetPeriodBounds.parseMonthKey(sourceMonthKey) == null ||
+        BudgetPeriodBounds.parseMonthKey(targetMonthKey) == null ||
+        sourceMonthKey.trim() == targetMonthKey.trim()) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Kỳ chuyển tiếp ngân sách không hợp lệ.',
+      );
+    }
+    final col = _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('budgets');
+    final sourceSnap = await col
+        .where('monthKey', isEqualTo: sourceMonthKey)
+        .get();
+    final targetSnap = await col
+        .where('monthKey', isEqualTo: targetMonthKey)
+        .get();
+    final txSnap = await _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('transactions')
+        .where('monthKey', isEqualTo: sourceMonthKey)
+        .get();
+    final sourceTxs = txSnap.docs
+        .map((doc) => TransactionModel.fromFirestore(doc).entity)
+        .toList(growable: false);
+
+    final sourceEntities = sourceSnap.docs.map((doc) {
+      final d = doc.data();
+      final base = BudgetEntity(
+        id: (d['id'] as String?) ?? doc.id,
+        ownerId: (d['ownerId'] as String?) ?? userId,
+        categoryId: (d['categoryId'] as String?) ?? '',
+        categoryName: (d['categoryName'] as String?) ?? 'Danh mục',
+        monthKey: (d['monthKey'] as String?) ?? sourceMonthKey,
+        limitMinor: (d['limitMinor'] as num?)?.toInt() ?? 0,
+        alertThresholdPct: (d['alertThresholdPct'] as num?)?.toInt() ?? 80,
+        version: (d['version'] as num?)?.toInt() ?? 1,
+        rolloverPolicy: _parseRolloverPolicy(d['rolloverPolicy'] as String?),
+      );
+      final usage = BudgetLifecycleEngine.computeUsageForBudget(
+        budget: base,
+        transactions: sourceTxs,
+      );
+      return base.withSpent(usage.confirmedSpentMinor);
+    }).toList();
+
+    final targetEntities = targetSnap.docs.map((doc) {
+      final d = doc.data();
+      return BudgetEntity(
+        id: (d['id'] as String?) ?? doc.id,
+        ownerId: (d['ownerId'] as String?) ?? userId,
+        categoryId: (d['categoryId'] as String?) ?? '',
+        categoryName: (d['categoryName'] as String?) ?? 'Danh mục',
+        monthKey: (d['monthKey'] as String?) ?? targetMonthKey,
+        limitMinor: (d['limitMinor'] as num?)?.toInt() ?? 0,
+        alertThresholdPct: (d['alertThresholdPct'] as num?)?.toInt() ?? 80,
+        version: (d['version'] as num?)?.toInt() ?? 1,
+        rolloverPolicy: _parseRolloverPolicy(d['rolloverPolicy'] as String?),
+      );
+    }).toList();
+
+    final planned = BudgetLifecycleEngine.planIdempotentRollover(
+      sourceBudgets: sourceEntities,
+      existingTargetBudgets: targetEntities,
+      targetMonthKey: targetMonthKey,
+    );
+    if (planned.isEmpty) return 0;
+
+    var created = 0;
+    await _firestore.runTransaction((tx) async {
+      final now = Timestamp.fromDate(DateTime.now());
+      for (final b in planned) {
+        final ref = col.doc(b.id);
+        final exists = await tx.get(ref);
+        if (exists.exists) continue;
+        tx.set(ref, {
+          'id': b.id,
+          'ownerId': b.ownerId,
+          'categoryId': b.categoryId,
+          'categoryName': b.categoryName,
+          'monthKey': b.monthKey,
+          'limitMinor': b.limitMinor,
+          'alertThresholdPct': b.alertThresholdPct,
+          'rolloverPolicy': b.rolloverPolicy.name,
+          'version': b.version,
+          'rolloverSourceMonthKey': sourceMonthKey,
+          'updatedAt': now,
         });
+        created += 1;
+      }
+    });
+    return created;
   }
 
   DocumentReference<Map<String, dynamic>> _fundDocRef({
@@ -1389,6 +1522,7 @@ class BudgetRepositoryImpl implements BudgetRepository {
     required String monthKey,
     required int limitMinor,
     int alertThresholdPct = 80,
+    BudgetRolloverPolicy rolloverPolicy = BudgetRolloverPolicy.reset,
   }) async {
     try {
       await _remoteDataSource.upsertBudget(
@@ -1398,8 +1532,27 @@ class BudgetRepositoryImpl implements BudgetRepository {
         monthKey: monthKey,
         limitMinor: limitMinor,
         alertThresholdPct: alertThresholdPct,
+        rolloverPolicy: rolloverPolicy,
       );
       return const Success(null);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<int>> rolloverBudgetsToMonth({
+    required String userId,
+    required String sourceMonthKey,
+    required String targetMonthKey,
+  }) async {
+    try {
+      final count = await _remoteDataSource.rolloverBudgetsToMonth(
+        userId: userId,
+        sourceMonthKey: sourceMonthKey,
+        targetMonthKey: targetMonthKey,
+      );
+      return Success(count);
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }

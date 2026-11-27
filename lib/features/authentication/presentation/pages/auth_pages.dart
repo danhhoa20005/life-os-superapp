@@ -495,7 +495,9 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _submitEmailSignIn() {
-    context.read<AuthBloc>().add(
+    final authBloc = context.read<AuthBloc>();
+    if (authBloc.state.isSubmitting) return;
+    authBloc.add(
       AuthSignInSubmitted(
         email: _emailController.text,
         password: _passwordController.text,
@@ -1239,23 +1241,33 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                       ),
                     ),
                     const SizedBox(height: 18),
-                    LifeOsPrimaryCtaButton(
-                      label: 'Gửi liên kết qua Email',
-                      onPressed: () {
-                        final email = _emailCtrl.text.trim();
-                        if (email.isEmpty) {
-                          LifeOsTopToast.show(
-                            context,
-                            'Vui lòng nhập email đã đăng ký.',
-                            kind: LifeOsToastKind.warning,
-                          );
-                          return;
-                        }
-                        context.read<AuthBloc>().add(
-                          AuthPasswordResetRequested(email),
-                        );
-                        context.push('/verify-otp', extra: email);
-                      },
+                    BlocSelector<AuthBloc, AuthState, bool>(
+                      selector: (s) => s.isSubmitting,
+                      builder: (context, isSubmitting) =>
+                          LifeOsPrimaryCtaButton(
+                            label: isSubmitting
+                                ? 'Đang xử lý...'
+                                : 'Gửi liên kết qua Email',
+                            onPressed: isSubmitting
+                                ? null
+                                : () {
+                                    final email = _emailCtrl.text.trim();
+                                    if (!RegExp(
+                                      r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
+                                    ).hasMatch(email)) {
+                                      LifeOsTopToast.show(
+                                        context,
+                                        'Vui lòng nhập địa chỉ email hợp lệ.',
+                                        kind: LifeOsToastKind.warning,
+                                      );
+                                      return;
+                                    }
+                                    context.read<AuthBloc>().add(
+                                      AuthPasswordResetRequested(email),
+                                    );
+                                    context.push('/verify-otp', extra: email);
+                                  },
+                          ),
                     ),
                     const SizedBox(height: 12),
                     TextButton.icon(
