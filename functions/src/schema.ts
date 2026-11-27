@@ -31,6 +31,7 @@ export interface BackfillCursorRecord {
   readonly beforeExternalTxId?: string | null;
   readonly pendingNewestValidExternalTxId?: string | null;
   readonly previousWatermarkExternalTxId?: string | null;
+  readonly upperBoundIso?: string | null;
   readonly updatedAtMs: number;
 }
 
@@ -57,6 +58,9 @@ export interface ServerBankConnectionRecord {
   readonly lastReconciledExternalTxId?: string | null;
   readonly lastReconciledAtMs?: number | null;
   readonly backfillCursor?: BackfillCursorRecord | null;
+  readonly reconciliationJobId?: string | null;
+  readonly reconciliationLeaseExpiresAtMs?: number | null;
+  readonly reconciliationJobVersion?: number;
   readonly statusWarning?: string | null;
   readonly revokedAtMs?: number | null;
   readonly createdAtMs: number;
@@ -468,4 +472,91 @@ export function minimizeInboxPayload(
     content: redactSensitiveTextForInbox(payload.content),
     description: redactSensitiveTextForInbox(payload.description)
   };
+}
+
+export const NEUTRAL_OS_PUSH_TITLE = "LifeOS · Biến động tài khoản";
+export const NEUTRAL_OS_PUSH_BODY =
+  "Bạn có cập nhật giao dịch mới. Mở ứng dụng để xem chi tiết.";
+
+const SENSITIVE_FCM_DATA_KEYS = new Set<string>([
+  "amount",
+  "amountminor",
+  "transferamount",
+  "content",
+  "description",
+  "merchant",
+  "counterparty",
+  "counterpartydisplay",
+  "accountnumber",
+  "accountmasked",
+  "accounttail",
+  "bankname",
+  "bankcode",
+  "referencecode",
+  "title",
+  "body"
+]);
+
+/**
+ * BANK-08: Strips sensitive financial PII keys from FCM `data` when running in default neutral mode.
+ */
+export function sanitizeNeutralFcmData(
+  data: Readonly<Record<string, string>>
+): Record<string, string> {
+  const clean: Record<string, string> = {};
+  for (const [key, value] of Object.entries(data)) {
+    if (SENSITIVE_FCM_DATA_KEYS.has(key.trim().toLowerCase())) {
+      continue;
+    }
+    clean[key] = value;
+  }
+  return clean;
+}
+
+/**
+ * BANK-08: Validates device ownership, push opt-in, token presence, and active session status.
+ * Allows re-login on the same device when `updatedAtMs > loggedOutAtMs` / `revokedAtMs` / `invalidatedAtMs`.
+ */
+export function isDeviceEligibleForPush(
+  device: {
+    readonly ownerId?: string | null;
+    readonly pushEnabled?: boolean;
+    readonly fcmToken?: string | null;
+    readonly token?: string | null;
+    readonly revoked?: boolean;
+    readonly loggedOut?: boolean;
+    readonly invalidated?: boolean;
+    readonly sessionActive?: boolean;
+    readonly expiresAtMs?: number | null;
+    readonly revokedAtMs?: number | null;
+    readonly loggedOutAtMs?: number | null;
+    readonly invalidatedAtMs?: number | null;
+    readonly updatedAtMs?: number | null;
+  },
+  expectedOwnerId: string,
+  nowMs: number = Date.now()
+): boolean {
+  if (device.pushEnabled !== true) return false;
+  const owner = typeof device.ownerId === "string" ? device.ownerId.trim() : "";
+  if (!owner || owner !== expectedOwnerId) return false;
+  const tok = (device.fcmToken ?? device.token ?? "").trim();
+  if (!tok) return false;
+  if (device.revoked === true || device.loggedOut === true || device.invalidated === true) {
+    return false;
+  }
+  if (device.sessionActive === false) return false;
+  if (typeof device.expiresAtMs === "number" && device.expiresAtMs <= nowMs) {
+    return false;
+  }
+  const updatedAt = typeof device.updatedAtMs === "number" ? device.updatedAtMs : 0;
+  if (typeof device.revokedAtMs === "number" && device.revokedAtMs >= updatedAt) {
+    return false;
+  }
+  if (typeof device.loggedOutAtMs === "number" && device.loggedOutAtMs >= updatedAt) {
+    return false;
+  }
+  if (typeof device.invalidatedAtMs === "number" && device.invalidatedAtMs >= updatedAt) {
+    return false;
+  }
+  return true;
 }

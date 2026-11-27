@@ -3,9 +3,12 @@ import { describe, it } from "node:test";
 import {
   FcmMulticastResult,
   FcmPushSender,
+  NEUTRAL_OS_PUSH_BODY,
+  NEUTRAL_OS_PUSH_TITLE,
   RealtimeBankingCoordinator
 } from "../bankingEngine";
 import { resolveBankCapability } from "../capabilities";
+import { FirebaseAdminFcmSender } from "../firestoreStore";
 import { SerializedMemoryBankingStore } from "../memoryStore";
 import { computeSoftWindowFingerprint } from "../schema";
 import { computeHmacSha256Hex } from "../security";
@@ -18,6 +21,7 @@ class RecordingFcmSender implements FcmPushSender {
     notificationId: string;
     title: string;
     body: string;
+    lockscreenPrivate: boolean;
     data: Record<string, string>;
   }> = [];
   public shouldFail = false;
@@ -42,6 +46,7 @@ class RecordingFcmSender implements FcmPushSender {
       notificationId: params.notificationId,
       title: params.title,
       body: params.body,
+      lockscreenPrivate: params.lockscreenPrivate,
       data: params.data
     });
     if (this.shouldFail) {
@@ -202,10 +207,16 @@ describe("Life OS Real-Time Banking Backend — T01..T24 Verification Suite", ()
     const outboxRes = await coordinator.dispatchNotificationOutbox(workerRes.notificationId!, baseNowMs);
     assert.equal(outboxRes?.state, "DELIVERED");
     assert.equal(fcm.calls.length, 1);
-    assert.equal(fcm.calls[0].title, "💰 Life OS — Tiền vừa về!");
-    // Default lockscreen privacy hides exact amount in pushBody!
-    assert.equal(fcm.calls[0].body.includes("500.000đ"), false);
+    // BANK-08: OS-displayed FCM banner MUST be privacy-neutral by default!
+    assert.equal(fcm.calls[0].title, NEUTRAL_OS_PUSH_TITLE);
+    assert.equal(fcm.calls[0].body, NEUTRAL_OS_PUSH_BODY);
+    assert.equal(fcm.calls[0].lockscreenPrivate, true);
+    assert.equal(fcm.calls[0].body.includes("500.000"), false);
+    assert.equal(fcm.calls[0].body.includes("NGUYEN VAN A"), false);
     assert.equal(fcm.calls[0].data.transactionId, workerRes.transactionId);
+    assert.equal(fcm.calls[0].data.txId, workerRes.transactionId);
+    assert.equal(fcm.calls[0].data.privacyMode, "neutral");
+    assert.equal(fcm.calls[0].data.sessionBindingRequired, "true");
 
     const txs = Array.from(store.transactions.values());
     assert.equal(txs.length, 1);
@@ -2028,5 +2039,579 @@ describe("Life OS Real-Time Banking Backend — T01..T24 Verification Suite", ()
     });
     assert.equal(linkArchivedRes.ok, false);
     assert.equal(linkArchivedRes.errorCode, "WALLET_ARCHIVED_OR_FORBIDDEN");
+  });
+
+  it("BANK-07 (Fencing & Validation) — Prevents concurrent backfill race via per-connection lease, rejects malformed provider pages, and rejects mismatched accountNumber / non-VND rows", async () => {
+    const { store, coordinator, vcbConnection } = await createHarness();
+
+    // Seed older watermark "500"
+    store.serverConnections.set(vcbConnection.id, {
+      ...vcbConnection,
+      lastSyncedExternalTxId: "500",
+      lastReconciledExternalTxId: "500"
+    });
+
+    // 1. Concurrent backfill race: Worker 1 pauses inside fetchPage(0) while Worker 2 races in
+    let releaseWorker1Page!: () => void;
+    const worker1InFlight = new Promise<void>((resolve) => {
+      releaseWorker1Page = resolve;
+    });
+    let markWorker1Entered!: () => void;
+    const worker1Entered = new Promise<void>((resolve) => {
+      markWorker1Entered = resolve;
+    });
+
+    const run1Promise = coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      jobId: "job_race_winner",
+      leaseTtlMs: 60_000,
+      nowMs: baseNowMs + 10_000,
+      fetchPage: async (pageIndex) => {
+        if (pageIndex > 0) return [];
+        markWorker1Entered();
+        await worker1InFlight;
+        return [
+          {
+            id: 6001,
+            account_number: "1017588888",
+            currency: "VND",
+            bank_brand_name: "Vietcombank",
+            transaction_date: "2026-11-23 15:00:00",
+            transaction_content: "Race winner tx",
+            amount_in: 120_000,
+            amount_out: 0,
+            accumulated: 10_120_000,
+            reference_number: "REF_RACE_6001"
+          }
+        ];
+      }
+    });
+
+    await worker1Entered;
+
+    // Lease MUST currently be held on server connection
+    const midConn = await store.getConnectionById(vcbConnection.id);
+    assert.equal(midConn?.reconciliationJobId, "job_race_winner");
+    assert.equal(midConn?.reconciliationJobVersion, 1);
+
+    // Concurrent Worker 2 immediately aborts with aborted_conflict WITHOUT calling fetchPage or touching cursor/watermark!
+    let worker2CalledFetch = false;
+    const run2Res = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      jobId: "job_race_loser",
+      leaseTtlMs: 60_000,
+      nowMs: baseNowMs + 11_000,
+      fetchPage: async () => {
+        worker2CalledFetch = true;
+        return [];
+      }
+    });
+
+    assert.equal(run2Res.ok, false);
+    assert.equal(run2Res.status, "aborted_conflict");
+    assert.equal(run2Res.reason, "CONCURRENT_BACKFILL_IN_PROGRESS");
+    assert.equal(run2Res.watermarkAdvanced, false);
+    assert.equal(run2Res.newestExternalTxId, undefined);
+    assert.equal(worker2CalledFetch, false);
+
+    // Release Worker 1 -> completes cleanly and releases lease in finally!
+    releaseWorker1Page();
+    const run1Res = await run1Promise;
+    assert.equal(run1Res.ok, true);
+    assert.equal(run1Res.status, "completed");
+    assert.equal(run1Res.jobId, "job_race_winner");
+    assert.equal(run1Res.watermarkAdvanced, true);
+    assert.equal(run1Res.newestExternalTxId, "6001");
+
+    const connAfterRace = await store.getConnectionById(vcbConnection.id);
+    assert.equal(connAfterRace?.reconciliationJobId, null);
+    assert.equal(connAfterRace?.reconciliationLeaseExpiresAtMs, null);
+    assert.equal(connAfterRace?.reconciliationJobVersion, 1);
+    assert.equal(connAfterRace?.lastSyncedExternalTxId, "6001");
+
+    // 2. Malformed provider responses (null, undefined, non-array object missing `transactions`) abort with INVALID_PROVIDER_RESPONSE
+    for (const malformedResp of [null, undefined, { status: 200 }, "not-an-array"] as const) {
+      const badRes = await coordinator.reconcilePaginatedSePayPages({
+        ownerId: "user_minh",
+        connectionId: vcbConnection.id,
+        accountNumber: "1017588888",
+        bankName: "Vietcombank",
+        nowMs: baseNowMs + 20_000,
+        fetchPage: async () => malformedResp as unknown as Array<Record<string, unknown>>
+      });
+      assert.equal(badRes.ok, false);
+      assert.equal(badRes.status, "incomplete");
+      assert.equal(badRes.incomplete, true);
+      assert.equal(badRes.hasMore, true);
+      assert.equal(badRes.watermarkAdvanced, false);
+      assert.equal(badRes.reason, "INVALID_PROVIDER_RESPONSE");
+      assert.equal(badRes.newestExternalTxId, undefined);
+      assert.equal((await store.getConnectionById(vcbConnection.id))?.lastSyncedExternalTxId, "6001");
+    }
+
+    // 3. Mismatched accountNumber / subAccount / non-VND currency items are rejected into invalidCount & NEVER written to ledger
+    const badItemsRes = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      resetCursor: true,
+      nowMs: baseNowMs + 30_000,
+      fetchPage: async (pageIndex) => {
+        if (pageIndex > 0) return [];
+        return {
+          transactions: [
+            {
+              id: 7001,
+              account_number: "9999000011", // Mismatched account!
+              currency: "VND",
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 15:10:00",
+              transaction_content: "Wrong account tx",
+              amount_in: 500_000,
+              amount_out: 0,
+              accumulated: 10_620_000
+            },
+            {
+              id: 7002,
+              account_number: "1017588888",
+              currency: "USD", // Non-VND currency!
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 15:11:00",
+              transaction_content: "USD tx",
+              amount_in: 100,
+              amount_out: 0,
+              accumulated: 0
+            },
+            {
+              id: 7003,
+              account_number: "1017588888",
+              sub_account: "FOREIGN_VA", // Unexpected subAccount!
+              currency: "VND",
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 15:12:00",
+              transaction_content: "Foreign subaccount tx",
+              amount_in: 200_000,
+              amount_out: 0,
+              accumulated: 0
+            },
+            {
+              id: 7004,
+              account_number: "1017-588-888", // Normalized account matches 1017588888
+              currency: "vnd",
+              bank_brand_name: "Vietcombank",
+              transaction_date: "2026-11-23 15:13:00",
+              transaction_content: "Valid matching VND tx",
+              amount_in: 80_000,
+              amount_out: 0,
+              accumulated: 10_200_000,
+              reference_number: "REF_VALID_7004"
+            }
+          ]
+        };
+      }
+    });
+
+    assert.equal(badItemsRes.ok, true);
+    assert.equal(badItemsRes.status, "completed");
+    assert.equal(badItemsRes.invalidCount, 3);
+    assert.equal(badItemsRes.fetchedCount, 1);
+    assert.equal(badItemsRes.processedCount, 1);
+    assert.equal(badItemsRes.watermarkAdvanced, true);
+    assert.equal(badItemsRes.newestExternalTxId, "7004");
+    // Only tx 6001 + valid tx 7004 exist in ledger!
+    assert.equal(store.transactions.size, 2);
+    assert.equal(store.wallets.get("user_minh::wallet_vcb")?.balanceMinor, 10_200_000);
+
+    // 4. Expired lease takeover + stale zombie worker CAS rejection (fenced by jobId + jobVersion)
+    let releaseZombie!: () => void;
+    const zombieWait = new Promise<void>((resolve) => {
+      releaseZombie = resolve;
+    });
+    let markZombieEntered!: () => void;
+    const zombieEntered = new Promise<void>((resolve) => {
+      markZombieEntered = resolve;
+    });
+
+    const zombiePromise = coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      jobId: "job_zombie",
+      leaseTtlMs: 5_000,
+      nowMs: baseNowMs + 40_000,
+      fetchPage: async (pageIndex) => {
+        if (pageIndex > 0) return [];
+        markZombieEntered();
+        await zombieWait;
+        return [
+          {
+            id: 7010,
+            account_number: "1017588888",
+            currency: "VND",
+            bank_brand_name: "Vietcombank",
+            transaction_date: "2026-11-23 15:20:00",
+            transaction_content: "Zombie late response",
+            amount_in: 10_000,
+            amount_out: 0,
+            accumulated: 0
+          }
+        ];
+      }
+    });
+
+    await zombieEntered;
+
+    // Lease expired (> +5s): Takeover worker acquires lease with bumped reconciliationJobVersion!
+    const takeoverRes = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      jobId: "job_takeover",
+      leaseTtlMs: 30_000,
+      nowMs: baseNowMs + 46_000,
+      fetchPage: async (pageIndex) => {
+        if (pageIndex > 0) return [];
+        return [
+          {
+            id: 7020,
+            account_number: "1017588888",
+            currency: "VND",
+            bank_brand_name: "Vietcombank",
+            transaction_date: "2026-11-23 15:21:00",
+            transaction_content: "Takeover winner tx",
+            amount_in: 50_000,
+            amount_out: 0,
+            accumulated: 10_250_000
+          }
+        ];
+      }
+    });
+    assert.equal(takeoverRes.ok, true);
+    assert.equal(takeoverRes.status, "completed");
+    assert.equal(takeoverRes.watermarkAdvanced, true);
+    assert.equal(takeoverRes.newestExternalTxId, "7020");
+
+    // Now zombie wakes up -> CAS rejects watermark overwrite because jobVersion/jobId moved on!
+    releaseZombie();
+    const zombieRes = await zombiePromise;
+    assert.equal(zombieRes.ok, false);
+    assert.equal(zombieRes.status, "aborted_conflict");
+    assert.equal(zombieRes.watermarkAdvanced, false);
+    assert.equal(zombieRes.newestExternalTxId, undefined);
+    // Watermark remained "7020" from takeover winner!
+    assert.equal((await store.getConnectionById(vcbConnection.id))?.lastSyncedExternalTxId, "7020");
+  });
+
+  it("BANK-07 (Snapshot Window & Overlap Dedup) — 1,250 items + mid-pagination new tx anchored by upperBoundIso + overlapItems processes every eligible item exactly once", async () => {
+    const { store, coordinator, vcbConnection } = await createHarness();
+
+    const t0Ms = Date.parse("2026-11-23T12:00:00.000+07:00");
+    const fixedUpperBoundIso = new Date(t0Ms).toISOString();
+
+    // Live dataset of 1,250 items anchored at/before t0Ms (newest -> oldest)
+    const liveFeed: Array<Record<string, unknown> & { occurredAtMs: number }> = Array.from(
+      { length: 1250 },
+      (_, idx) => ({
+        id: 5250 - idx,
+        account_number: "1017588888",
+        currency: "VND",
+        bank_brand_name: "Vietcombank",
+        transaction_date: "2026-11-23 12:00:00",
+        occurredAtMs: t0Ms - idx * 1000,
+        transaction_content: `Snapshot item #${idx + 1}`,
+        amount_in: 1_000,
+        amount_out: 0,
+        accumulated: 0,
+        reference_number: `REF_SNAP_${idx + 1}`
+      })
+    );
+
+    const observedUpperBounds: string[] = [];
+    const fetchWithSnapshotAndOverlap = async (
+      _pageIndex: number,
+      pageLimit: number,
+      context?: { upperBoundIso: string; offset: number }
+    ) => {
+      const boundMs = Date.parse(context!.upperBoundIso);
+      observedUpperBounds.push(context!.upperBoundIso);
+      const snapshot = liveFeed.filter((row) => row.occurredAtMs <= boundMs);
+      return snapshot.slice(context!.offset, context!.offset + pageLimit);
+    };
+
+    // Pass 1: pageSize=100, maxPages=10, overlapItems=5 -> stride=95 -> fetches 10 pages, incomplete=true, hasMore=true
+    const pass1 = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      pageSize: 100,
+      maxPages: 10,
+      overlapItems: 5,
+      upperBoundIso: fixedUpperBoundIso,
+      nowMs: t0Ms,
+      fetchPage: fetchWithSnapshotAndOverlap
+    });
+
+    assert.equal(pass1.ok, true);
+    assert.equal(pass1.status, "incomplete");
+    assert.equal(pass1.incomplete, true);
+    assert.equal(pass1.hasMore, true);
+    assert.equal(pass1.watermarkAdvanced, false);
+    assert.equal(pass1.newestExternalTxId, undefined);
+    assert.equal(pass1.upperBoundIso, fixedUpperBoundIso);
+    assert.equal(pass1.resumableCursor?.upperBoundIso, fixedUpperBoundIso);
+    assert.equal(pass1.resumableCursor?.nextPage, 10);
+    assert.ok(pass1.duplicateCount > 0);
+    // 955 unique items ingested in Pass 1 (pages 0..9 with stride 95: 9*95 + 100 = 955)
+    assert.equal(pass1.processedCount, 955);
+
+    // Mid-pagination: a BRAND-NEW transaction arrives at head of liveFeed AFTER t0Ms!
+    liveFeed.unshift({
+      id: 5251,
+      account_number: "1017588888",
+      currency: "VND",
+      bank_brand_name: "Vietcombank",
+      transaction_date: "2026-11-23 12:05:00",
+      occurredAtMs: t0Ms + 300_000,
+      transaction_content: "New arrival mid-backfill",
+      amount_in: 25_000,
+      amount_out: 0,
+      accumulated: 0,
+      reference_number: "REF_MID_ARRIVAL"
+    });
+
+    // Pass 2: resumes automatically using saved upperBoundIso (NOT nowMs + 400_000!), so liveFeed shift does NOT break pagination!
+    const pass2 = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      pageSize: 100,
+      maxPages: 10,
+      overlapItems: 5,
+      nowMs: t0Ms + 400_000,
+      fetchPage: fetchWithSnapshotAndOverlap
+    });
+
+    assert.equal(pass2.ok, true);
+    assert.equal(pass2.status, "completed");
+    assert.equal(pass2.incomplete, false);
+    assert.equal(pass2.hasMore, false);
+    assert.equal(pass2.watermarkAdvanced, true);
+    assert.equal(pass2.upperBoundIso, fixedUpperBoundIso);
+    assert.equal(pass2.newestExternalTxId, "5250");
+    assert.equal(pass2.resumableCursor, null);
+    assert.ok(pass2.duplicateCount > 0);
+    assert.equal(pass1.processedCount + pass2.processedCount, 1250);
+    assert.equal(store.transactions.size, 1250);
+    assert.ok(observedUpperBounds.every((iso) => iso === fixedUpperBoundIso));
+
+    // Pass 3 (subsequent run after completion): fresh upperBoundIso picks up mid-arrival tx 5251 and stops at watermark "5250"!
+    const pass3 = await coordinator.reconcilePaginatedSePayPages({
+      ownerId: "user_minh",
+      connectionId: vcbConnection.id,
+      accountNumber: "1017588888",
+      bankName: "Vietcombank",
+      pageSize: 100,
+      maxPages: 10,
+      nowMs: t0Ms + 500_000,
+      fetchPage: fetchWithSnapshotAndOverlap
+    });
+
+    assert.equal(pass3.ok, true);
+    assert.equal(pass3.status, "completed");
+    assert.equal(pass3.reachedPreviousWatermark, true);
+    assert.equal(pass3.processedCount, 1);
+    assert.equal(pass3.watermarkAdvanced, true);
+    assert.equal(pass3.newestExternalTxId, "5251");
+    assert.equal(store.transactions.size, 1251);
+  });
+
+  it("BANK-08 — Sends privacy-neutral OS FCM banner regardless of legacy lockscreen prefs, binds targetUid/session metadata, filters invalid/cross-owner/expired/loggedOut devices & scrubs FirebaseAdminFcmSender", async () => {
+    const { store, fcm, coordinator } = await createHarness();
+
+    // Even if legacy prefs had hideAmountOnLockscreen=false, OS FCM banner MUST stay privacy-neutral by default!
+    store.userPrefs.set("user_minh", {
+      notifyCredit: true,
+      notifyDebit: true,
+      minAmountMinor: 0,
+      hideAmountOnLockscreen: false,
+      hideCounterpartyAndContent: false,
+      soundEnabled: true,
+      mutedConnectionIds: [],
+      notifyUnverified: true
+    });
+
+    // Seed diverse devices: only `dev_active` and `dev_relogged` should receive push!
+    store.userDevices.set("user_minh", [
+      {
+        deviceId: "dev_active",
+        ownerId: "user_minh",
+        fcmToken: "tok_valid_active_1",
+        platform: "android",
+        pushEnabled: true,
+        updatedAtMs: baseNowMs
+      },
+      {
+        deviceId: "dev_disabled",
+        ownerId: "user_minh",
+        fcmToken: "tok_disabled",
+        platform: "android",
+        pushEnabled: false,
+        updatedAtMs: baseNowMs
+      },
+      {
+        deviceId: "dev_wrong_owner",
+        ownerId: "user_attacker",
+        fcmToken: "tok_wrong_owner",
+        platform: "android",
+        pushEnabled: true,
+        updatedAtMs: baseNowMs
+      },
+      {
+        deviceId: "dev_empty_token",
+        ownerId: "user_minh",
+        fcmToken: "   ",
+        platform: "android",
+        pushEnabled: true,
+        updatedAtMs: baseNowMs
+      },
+      {
+        deviceId: "dev_expired",
+        ownerId: "user_minh",
+        fcmToken: "tok_expired",
+        platform: "ios",
+        pushEnabled: true,
+        expiresAtMs: baseNowMs - 1,
+        updatedAtMs: baseNowMs - 10_000
+      },
+      {
+        deviceId: "dev_logged_out",
+        ownerId: "user_minh",
+        fcmToken: "tok_logged_out",
+        platform: "android",
+        pushEnabled: true,
+        loggedOutAtMs: baseNowMs,
+        updatedAtMs: baseNowMs - 5_000
+      },
+      {
+        deviceId: "dev_revoked",
+        ownerId: "user_minh",
+        fcmToken: "tok_revoked",
+        platform: "android",
+        pushEnabled: true,
+        revoked: true,
+        updatedAtMs: baseNowMs
+      },
+      {
+        deviceId: "dev_relogged",
+        ownerId: "user_minh",
+        fcmToken: "tok_relogged_valid",
+        platform: "ios",
+        pushEnabled: true,
+        loggedOutAtMs: baseNowMs - 5_000,
+        updatedAtMs: baseNowMs // Logged back in AFTER previous logout!
+      }
+    ]);
+
+    const req = buildSignedWebhookRequest(
+      {
+        id: 880500,
+        gateway: "Vietcombank",
+        transactionDate: "2026-11-23 16:00:00",
+        accountNumber: "1017588888",
+        content: "HIGHLAND COFFEE 500000 NGUYEN VAN B",
+        transferType: "in",
+        transferAmount: 500000,
+        accumulated: 10500000,
+        referenceCode: "FT_BANK08_PRIVACY"
+      },
+      baseNowMs
+    );
+    const httpRes = await coordinator.handleSePayWebhookHttp(req);
+    const procRes = await coordinator.processInboxEvent(httpRes.providerEventKey!, baseNowMs);
+    const outRes = await coordinator.dispatchNotificationOutbox(procRes.notificationId!, baseNowMs);
+
+    assert.equal(outRes?.state, "DELIVERED");
+    assert.equal(fcm.calls.length, 1);
+
+    const call = fcm.calls[0];
+    assert.deepEqual(call.tokens, ["tok_valid_active_1", "tok_relogged_valid"]);
+    assert.equal(call.title, "LifeOS · Biến động tài khoản");
+    assert.equal(call.body, "Bạn có cập nhật giao dịch mới. Mở ứng dụng để xem chi tiết.");
+    assert.equal(call.lockscreenPrivate, true);
+
+    // ZERO financial PII in OS-displayed title or body
+    for (const forbidden of ["500.000", "500000", "HIGHLAND", "NGUYEN VAN B", "1017588888", "8888", "Vietcombank"]) {
+      assert.equal(call.title.includes(forbidden), false, `title leaked ${forbidden}`);
+      assert.equal(call.body.includes(forbidden), false, `body leaked ${forbidden}`);
+    }
+
+    // Minimal non-PII session-binding & routing data payload
+    assert.equal(call.data.notificationId, procRes.notificationId);
+    assert.equal(call.data.txId, procRes.transactionId);
+    assert.equal(call.data.targetUid, "user_minh");
+    assert.equal(call.data.ownerId, "user_minh");
+    assert.equal(call.data.sessionBindingRequired, "true");
+    assert.equal(call.data.privacyMode, "neutral");
+    assert.equal(call.data.direction, "credit");
+    assert.equal("amount" in call.data, false);
+    assert.equal("amountMinor" in call.data, false);
+    assert.equal("content" in call.data, false);
+    assert.equal("merchant" in call.data, false);
+    assert.equal("accountMasked" in call.data, false);
+
+    // Direct FirebaseAdminFcmSender defense-in-depth check: scrubs unsafe title/body/data if called without rich opt-in
+    const capturedMessages: Array<Record<string, unknown>> = [];
+    const mockMessaging = {
+      sendEachForMulticast: async (msg: Record<string, unknown>) => {
+        capturedMessages.push(msg);
+        return {
+          successCount: 1,
+          failureCount: 0,
+          responses: [{ success: true }]
+        };
+      }
+    };
+    const adminSender = new FirebaseAdminFcmSender(
+      mockMessaging as unknown as ConstructorParameters<typeof FirebaseAdminFcmSender>[0]
+    );
+    await adminSender.sendToUserDevices({
+      tokens: ["tok_valid_active_1"],
+      notificationId: "notif_direct_check",
+      title: "LEAK +500.000đ",
+      body: "LEAK TK 1017588888 HIGHLAND",
+      lockscreenPrivate: false,
+      soundEnabled: true,
+      data: {
+        notificationId: "notif_direct_check",
+        txId: "tx_1",
+        targetUid: "user_minh",
+        ownerId: "user_minh",
+        privacyMode: "neutral",
+        amountMinor: "500000",
+        merchant: "HIGHLAND"
+      }
+    });
+    assert.equal(capturedMessages.length, 1);
+    const sentMsg = capturedMessages[0] as {
+      notification: { title: string; body: string };
+      android: { notification: { visibility: string } };
+      data: Record<string, string>;
+    };
+    assert.equal(sentMsg.notification.title, NEUTRAL_OS_PUSH_TITLE);
+    assert.equal(sentMsg.notification.body, NEUTRAL_OS_PUSH_BODY);
+    assert.equal(sentMsg.android.notification.visibility, "private");
+    assert.equal("amountMinor" in sentMsg.data, false);
+    assert.equal("merchant" in sentMsg.data, false);
   });
 });

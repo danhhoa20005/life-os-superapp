@@ -12,6 +12,7 @@ import {
   InboxEventRecord,
   NotificationOutboxRecord,
   NotificationOutboxState,
+  RECONCILIATION_DEFAULT_LEASE_TTL_MS,
   ServerBankConnectionRecord,
   UserDeviceRecord,
   UserNotificationPreferences,
@@ -20,7 +21,13 @@ import {
   isConnectionActiveAndGranted
 } from "./bankingEngine";
 import { resolveBankCapability } from "./capabilities";
-import { INBOX_TERMINAL_TTL_MS } from "./schema";
+import {
+  INBOX_TERMINAL_TTL_MS,
+  NEUTRAL_OS_PUSH_BODY,
+  NEUTRAL_OS_PUSH_TITLE,
+  isDeviceEligibleForPush,
+  sanitizeNeutralFcmData
+} from "./schema";
 import { maskAccountNumber } from "./security";
 
 export class FirebaseAdminFcmSender implements FcmPushSender {
@@ -35,20 +42,32 @@ export class FirebaseAdminFcmSender implements FcmPushSender {
     soundEnabled: boolean;
     data: Record<string, string>;
   }): Promise<FcmMulticastResult> {
+    const isNeutralMode = params.data.privacyMode !== "rich_opt_in";
+    const osTitle = isNeutralMode ? NEUTRAL_OS_PUSH_TITLE : params.title;
+    const osBody = isNeutralMode ? NEUTRAL_OS_PUSH_BODY : params.body;
+    const osData = isNeutralMode
+      ? {
+          ...sanitizeNeutralFcmData(params.data),
+          privacyMode: "neutral",
+          sessionBindingRequired: params.data.sessionBindingRequired ?? "true"
+        }
+      : { ...params.data };
+    const visibility = isNeutralMode || params.lockscreenPrivate ? "private" : "public";
+
     const res = await this.messaging.sendEachForMulticast({
       tokens: [...params.tokens],
       notification: {
-        title: params.title,
-        body: params.body
+        title: osTitle,
+        body: osBody
       },
-      data: params.data,
+      data: osData,
       android: {
         priority: "high",
         collapseKey: params.notificationId,
         notification: {
           channelId: "lifeos_banking_realtime",
           tag: params.notificationId,
-          visibility: params.lockscreenPrivate ? "private" : "public",
+          visibility,
           sound: params.soundEnabled ? "default" : undefined
         }
       },
@@ -132,6 +151,10 @@ function mapBackfillCursor(raw: unknown): BackfillCursorRecord | null {
       typeof d.previousWatermarkExternalTxId === "string"
         ? d.previousWatermarkExternalTxId
         : null,
+    upperBoundIso:
+      typeof d.upperBoundIso === "string" && d.upperBoundIso.trim().length > 0
+        ? d.upperBoundIso
+        : null,
     updatedAtMs: typeof d.updatedAtMs === "number" ? d.updatedAtMs : 0
   };
 }
@@ -170,6 +193,18 @@ function mapServerConnectionDoc(
           ? d.lastReconciledAt.toMillis()
           : null,
     backfillCursor: mapBackfillCursor(d.backfillCursor),
+    reconciliationJobId:
+      typeof d.reconciliationJobId === "string" ? d.reconciliationJobId : null,
+    reconciliationLeaseExpiresAtMs:
+      typeof d.reconciliationLeaseExpiresAtMs === "number" &&
+      Number.isFinite(d.reconciliationLeaseExpiresAtMs)
+        ? d.reconciliationLeaseExpiresAtMs
+        : null,
+    reconciliationJobVersion:
+      typeof d.reconciliationJobVersion === "number" &&
+      Number.isFinite(d.reconciliationJobVersion)
+        ? d.reconciliationJobVersion
+        : 0,
     statusWarning: typeof d.statusWarning === "string" ? d.statusWarning : null,
     revokedAtMs:
       typeof d.revokedAtMs === "number"
@@ -689,6 +724,8 @@ export class FirestoreAdminBankingStore implements BankingBackendStore {
             consentStatus: "revoked",
             consentEnabled: false,
             grantVersion: nextGrantVersion,
+            reconciliationJobId: null,
+            reconciliationLeaseExpiresAtMs: null,
             revokedAtMs: nowMs,
             revokedAt: ts,
             updatedAtMs: nowMs,
@@ -1087,10 +1124,131 @@ export class FirestoreAdminBankingStore implements BankingBackendStore {
       .set(stripUndefined({ ...record, updatedAt: Timestamp.fromMillis(record.updatedAtMs) }), { merge: true });
   }
 
+  async acquireReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    nowMs: number,
+    leaseTtlMs: number = RECONCILIATION_DEFAULT_LEASE_TTL_MS
+  ): Promise<{
+    acquired: boolean;
+    reason?: string;
+    jobVersion?: number;
+    connection: ServerBankConnectionRecord | null;
+  }> {
+    const serverRef = this.db.collection("server_bank_connections").doc(connectionId);
+    const ts = Timestamp.fromMillis(nowMs);
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(serverRef);
+      if (!snap.exists) {
+        return { acquired: false, reason: "CONNECTION_NOT_FOUND", connection: null };
+      }
+      const conn = mapServerConnectionDoc(snap.id, (snap.data() ?? {}) as Record<string, unknown>);
+      if (conn.ownerId !== ownerId) {
+        return { acquired: false, reason: "CONNECTION_OWNER_MISMATCH", connection: conn };
+      }
+      if (!isConnectionActiveAndGranted(conn)) {
+        return { acquired: false, reason: "CONNECTION_REVOKED_OR_INACTIVE", connection: conn };
+      }
+      if ((conn.grantVersion ?? 1) !== expectedGrantVersion) {
+        return { acquired: false, reason: "CONNECTION_GRANT_VERSION_MISMATCH", connection: conn };
+      }
+
+      const existingJobId =
+        typeof conn.reconciliationJobId === "string" && conn.reconciliationJobId.trim().length > 0
+          ? conn.reconciliationJobId.trim()
+          : null;
+      const existingLeaseExpires =
+        typeof conn.reconciliationLeaseExpiresAtMs === "number"
+          ? conn.reconciliationLeaseExpiresAtMs
+          : null;
+      if (existingJobId !== null && existingLeaseExpires !== null && existingLeaseExpires > nowMs) {
+        return {
+          acquired: false,
+          reason: "CONCURRENT_BACKFILL_IN_PROGRESS",
+          connection: conn
+        };
+      }
+
+      const nextJobVersion =
+        (typeof conn.reconciliationJobVersion === "number" &&
+        Number.isFinite(conn.reconciliationJobVersion)
+          ? conn.reconciliationJobVersion
+          : 0) + 1;
+      const ttl = Math.max(1_000, leaseTtlMs);
+      const leaseExpiresAtMs = nowMs + ttl;
+
+      tx.set(
+        serverRef,
+        {
+          reconciliationJobId: jobId,
+          reconciliationLeaseExpiresAtMs: leaseExpiresAtMs,
+          reconciliationJobVersion: nextJobVersion,
+          updatedAtMs: nowMs,
+          updatedAt: ts
+        },
+        { merge: true }
+      );
+
+      const leased: ServerBankConnectionRecord = {
+        ...conn,
+        reconciliationJobId: jobId,
+        reconciliationLeaseExpiresAtMs: leaseExpiresAtMs,
+        reconciliationJobVersion: nextJobVersion,
+        updatedAtMs: nowMs
+      };
+      return {
+        acquired: true,
+        jobVersion: nextJobVersion,
+        connection: leased
+      };
+    });
+  }
+
+  async releaseReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    expectedJobVersion: number,
+    nowMs: number
+  ): Promise<{ released: boolean }> {
+    const serverRef = this.db.collection("server_bank_connections").doc(connectionId);
+    const ts = Timestamp.fromMillis(nowMs);
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(serverRef);
+      if (!snap.exists) return { released: false };
+      const conn = mapServerConnectionDoc(snap.id, (snap.data() ?? {}) as Record<string, unknown>);
+      if (
+        conn.ownerId !== ownerId ||
+        (conn.grantVersion ?? 1) !== expectedGrantVersion ||
+        conn.reconciliationJobId !== jobId ||
+        (conn.reconciliationJobVersion ?? 0) !== expectedJobVersion
+      ) {
+        return { released: false };
+      }
+
+      tx.set(
+        serverRef,
+        {
+          reconciliationJobId: null,
+          reconciliationLeaseExpiresAtMs: null,
+          updatedAtMs: nowMs,
+          updatedAt: ts
+        },
+        { merge: true }
+      );
+      return { released: true };
+    });
+  }
+
   async commitReconciliationStateCas(params: {
     ownerId: string;
     connectionId: string;
     expectedGrantVersion: number;
+    expectedJobId?: string;
+    expectedJobVersion?: number;
     incomplete: boolean;
     newestValidExternalTxId: string | null;
     resumableCursor: BackfillCursorRecord | null;
@@ -1116,6 +1274,19 @@ export class FirestoreAdminBankingStore implements BankingBackendStore {
         return {
           committed: false,
           reason: "CONNECTION_REVOKED_OR_GRANT_CHANGED",
+          connection: conn
+        };
+      }
+
+      if (
+        params.expectedJobId !== undefined &&
+        (conn.reconciliationJobId !== params.expectedJobId ||
+          (params.expectedJobVersion !== undefined &&
+            (conn.reconciliationJobVersion ?? 0) !== params.expectedJobVersion))
+      ) {
+        return {
+          committed: false,
+          reason: "CONCURRENT_BACKFILL_IN_PROGRESS",
           connection: conn
         };
       }
@@ -1179,6 +1350,7 @@ export class FirestoreAdminBankingStore implements BankingBackendStore {
       minAmountMinor: typeof d.minAmountMinor === "number" ? d.minAmountMinor : 0,
       hideAmountOnLockscreen: d.hideAmountOnLockscreen !== false,
       hideCounterpartyAndContent: Boolean(d.hideCounterpartyAndContent),
+      allowDetailedOsNotifications: d.allowDetailedOsNotifications === true,
       soundEnabled: d.soundEnabled !== false,
       mutedConnectionIds: Array.isArray(d.mutedConnectionIds)
         ? d.mutedConnectionIds.map(String)
@@ -1187,36 +1359,96 @@ export class FirestoreAdminBankingStore implements BankingBackendStore {
     };
   }
 
-  async listActiveUserDevices(ownerId: string): Promise<UserDeviceRecord[]> {
+  async listActiveUserDevices(
+    ownerId: string,
+    nowMs: number = Date.now()
+  ): Promise<UserDeviceRecord[]> {
     const snap = await this.db
       .collection("users")
       .doc(ownerId)
       .collection("devices")
       .where("pushEnabled", "==", true)
       .get();
-    return snap.docs.map((doc) => {
-      const d = doc.data();
-      return {
-        deviceId: doc.id,
-        ownerId: String(d.ownerId ?? ownerId),
-        fcmToken: String(d.fcmToken ?? ""),
-        platform: (d.platform as UserDeviceRecord["platform"]) ?? "android",
-        pushEnabled: Boolean(d.pushEnabled),
-        updatedAtMs: Date.now()
-      };
-    });
+    return snap.docs
+      .map((doc) => {
+        const d = doc.data() ?? {};
+        const rawOwner =
+          typeof d.ownerId === "string"
+            ? d.ownerId.trim()
+            : d.ownerId === undefined || d.ownerId === null
+              ? ownerId
+              : String(d.ownerId).trim();
+        const fcmToken =
+          typeof d.fcmToken === "string"
+            ? d.fcmToken.trim()
+            : typeof d.token === "string"
+              ? d.token.trim()
+              : "";
+        const updatedAtMs =
+          typeof d.updatedAtMs === "number" && Number.isFinite(d.updatedAtMs)
+            ? d.updatedAtMs
+            : d.updatedAt instanceof Timestamp
+              ? d.updatedAt.toMillis()
+              : 0;
+        const expiresAtMs =
+          typeof d.expiresAtMs === "number" && Number.isFinite(d.expiresAtMs)
+            ? d.expiresAtMs
+            : d.expiresAt instanceof Timestamp
+              ? d.expiresAt.toMillis()
+              : null;
+        const revokedAtMs =
+          typeof d.revokedAtMs === "number" && Number.isFinite(d.revokedAtMs)
+            ? d.revokedAtMs
+            : d.revokedAt instanceof Timestamp
+              ? d.revokedAt.toMillis()
+              : null;
+        const loggedOutAtMs =
+          typeof d.loggedOutAtMs === "number" && Number.isFinite(d.loggedOutAtMs)
+            ? d.loggedOutAtMs
+            : d.loggedOutAt instanceof Timestamp
+              ? d.loggedOutAt.toMillis()
+              : null;
+        const invalidatedAtMs =
+          typeof d.invalidatedAtMs === "number" && Number.isFinite(d.invalidatedAtMs)
+            ? d.invalidatedAtMs
+            : d.invalidatedAt instanceof Timestamp
+              ? d.invalidatedAt.toMillis()
+              : null;
+        return {
+          deviceId: doc.id,
+          ownerId: rawOwner,
+          fcmToken,
+          platform: (d.platform as UserDeviceRecord["platform"]) ?? "android",
+          pushEnabled: d.pushEnabled === true,
+          revoked: d.revoked === true,
+          loggedOut: d.loggedOut === true,
+          invalidated: d.invalidated === true,
+          sessionActive: d.sessionActive !== false,
+          expiresAtMs,
+          revokedAtMs,
+          loggedOutAtMs,
+          invalidatedAtMs,
+          updatedAtMs
+        };
+      })
+      .filter((dev) => isDeviceEligibleForPush(dev, ownerId, nowMs));
   }
 
   async deactivateInvalidTokens(ownerId: string, invalidTokens: readonly string[]): Promise<void> {
     if (invalidTokens.length === 0) return;
     const snap = await this.db.collection("users").doc(ownerId).collection("devices").get();
     const batch = this.db.batch();
+    const now = Timestamp.now();
+    const nowMs = now.toMillis();
     for (const doc of snap.docs) {
-      const tok = String(doc.data().fcmToken ?? "");
-      if (invalidTokens.includes(tok)) {
+      const d = doc.data() ?? {};
+      const tok = String(d.fcmToken ?? d.token ?? "").trim();
+      if (tok && invalidTokens.includes(tok)) {
         batch.update(doc.ref, {
           pushEnabled: false,
-          invalidatedAt: Timestamp.now()
+          invalidated: true,
+          invalidatedAt: now,
+          invalidatedAtMs: nowMs
         });
       }
     }

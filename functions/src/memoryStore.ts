@@ -8,11 +8,13 @@ import {
   FinancialNotificationRecord,
   InboxEventRecord,
   NotificationOutboxRecord,
+  RECONCILIATION_DEFAULT_LEASE_TTL_MS,
   ServerBankConnectionRecord,
   UserDeviceRecord,
   UserNotificationPreferences,
   WalletRecord,
-  isConnectionActiveAndGranted
+  isConnectionActiveAndGranted,
+  isDeviceEligibleForPush
 } from "./bankingEngine";
 import { INBOX_TERMINAL_TTL_MS } from "./schema";
 
@@ -245,6 +247,8 @@ export class SerializedMemoryBankingStore implements BankingBackendStore {
           consentStatus: "revoked",
           consentEnabled: false,
           grantVersion: nextGrantVersion,
+          reconciliationJobId: null,
+          reconciliationLeaseExpiresAtMs: null,
           revokedAtMs: nowMs,
           updatedAtMs: nowMs
         });
@@ -514,10 +518,107 @@ export class SerializedMemoryBankingStore implements BankingBackendStore {
     this.outbox.set(record.id, record);
   }
 
+  async acquireReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    nowMs: number,
+    leaseTtlMs: number = RECONCILIATION_DEFAULT_LEASE_TTL_MS
+  ): Promise<{
+    acquired: boolean;
+    reason?: string;
+    jobVersion?: number;
+    connection: ServerBankConnectionRecord | null;
+  }> {
+    return this.runAtomic(async () => {
+      const conn = this.serverConnections.get(connectionId) ?? null;
+      if (!conn) {
+        return { acquired: false, reason: "CONNECTION_NOT_FOUND", connection: null };
+      }
+      if (conn.ownerId !== ownerId) {
+        return { acquired: false, reason: "CONNECTION_OWNER_MISMATCH", connection: conn };
+      }
+      if (!isConnectionActiveAndGranted(conn)) {
+        return { acquired: false, reason: "CONNECTION_REVOKED_OR_INACTIVE", connection: conn };
+      }
+      if ((conn.grantVersion ?? 1) !== expectedGrantVersion) {
+        return { acquired: false, reason: "CONNECTION_GRANT_VERSION_MISMATCH", connection: conn };
+      }
+      const existingJobId =
+        typeof conn.reconciliationJobId === "string" && conn.reconciliationJobId.trim().length > 0
+          ? conn.reconciliationJobId.trim()
+          : null;
+      const existingLeaseExpires =
+        typeof conn.reconciliationLeaseExpiresAtMs === "number"
+          ? conn.reconciliationLeaseExpiresAtMs
+          : null;
+      if (existingJobId !== null && existingLeaseExpires !== null && existingLeaseExpires > nowMs) {
+        return {
+          acquired: false,
+          reason: "CONCURRENT_BACKFILL_IN_PROGRESS",
+          connection: conn
+        };
+      }
+
+      const nextJobVersion =
+        (typeof conn.reconciliationJobVersion === "number" &&
+        Number.isFinite(conn.reconciliationJobVersion)
+          ? conn.reconciliationJobVersion
+          : 0) + 1;
+      const ttl = Math.max(1_000, leaseTtlMs);
+      const leased: ServerBankConnectionRecord = {
+        ...conn,
+        reconciliationJobId: jobId,
+        reconciliationLeaseExpiresAtMs: nowMs + ttl,
+        reconciliationJobVersion: nextJobVersion,
+        updatedAtMs: nowMs
+      };
+      this.serverConnections.set(conn.id, leased);
+      return {
+        acquired: true,
+        jobVersion: nextJobVersion,
+        connection: leased
+      };
+    });
+  }
+
+  async releaseReconciliationLease(
+    connectionId: string,
+    ownerId: string,
+    expectedGrantVersion: number,
+    jobId: string,
+    expectedJobVersion: number,
+    nowMs: number
+  ): Promise<{ released: boolean }> {
+    return this.runAtomic(async () => {
+      const conn = this.serverConnections.get(connectionId) ?? null;
+      if (
+        !conn ||
+        conn.ownerId !== ownerId ||
+        (conn.grantVersion ?? 1) !== expectedGrantVersion ||
+        conn.reconciliationJobId !== jobId ||
+        (conn.reconciliationJobVersion ?? 0) !== expectedJobVersion
+      ) {
+        return { released: false };
+      }
+
+      this.serverConnections.set(conn.id, {
+        ...conn,
+        reconciliationJobId: null,
+        reconciliationLeaseExpiresAtMs: null,
+        updatedAtMs: nowMs
+      });
+      return { released: true };
+    });
+  }
+
   async commitReconciliationStateCas(params: {
     ownerId: string;
     connectionId: string;
     expectedGrantVersion: number;
+    expectedJobId?: string;
+    expectedJobVersion?: number;
     incomplete: boolean;
     newestValidExternalTxId: string | null;
     resumableCursor: BackfillCursorRecord | null;
@@ -534,6 +635,19 @@ export class SerializedMemoryBankingStore implements BankingBackendStore {
         return {
           committed: false,
           reason: "CONNECTION_REVOKED_OR_GRANT_CHANGED",
+          connection: conn
+        };
+      }
+
+      if (
+        params.expectedJobId !== undefined &&
+        (conn.reconciliationJobId !== params.expectedJobId ||
+          (params.expectedJobVersion !== undefined &&
+            (conn.reconciliationJobVersion ?? 0) !== params.expectedJobVersion))
+      ) {
+        return {
+          committed: false,
+          reason: "CONCURRENT_BACKFILL_IN_PROGRESS",
           connection: conn
         };
       }
@@ -566,15 +680,22 @@ export class SerializedMemoryBankingStore implements BankingBackendStore {
     return this.userPrefs.get(ownerId) ?? DEFAULT_NOTIFICATION_PREFS;
   }
 
-  async listActiveUserDevices(ownerId: string): Promise<UserDeviceRecord[]> {
-    return (this.userDevices.get(ownerId) ?? []).filter((d) => d.pushEnabled);
+  async listActiveUserDevices(ownerId: string, nowMs: number = Date.now()): Promise<UserDeviceRecord[]> {
+    return (this.userDevices.get(ownerId) ?? []).filter((d) =>
+      isDeviceEligibleForPush(d, ownerId, nowMs)
+    );
   }
 
   async deactivateInvalidTokens(ownerId: string, invalidTokens: readonly string[]): Promise<void> {
     const cur = this.userDevices.get(ownerId) ?? [];
+    const nowMs = Date.now();
     this.userDevices.set(
       ownerId,
-      cur.map((d) => (invalidTokens.includes(d.fcmToken) ? { ...d, pushEnabled: false } : d))
+      cur.map((d) =>
+        invalidTokens.includes((d.fcmToken || d.token || "").trim())
+          ? { ...d, pushEnabled: false, invalidated: true, invalidatedAtMs: nowMs }
+          : d
+      )
     );
   }
 
