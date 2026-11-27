@@ -9,6 +9,10 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../services/native_secure_vault_bridge.dart';
+import '../session/lifeos_session_coordinator.dart';
+import 'offline_sync_protocol.dart';
+
+export 'offline_sync_protocol.dart' show OutboxConflictPolicy;
 
 /// Explicit 6-state Offline-First Sync Status Contract (Section 36).
 enum OfflineSyncStage {
@@ -40,46 +44,6 @@ enum OutboxMutationKind {
 
   static OutboxMutationKind fromWire(String? raw) =>
       raw == 'tombstone_delete' ? tombstoneDelete : upsert;
-}
-
-/// Domain-specific conflict resolution policy for queued offline mutations.
-enum OutboxConflictPolicy {
-  lastWriteWins('last_write_wins'),
-  idempotentLedger('idempotent_ledger'),
-  calendarEtag('calendar_etag'),
-  serverAuthoritativeFamily('server_authoritative_family');
-
-  final String wireValue;
-  const OutboxConflictPolicy(this.wireValue);
-
-  static OutboxConflictPolicy defaultForEntityType(String entityType) {
-    switch (entityType.trim().toLowerCase()) {
-      case 'transaction':
-      case 'wallet':
-      case 'ledger':
-      case 'transfer':
-        return OutboxConflictPolicy.idempotentLedger;
-      case 'calendar_event':
-      case 'calendar':
-      case 'event':
-        return OutboxConflictPolicy.calendarEtag;
-      case 'family':
-      case 'family_invite':
-      case 'family_member':
-      case 'family_split':
-      case 'shared_fund':
-        return OutboxConflictPolicy.serverAuthoritativeFamily;
-      default:
-        return OutboxConflictPolicy.lastWriteWins;
-    }
-  }
-
-  static OutboxConflictPolicy fromWire(String? raw, {String entityType = ''}) {
-    for (final p in values) {
-      if (p.wireValue == raw || p.name == raw) return p;
-    }
-    return defaultForEntityType(entityType);
-  }
 }
 
 typedef OfflineOutboxEntry = OutboxRecord;
@@ -193,6 +157,38 @@ class OutboxRecord extends Equatable {
       inFlightAtMs: (map['inFlightAtMs'] as num?)?.toInt(),
       isDeadLetter: map['isDeadLetter'] == true,
       lastError: map['lastError']?.toString(),
+    );
+  }
+
+  /// Converts this durable outbox record into a protocol [SyncCommandEnvelope] (`X04.02`).
+  SyncCommandEnvelope toSyncCommandEnvelope({
+    required int sessionGeneration,
+    String? resourcePath,
+    int? expectedVersion,
+    String? expectedEtag,
+    Map<String, dynamic>? basePayload,
+    int? createdAtMs,
+    String? correlationId,
+  }) {
+    return SyncCommandEnvelope(
+      operationId: operationId,
+      uid: ownerId,
+      sessionGeneration: sessionGeneration,
+      resourcePath: resourcePath ?? '$entityType/$entityId',
+      conflictPolicy: conflictPolicy,
+      expectedVersion:
+          expectedVersion ??
+          (payload['expectedVersion'] as num?)?.toInt() ??
+          (basePayload?['version'] as num?)?.toInt(),
+      expectedEtag:
+          expectedEtag ??
+          payload['expectedEtag']?.toString() ??
+          basePayload?['etag']?.toString(),
+      localPayload: payload,
+      basePayload: basePayload,
+      createdAtMs: createdAtMs ?? baseUpdatedAtEpochMs,
+      isDelete: mutationKind == OutboxMutationKind.tombstoneDelete,
+      correlationId: correlationId,
     );
   }
 
@@ -772,150 +768,102 @@ class OfflineOutboxService {
     });
   }
 
-  /// Flushes due outbox items using [executor], applying atomic in-flight leases,
-  /// exponential backoff, conflict isolation, dead-letter quarantine, and
-  /// monotonic session-generation cancellation if account switched/signed out mid-flight.
-  Future<OfflineSyncTelemetry> flushDue({
-    required String userId,
-    required Future<OutboxRemoteOutcome> Function(OutboxRecord record) executor,
-    DateTime? nowOverride,
-  }) async {
-    final cleanUid = userId.trim();
-    final now = nowOverride ?? DateTime.now();
-    final nowMs = now.millisecondsSinceEpoch;
-
-    // Phase 1: Under _opChain, acquire atomic in-flight leases on due records.
-    final leasePhase =
-        await _runSerialized<
-          ({
-            List<OutboxRecord> items,
-            int generation,
-            Map<String, int> leaseTokens,
-          })
-        >(() async {
-          _assertAllowedUserScope(cleanUid);
-          final capturedGen = _sessionGeneration;
-          final queue = List<OutboxRecord>.from(
-            await _loadQueueLocked(cleanUid),
-          );
-          if (queue.isEmpty) {
-            final snap = _buildTelemetry(cleanUid, queue);
-            _emit(snap);
-            return (
-              items: const <OutboxRecord>[],
-              generation: capturedGen,
-              leaseTokens: const <String, int>{},
-            );
-          }
-
-          final toLease = <OutboxRecord>[];
-          final leaseTokens = <String, int>{};
-          var mutated = false;
-          for (var i = 0; i < queue.length; i++) {
-            final item = queue[i];
-            if (item.isDeadLetter ||
-                item.stage == OfflineSyncStage.conflict ||
-                item.stage == OfflineSyncStage.failed) {
-              continue;
-            }
-            if (item.nextRetryAtEpochMs > nowMs) {
-              continue;
-            }
-            final activeLease =
-                item.inFlightAtMs != null &&
-                (nowMs - item.inFlightAtMs!) < leaseDurationMs;
-            if (activeLease) {
-              continue;
-            }
-            final token = ++_leaseSeq;
-            _activeLeaseTokenByOpId[item.operationId] = token;
-            leaseTokens[item.operationId] = token;
-            final leased = item.copyWith(
-              stage: OfflineSyncStage.syncing,
-              inFlightAtMs: nowMs,
-            );
-            queue[i] = leased;
-            toLease.add(leased);
-            mutated = true;
-          }
-
-          if (mutated) {
-            await _persistQueueLocked(cleanUid, queue);
-            _emit(
-              OfflineSyncTelemetry(
-                overallStage: OfflineSyncStage.syncing,
-                pendingCount: queue
-                    .where(
-                      (r) =>
-                          !r.isDeadLetter &&
-                          (r.stage == OfflineSyncStage.pendingSync ||
-                              r.stage == OfflineSyncStage.syncing),
-                    )
-                    .length,
-                conflictCount: queue
-                    .where((r) => r.stage == OfflineSyncStage.conflict)
-                    .length,
-                failedCount: queue
-                    .where(
-                      (r) =>
-                          r.isDeadLetter || r.stage == OfflineSyncStage.failed,
-                    )
-                    .length,
-                deadLetterCount: queue.where((r) => r.isDeadLetter).length,
-                lastSuccessfulSyncAt: _lastSyncByUser[cleanUid],
-              ),
-            );
-          } else {
-            _emit(_buildTelemetry(cleanUid, queue));
-          }
-          return (
-            items: toLease,
-            generation: capturedGen,
-            leaseTokens: leaseTokens,
-          );
-        });
-
-    final leasedItems = leasePhase.items;
-    final capturedGen = leasePhase.generation;
-    final leaseTokens = leasePhase.leaseTokens;
-
-    bool isSessionStillValid() =>
-        !_isDisposed &&
-        _sessionGeneration == capturedGen &&
-        (_activeUserId == null || _activeUserId == cleanUid);
-
-    if (leasedItems.isEmpty) {
-      return _runSerialized(() async {
-        if (!isSessionStillValid()) {
-          return _activeUserId == null
-              ? OfflineSyncTelemetry.idleSynced
-              : currentTelemetry(_activeUserId!);
-        }
-        final q = await _loadQueueLocked(cleanUid);
-        return _buildTelemetry(cleanUid, q);
-      });
-    }
-
-    // Phase 2: Execute remote mutations outside _opChain so concurrent enqueues
-    // are never blocked or dropped while network calls are in flight.
-    final results =
-        <String, ({OutboxRemoteOutcome outcome, String? errText})>{};
-    for (final item in leasedItems) {
-      if (!isSessionStillValid()) break;
-      OutboxRemoteOutcome outcome;
-      String? errText;
-      try {
-        outcome = await executor(item);
-      } catch (e) {
-        outcome = OutboxRemoteOutcome.transientFailure;
-        errText = e.toString();
+  Future<
+    ({List<OutboxRecord> items, int generation, Map<String, int> leaseTokens})
+  >
+  _acquireDueLeases({required String cleanUid, required int nowMs}) {
+    return _runSerialized<
+      ({List<OutboxRecord> items, int generation, Map<String, int> leaseTokens})
+    >(() async {
+      _assertAllowedUserScope(cleanUid);
+      final capturedGen = _sessionGeneration;
+      final queue = List<OutboxRecord>.from(await _loadQueueLocked(cleanUid));
+      if (queue.isEmpty) {
+        final snap = _buildTelemetry(cleanUid, queue);
+        _emit(snap);
+        return (
+          items: const <OutboxRecord>[],
+          generation: capturedGen,
+          leaseTokens: const <String, int>{},
+        );
       }
-      if (!isSessionStillValid()) break;
-      results[item.operationId] = (outcome: outcome, errText: errText);
-    }
 
-    // Phase 3: Under _opChain, reconcile outcomes ONLY if session generation
-    // and active user scope are STILL identical!
+      final toLease = <OutboxRecord>[];
+      final leaseTokens = <String, int>{};
+      var mutated = false;
+      for (var i = 0; i < queue.length; i++) {
+        final item = queue[i];
+        if (item.isDeadLetter ||
+            item.stage == OfflineSyncStage.conflict ||
+            item.stage == OfflineSyncStage.failed) {
+          continue;
+        }
+        if (item.nextRetryAtEpochMs > nowMs) {
+          continue;
+        }
+        final activeLease =
+            item.inFlightAtMs != null &&
+            (nowMs - item.inFlightAtMs!) < leaseDurationMs;
+        if (activeLease) {
+          continue;
+        }
+        final token = ++_leaseSeq;
+        _activeLeaseTokenByOpId[item.operationId] = token;
+        leaseTokens[item.operationId] = token;
+        final leased = item.copyWith(
+          stage: OfflineSyncStage.syncing,
+          inFlightAtMs: nowMs,
+        );
+        queue[i] = leased;
+        toLease.add(leased);
+        mutated = true;
+      }
+
+      if (mutated) {
+        await _persistQueueLocked(cleanUid, queue);
+        _emit(
+          OfflineSyncTelemetry(
+            overallStage: OfflineSyncStage.syncing,
+            pendingCount: queue
+                .where(
+                  (r) =>
+                      !r.isDeadLetter &&
+                      (r.stage == OfflineSyncStage.pendingSync ||
+                          r.stage == OfflineSyncStage.syncing),
+                )
+                .length,
+            conflictCount: queue
+                .where((r) => r.stage == OfflineSyncStage.conflict)
+                .length,
+            failedCount: queue
+                .where(
+                  (r) => r.isDeadLetter || r.stage == OfflineSyncStage.failed,
+                )
+                .length,
+            deadLetterCount: queue.where((r) => r.isDeadLetter).length,
+            lastSuccessfulSyncAt: _lastSyncByUser[cleanUid],
+          ),
+        );
+      } else {
+        _emit(_buildTelemetry(cleanUid, queue));
+      }
+      return (
+        items: toLease,
+        generation: capturedGen,
+        leaseTokens: leaseTokens,
+      );
+    });
+  }
+
+  Future<OfflineSyncTelemetry> _reconcileLeasedOutcomes({
+    required String cleanUid,
+    required DateTime now,
+    required int nowMs,
+    required Map<String, int> leaseTokens,
+    required Map<String, ({OutboxRemoteOutcome outcome, String? errText})>
+    results,
+    required bool Function() isSessionStillValid,
+  }) {
     return _runSerialized(() async {
       if (!isSessionStillValid()) {
         return _activeUserId == null
@@ -951,7 +899,9 @@ class OfflineOutboxService {
             latestQueue[idx] = item.copyWith(
               stage: OfflineSyncStage.conflict,
               clearInFlightAtMs: true,
-              lastError: 'Phát hiện phiên bản mới hơn từ thiết bị khác.',
+              lastError:
+                  entry.value.errText ??
+                  'Phát hiện phiên bản mới hơn từ thiết bị khác.',
             );
           case OutboxRemoteOutcome.permanentFailure:
             latestQueue[idx] = item.copyWith(
@@ -1007,6 +957,193 @@ class OfflineOutboxService {
       }
       return _buildTelemetry(cleanUid, latestQueue);
     });
+  }
+
+  /// Flushes due outbox items using [executor], applying atomic in-flight leases,
+  /// exponential backoff, conflict isolation, dead-letter quarantine, and
+  /// monotonic session-generation cancellation if account switched/signed out mid-flight.
+  Future<OfflineSyncTelemetry> flushDue({
+    required String userId,
+    required Future<OutboxRemoteOutcome> Function(OutboxRecord record) executor,
+    DateTime? nowOverride,
+  }) async {
+    final cleanUid = userId.trim();
+    final now = nowOverride ?? DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
+
+    // Phase 1: Under _opChain, acquire atomic in-flight leases on due records.
+    final leasePhase = await _acquireDueLeases(
+      cleanUid: cleanUid,
+      nowMs: nowMs,
+    );
+
+    final leasedItems = leasePhase.items;
+    final capturedGen = leasePhase.generation;
+    final leaseTokens = leasePhase.leaseTokens;
+
+    bool isSessionStillValid() =>
+        !_isDisposed &&
+        _sessionGeneration == capturedGen &&
+        (_activeUserId == null || _activeUserId == cleanUid);
+
+    if (leasedItems.isEmpty) {
+      return _runSerialized(() async {
+        if (!isSessionStillValid()) {
+          return _activeUserId == null
+              ? OfflineSyncTelemetry.idleSynced
+              : currentTelemetry(_activeUserId!);
+        }
+        final q = await _loadQueueLocked(cleanUid);
+        return _buildTelemetry(cleanUid, q);
+      });
+    }
+
+    // Phase 2: Execute remote mutations outside _opChain so concurrent enqueues
+    // are never blocked or dropped while network calls are in flight.
+    final results =
+        <String, ({OutboxRemoteOutcome outcome, String? errText})>{};
+    for (final item in leasedItems) {
+      if (!isSessionStillValid()) break;
+      OutboxRemoteOutcome outcome;
+      String? errText;
+      try {
+        outcome = await executor(item);
+      } catch (e) {
+        outcome = OutboxRemoteOutcome.transientFailure;
+        errText = e.toString();
+      }
+      if (!isSessionStillValid()) break;
+      results[item.operationId] = (outcome: outcome, errText: errText);
+    }
+
+    // Phase 3: Under _opChain, reconcile outcomes ONLY if session generation
+    // and active user scope are STILL identical!
+    return _reconcileLeasedOutcomes(
+      cleanUid: cleanUid,
+      now: now,
+      nowMs: nowMs,
+      leaseTokens: leaseTokens,
+      results: results,
+      isSessionStillValid: isSessionStillValid,
+    );
+  }
+
+  /// Flushes due outbox items through [OfflineSyncExecutor] while enforcing both
+  /// outbox generation fencing and [LifeOsSessionCoordinator] generation fencing
+  /// (`X04.02`, `X04.04`).
+  Future<OfflineSyncTelemetry> flushDueWithProtocol({
+    required String userId,
+    required OfflineSyncExecutor syncExecutor,
+    required LifeOsSessionCoordinator sessionCoordinator,
+    Map<String, Map<String, dynamic>> basePayloadsByOpId =
+        const <String, Map<String, dynamic>>{},
+    String Function(OutboxRecord record)? resourcePathBuilder,
+    SyncLocalApplyCallback? onApplyLocalState,
+    SyncLocalApplyCallback? onReconcileResult,
+    DateTime? nowOverride,
+  }) async {
+    final cleanUid = userId.trim();
+    final coordGen = sessionCoordinator.sessionGeneration;
+    if (!sessionCoordinator.isGenerationCurrent(
+      coordGen,
+      expectedUserId: cleanUid,
+    )) {
+      return _activeUserId == null
+          ? OfflineSyncTelemetry.idleSynced
+          : currentTelemetry(_activeUserId!);
+    }
+
+    final now = nowOverride ?? DateTime.now();
+    final nowMs = now.millisecondsSinceEpoch;
+    final leasePhase = await _acquireDueLeases(
+      cleanUid: cleanUid,
+      nowMs: nowMs,
+    );
+
+    final leasedItems = leasePhase.items;
+    final capturedOutboxGen = leasePhase.generation;
+    final leaseTokens = leasePhase.leaseTokens;
+    var abortedBySessionChange = false;
+
+    bool isSessionStillValid() =>
+        !abortedBySessionChange &&
+        !_isDisposed &&
+        _sessionGeneration == capturedOutboxGen &&
+        (_activeUserId == null || _activeUserId == cleanUid) &&
+        sessionCoordinator.isGenerationCurrent(
+          coordGen,
+          expectedUserId: cleanUid,
+        );
+
+    if (leasedItems.isEmpty) {
+      return _runSerialized(() async {
+        if (!isSessionStillValid()) {
+          return _activeUserId == null
+              ? OfflineSyncTelemetry.idleSynced
+              : currentTelemetry(_activeUserId!);
+        }
+        final q = await _loadQueueLocked(cleanUid);
+        return _buildTelemetry(cleanUid, q);
+      });
+    }
+
+    final results =
+        <String, ({OutboxRemoteOutcome outcome, String? errText})>{};
+    for (final item in leasedItems) {
+      if (!isSessionStillValid()) break;
+      final envelope = item.toSyncCommandEnvelope(
+        sessionGeneration: coordGen,
+        resourcePath: resourcePathBuilder?.call(item),
+        basePayload: basePayloadsByOpId[item.operationId],
+      );
+      try {
+        final resolution = await syncExecutor.execute(
+          envelope,
+          onApplyLocalState: onApplyLocalState,
+          onReconcileResult: onReconcileResult,
+          checkIdempotencyBeforeSend: item.attemptCount > 0,
+        );
+        if (resolution.outcome == SyncResolutionOutcome.abortedStaleSession ||
+            !isSessionStillValid()) {
+          abortedBySessionChange = true;
+          break;
+        }
+        final mappedOutcome = switch (resolution.outcome) {
+          SyncResolutionOutcome.applied ||
+          SyncResolutionOutcome.duplicateAlreadyConfirmed ||
+          SyncResolutionOutcome.mergedNonOverlapping =>
+            OutboxRemoteOutcome.synced,
+          SyncResolutionOutcome.conflictRequiresUser =>
+            OutboxRemoteOutcome.conflict,
+          SyncResolutionOutcome.rejectedServerAuthoritative =>
+            OutboxRemoteOutcome.permanentFailure,
+          SyncResolutionOutcome.abortedStaleSession =>
+            OutboxRemoteOutcome.transientFailure,
+        };
+        results[item.operationId] = (
+          outcome: mappedOutcome,
+          errText: resolution.reasonMessage,
+        );
+      } catch (e) {
+        if (!isSessionStillValid()) {
+          abortedBySessionChange = true;
+          break;
+        }
+        results[item.operationId] = (
+          outcome: OutboxRemoteOutcome.transientFailure,
+          errText: e.toString(),
+        );
+      }
+    }
+
+    return _reconcileLeasedOutcomes(
+      cleanUid: cleanUid,
+      now: now,
+      nowMs: nowMs,
+      leaseTokens: leaseTokens,
+      results: results,
+      isSessionStillValid: isSessionStillValid,
+    );
   }
 
   /// Resolves a conflicted record either by keeping local (`keepLocalAndRetry = true`) or discarding local.
