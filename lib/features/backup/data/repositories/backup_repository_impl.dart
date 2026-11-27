@@ -169,6 +169,7 @@ class BackupRepositoryImpl implements BackupRepository {
         mode: mode,
         explicitReplaceConfirmation: explicitReplaceConfirmation,
         onProgress: onProgress,
+        throwOnWriteRollback: mode == BackupRestoreMode.replaceConfirmed,
       );
       return Success(report);
     } on StateError catch (e) {
