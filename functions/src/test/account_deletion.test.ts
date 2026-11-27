@@ -8,12 +8,14 @@ import {
   assertRecentAuthTime,
   handleDeleteUserAccountDataCallable,
   recoverStaleAccountDeletionJobs,
+  renewDeletionLease,
   runAccountDeletion
 } from "../accountDeletion";
 import { deleteServerOnlyUserAccountData } from "../index";
 import {
   assertAllowedKeys,
   assertBoundedString,
+  assertNotAccountDeletionFrozen,
   assertOptionalBoolean,
   assertPerUidRateLimit,
   enforceAppCheckFlag,
@@ -809,5 +811,385 @@ describe("DEL-02 / DEL-03 / DEL-04 / SEC-04 — Account Deletion Lifecycle & Req
     assert.equal((await fs.collection("users").doc(uid).collection("vehicles").doc("v1").collection("fuel_logs").doc("fl1").get()).exists, false);
     assert.equal((await fs.collection("server_bank_connections").doc("conn_trig").get()).exists, false);
     assert.deepEqual((await fs.collection("families").doc("fam_trig_multi").get()).data()?.memberIds, ["u_co"]);
+  });
+
+  it("DEL-05: Lease heartbeat renewal across phases, stale leaseEpoch worker aborted cleanly, and post-Auth/VERIFYING/RETRYABLE recovery", async () => {
+    const db = new InMemoryFirestore();
+    const fs = db.asFirestore();
+    const uid = "u_del05_hb";
+    const t0 = Date.parse("2026-11-27T12:00:00Z");
+    let virtualNow = t0;
+    const leaseDurationMs = 10_000;
+
+    await fs.collection("users").doc(uid).set({ id: uid, email: "hb@lifeos.vn" });
+    await fs.collection("users").doc(uid).collection("wallets").doc("w_hb").set({ id: "w_hb", balanceMinor: 1000 });
+    await fs.collection("server_bank_connections").doc("conn_hb").set({ id: "conn_hb", ownerId: uid });
+
+    // 1. Heartbeat renewal keeps lease alive past initial 10_000ms window and blocks concurrent worker
+    const observedPhases: string[] = [];
+    let checkedConcurrentBlock = false;
+    const authHb = new FakeAuthClient();
+    const hbRes = await runAccountDeletion(fs, uid, {
+      leaseOwner: "worker_hb_1",
+      leaseDurationMs,
+      nowProvider: () => virtualNow,
+      requireAuthDeletion: true,
+      authClient: authHb,
+      beforeStepHook: async (step, ctx) => {
+        if (ctx?.phase) observedPhases.push(`${step}:${ctx.phase}`);
+        virtualNow += 4_000; // Total > 20_000ms (> 10_000ms initial lease!)
+        if (step === "before_user_subtree") {
+          checkedConcurrentBlock = true;
+          const jobSnap = await fs.collection("account_deletion_jobs").doc(uid).get();
+          const jobData = jobSnap.data()!;
+          assert.equal(jobData.leaseEpoch, 1);
+          assert.equal(jobData.phase, "PURGING_PRIVATE_DATA");
+          assert.ok((jobData.leaseExpiresAtMs as number) > virtualNow);
+          await assert.rejects(
+            () =>
+              runAccountDeletion(fs, uid, {
+                nowMs: virtualNow,
+                leaseOwner: "worker_competing",
+                requireAuthDeletion: true,
+                authClient: new FakeAuthClient()
+              }),
+            (err: unknown) =>
+              err instanceof HttpsError &&
+              err.code === "aborted" &&
+              err.message.includes("DELETION_IN_PROGRESS")
+          );
+        }
+      }
+    });
+    assert.equal(checkedConcurrentBlock, true);
+    assert.equal(hbRes.status, "completed");
+    assert.equal(hbRes.phase, "COMPLETED");
+    assert.equal(hbRes.leaseEpoch, 1);
+    assert.ok(observedPhases.includes("before_discovery:DISCOVERED"));
+    assert.ok(observedPhases.includes("before_families:PURGING_SHARED_REFERENCES"));
+    assert.ok(observedPhases.includes("before_server_collections:PURGING_PRIVATE_DATA"));
+    assert.ok(observedPhases.includes("before_verification:VERIFYING"));
+    assert.ok(observedPhases.includes("before_auth_delete:AUTH_DELETED"));
+
+    // 2. Stale worker with superseded leaseEpoch aborts immediately with STALE_DELETION_LEASE without clobbering active worker
+    const uidStale = "u_del05_stale";
+    await fs.collection("users").doc(uidStale).set({ id: uidStale });
+    await fs.collection("server_bank_connections").doc("conn_stale").set({ id: "conn_stale", ownerId: uidStale });
+
+    let worker2Ran = false;
+    await assert.rejects(
+      () =>
+        runAccountDeletion(fs, uidStale, {
+          nowMs: t0,
+          leaseOwner: "worker_old",
+          leaseDurationMs: 5_000,
+          requireAuthDeletion: false,
+          beforeStepHook: async (step) => {
+            if (step === "before_server_collections" && !worker2Ran) {
+              worker2Ran = true;
+              // Direct stale renew check fails once Worker 2 supersedes epoch
+              await runAccountDeletion(fs, uidStale, {
+                nowMs: t0 + 10_000, // Old lease expired!
+                leaseOwner: "worker_new",
+                leaseDurationMs: 60_000,
+                requireAuthDeletion: false,
+                beforeStepHook: async (step2) => {
+                  if (step2 === "before_verification") {
+                    await assert.rejects(
+                      () => renewDeletionLease(fs, uidStale, "worker_old", 1, t0 + 11_000, 5_000, "VERIFYING"),
+                      (err: unknown) =>
+                        err instanceof HttpsError &&
+                        err.code === "aborted" &&
+                        err.message.includes("STALE_DELETION_LEASE")
+                    );
+                  }
+                }
+              });
+            }
+          }
+        }),
+      (err: unknown) =>
+        err instanceof HttpsError &&
+        err.code === "aborted" &&
+        err.message.includes("STALE_DELETION_LEASE")
+    );
+    const jobAfterStale = (await fs.collection("account_deletion_jobs").doc(uidStale).get()).data()!;
+    assert.equal(jobAfterStale.status, "completed");
+    assert.equal(jobAfterStale.phase, "COMPLETED");
+    assert.equal(jobAfterStale.leaseEpoch, 2);
+    assert.equal((await fs.collection("account_deletion_tombstones").doc(uidStale).get()).data()?.status, "deleted");
+
+    // 3. Resume from interrupted AUTH_DELETED, VERIFYING, and RETRYABLE phases + NEVER purge active/uncompleted jobs on TTL
+    const uidAuthCrash = "u_del05_auth_crash";
+    await fs.collection("account_deletion_tombstones").doc(uidAuthCrash).set({
+      uid: uidAuthCrash,
+      status: "deleting",
+      startedAtMs: t0,
+      expiresAtMs: t0 + 86_400_000
+    });
+    await fs.collection("account_deletion_jobs").doc(uidAuthCrash).set({
+      uid: uidAuthCrash,
+      jobId: `del_${uidAuthCrash}_1`,
+      status: "in_progress",
+      phase: "AUTH_DELETED",
+      leaseOwner: "dead_worker",
+      leaseEpoch: 3,
+      leaseExpiresAtMs: t0 - 1000,
+      requireAuthDeletion: true,
+      authDeleted: true,
+      steps: {
+        families: "completed",
+        serverCollections: "completed",
+        userSubtree: "completed",
+        verification: "completed",
+        authDeletion: "completed"
+      },
+      expiresAtMs: t0 + 86_400_000
+    });
+
+    const uidVerCrash = "u_del05_ver_crash";
+    await fs.collection("account_deletion_tombstones").doc(uidVerCrash).set({
+      uid: uidVerCrash,
+      status: "deleting",
+      startedAtMs: t0,
+      expiresAtMs: t0 + 86_400_000
+    });
+    await fs.collection("server_bank_connections").doc("conn_straggler").set({ id: "conn_straggler", ownerId: uidVerCrash });
+    await fs.collection("account_deletion_jobs").doc(uidVerCrash).set({
+      uid: uidVerCrash,
+      jobId: `del_${uidVerCrash}_1`,
+      status: "in_progress",
+      phase: "VERIFYING",
+      leaseOwner: "dead_worker_v",
+      leaseEpoch: 1,
+      leaseExpiresAtMs: t0 - 1000,
+      requireAuthDeletion: true,
+      authDeleted: false,
+      steps: {
+        families: "completed",
+        serverCollections: "completed",
+        userSubtree: "completed",
+        verification: "pending",
+        authDeletion: "pending"
+      },
+      expiresAtMs: t0 + 86_400_000
+    });
+
+    // Uncompleted RETRYABLE job even with past expiresAtMs MUST be resumed and NEVER purged!
+    const uidRetryPastTtl = "u_del05_retry_ttl";
+    await fs.collection("users").doc(uidRetryPastTtl).set({ id: uidRetryPastTtl });
+    await fs.collection("account_deletion_tombstones").doc(uidRetryPastTtl).set({
+      uid: uidRetryPastTtl,
+      status: "deleting",
+      startedAtMs: t0 - 10_000,
+      expiresAtMs: t0 - 100
+    });
+    await fs.collection("account_deletion_jobs").doc(uidRetryPastTtl).set({
+      uid: uidRetryPastTtl,
+      jobId: `del_${uidRetryPastTtl}_1`,
+      status: "failed",
+      phase: "RETRYABLE",
+      leaseOwner: null,
+      leaseEpoch: 1,
+      leaseExpiresAtMs: 0,
+      requireAuthDeletion: true,
+      authDeleted: false,
+      steps: {
+        families: "pending",
+        serverCollections: "pending",
+        userSubtree: "pending",
+        verification: "pending",
+        authDeletion: "pending"
+      },
+      expiresAtMs: t0 - 100
+    });
+
+    const authRec = new FakeAuthClient();
+    const recRes = await recoverStaleAccountDeletionJobs({
+      db: fs,
+      authClient: authRec,
+      nowMs: t0
+    });
+    assert.equal(recRes.checkedJobs, 3);
+    assert.equal(recRes.resumedJobs, 3);
+    assert.equal(recRes.failedResumes, 0);
+    assert.equal(recRes.purgedExpiredJobs, 0);
+    assert.equal(recRes.purgedExpiredTombstones, 0);
+
+    // Verify AUTH_DELETED job did NOT redundantly re-delete Auth and finalized COMPLETED + tombstone deleted
+    assert.equal(authRec.deletedUids.includes(uidAuthCrash), false);
+    assert.equal((await fs.collection("account_deletion_jobs").doc(uidAuthCrash).get()).data()?.phase, "COMPLETED");
+    assert.equal((await fs.collection("account_deletion_tombstones").doc(uidAuthCrash).get()).data()?.status, "deleted");
+
+    // Verify VERIFYING straggler swept + Auth deleted + COMPLETED
+    assert.equal((await fs.collection("server_bank_connections").doc("conn_straggler").get()).exists, false);
+    assert.equal(authRec.deletedUids.includes(uidVerCrash), true);
+    assert.equal((await fs.collection("account_deletion_jobs").doc(uidVerCrash).get()).data()?.phase, "COMPLETED");
+
+    // Verify RETRYABLE job resumed cleanly & completed
+    assert.equal((await fs.collection("users").doc(uidRetryPastTtl).get()).exists, false);
+    assert.equal(authRec.deletedUids.includes(uidRetryPastTtl), true);
+    assert.equal((await fs.collection("account_deletion_jobs").doc(uidRetryPastTtl).get()).data()?.phase, "COMPLETED");
+
+    // Verify assertNotAccountDeletionFrozen rejects frozen uid and allows unfrozen uid
+    await assert.rejects(
+      () => assertNotAccountDeletionFrozen(fs, uidAuthCrash),
+      (err: unknown) =>
+        err instanceof HttpsError &&
+        err.code === "failed-precondition" &&
+        err.message.includes("ACCOUNT_DELETION_IN_PROGRESS")
+    );
+    await assertNotAccountDeletionFrozen(fs, "u_completely_active_user");
+  });
+
+  it("DEL-06: Persists DISCOVERED families BEFORE mutating memberships, and resumes cleanly after post-mutation crashes with ZERO orphans", async () => {
+    const db = new InMemoryFirestore();
+    const fs = db.asFirestore();
+    const uid = "u_del06_crash";
+    const t0 = Date.parse("2026-11-27T13:00:00Z");
+
+    const famMulti = "fam_del06_multi";
+    const famSolo = "fam_del06_solo";
+
+    await fs.collection("users").doc(uid).set({ id: uid, fullName: "Tester" });
+    await fs.collection("families").doc(famMulti).set({
+      id: famMulti,
+      createdBy: "u_owner_other",
+      memberIds: [uid, "u_owner_other"],
+      memberRoles: { [uid]: "member", u_owner_other: "owner" },
+      memberNames: { [uid]: "Tester", u_owner_other: "Owner" }
+    });
+    await fs.collection("families").doc(famMulti).collection("availability").doc("av_multi_1").set({
+      id: "av_multi_1",
+      ownerId: uid
+    });
+    await fs.collection("families").doc(famMulti).collection("availability").doc("av_other_keep").set({
+      id: "av_other_keep",
+      ownerId: "u_owner_other"
+    });
+
+    await fs.collection("families").doc(famSolo).set({
+      id: famSolo,
+      createdBy: uid,
+      memberIds: [uid],
+      memberRoles: { [uid]: "owner" }
+    });
+    await fs.collection("families").doc(famSolo).collection("availability").doc("av_solo_1").set({
+      id: "av_solo_1",
+      ownerId: uid
+    });
+    await fs.collection("families").doc(famSolo).collection("split_bills").doc("sb_solo_1").set({
+      id: "sb_solo_1",
+      totalAmountMinor: 100000
+    });
+    await fs.collection("family_invites").doc("FAM-DEL06-1").set({
+      inviteCode: "FAM-DEL06-1",
+      familyId: famSolo
+    });
+
+    // Crash #1: Verify DISCOVERED was persisted BEFORE any family mutation, then crash RIGHT AFTER removing uid from famMulti.memberIds!
+    let discoveredSnapshotBeforeMutation: unknown = null;
+    await assert.rejects(
+      () =>
+        runAccountDeletion(fs, uid, {
+          nowMs: t0,
+          requireAuthDeletion: true,
+          authClient: new FakeAuthClient(),
+          beforeStepHook: async (step, ctx) => {
+            if (step === "before_families") {
+              const job = (await fs.collection("account_deletion_jobs").doc(uid).get()).data()!;
+              discoveredSnapshotBeforeMutation = job.discoveredFamilies;
+              // Family docs have NOT been mutated yet!
+              assert.deepEqual((await fs.collection("families").doc(famMulti).get()).data()?.memberIds, [
+                uid,
+                "u_owner_other"
+              ]);
+              assert.equal((await fs.collection("families").doc(famSolo).get()).exists, true);
+            }
+            if (step === "after_family_mutation" && ctx?.familyId === famMulti) {
+              throw new Error("SIMULATED_CRASH_AFTER_REMOVE_MEMBER");
+            }
+          }
+        }),
+      (err: unknown) => err instanceof HttpsError
+    );
+
+    assert.deepEqual(discoveredSnapshotBeforeMutation, [
+      { familyId: famMulti, action: "remove_member" },
+      { familyId: famSolo, action: "delete_solo" }
+    ]);
+    // uid was ALREADY removed from famMulti.memberIds, yet av_multi_1 is STILL orphaned!
+    assert.deepEqual((await fs.collection("families").doc(famMulti).get()).data()?.memberIds, ["u_owner_other"]);
+    assert.equal(
+      (await fs.collection("families").doc(famMulti).collection("availability").doc("av_multi_1").get()).exists,
+      true
+    );
+
+    // Crash #2: Resume! Now crash RIGHT AFTER deleting famSolo parent doc (before recursiveDelete & extra invite sweep)!
+    await assert.rejects(
+      () =>
+        runAccountDeletion(fs, uid, {
+          nowMs: t0 + 1000,
+          requireAuthDeletion: true,
+          authClient: new FakeAuthClient(),
+          beforeStepHook: async (step, ctx) => {
+            if (step === "after_family_mutation" && ctx?.familyId === famSolo) {
+              // Seed an extra invite (e.g. >400 batch straggler) to prove resume also cleans remaining invites!
+              await fs.collection("family_invites").doc("FAM-DEL06-STRAGGLER").set({
+                inviteCode: "FAM-DEL06-STRAGGLER",
+                familyId: famSolo
+              });
+              throw new Error("SIMULATED_CRASH_AFTER_DELETE_SOLO_PARENT");
+            }
+          }
+        }),
+      (err: unknown) => err instanceof HttpsError
+    );
+
+    // famSolo parent doc is GONE, yet subcollections + straggler invite STILL exist (live memberIds query returns empty!)
+    assert.equal((await fs.collection("families").doc(famSolo).get()).exists, false);
+    assert.equal(
+      (await fs.collection("families").doc(famSolo).collection("availability").doc("av_solo_1").get()).exists,
+      true
+    );
+    assert.equal(
+      (await fs.collection("families").doc(famSolo).collection("split_bills").doc("sb_solo_1").get()).exists,
+      true
+    );
+    assert.equal((await fs.collection("family_invites").doc("FAM-DEL06-STRAGGLER").get()).exists, true);
+
+    // Final resume via recoverStaleAccountDeletionJobs: uses persisted `discoveredFamilies` -> ZERO orphans!
+    const authFinal = new FakeAuthClient();
+    const sweep = await recoverStaleAccountDeletionJobs({
+      db: fs,
+      authClient: authFinal,
+      nowMs: t0 + 2000
+    });
+    assert.equal(sweep.checkedJobs, 1);
+    assert.equal(sweep.resumedJobs, 1);
+    assert.equal(sweep.failedResumes, 0);
+
+    // Verify ZERO orphaned shared references remain anywhere!
+    assert.equal(
+      (await fs.collection("families").doc(famMulti).collection("availability").doc("av_multi_1").get()).exists,
+      false
+    );
+    assert.equal(
+      (await fs.collection("families").doc(famMulti).collection("availability").doc("av_other_keep").get()).exists,
+      true
+    );
+    assert.equal(
+      (await fs.collection("families").doc(famSolo).collection("availability").doc("av_solo_1").get()).exists,
+      false
+    );
+    assert.equal(
+      (await fs.collection("families").doc(famSolo).collection("split_bills").doc("sb_solo_1").get()).exists,
+      false
+    );
+    assert.equal((await fs.collection("family_invites").doc("FAM-DEL06-1").get()).exists, false);
+    assert.equal((await fs.collection("family_invites").doc("FAM-DEL06-STRAGGLER").get()).exists, false);
+    assert.equal((await fs.collection("users").doc(uid).get()).exists, false);
+    assert.deepEqual(authFinal.deletedUids, [uid]);
+    assert.equal((await fs.collection("account_deletion_jobs").doc(uid).get()).data()?.phase, "COMPLETED");
   });
 });

@@ -201,3 +201,21 @@ export async function fetchWithTimeout(
   const signal = init.signal ? AbortSignal.any([init.signal, timeoutSignal]) : timeoutSignal;
   return fetch(url, { ...init, signal });
 }
+
+/**
+ * Blocks server-side callable mutations when an account deletion tombstone exists for `uid`.
+ */
+export async function assertNotAccountDeletionFrozen(
+  db: admin.firestore.Firestore,
+  uid: string
+): Promise<void> {
+  const cleanUid = uid.trim();
+  if (!cleanUid) return;
+  const tombstoneSnap = await db.collection("account_deletion_tombstones").doc(cleanUid).get();
+  if (tombstoneSnap.exists) {
+    throw new HttpsError(
+      "failed-precondition",
+      "ACCOUNT_DELETION_IN_PROGRESS: Tài khoản đang trong quá trình xóa vĩnh viễn và đã bị khóa thao tác."
+    );
+  }
+}

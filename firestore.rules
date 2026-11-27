@@ -19,11 +19,16 @@ service cloud.firestore {
       return isOwner(userId) && !isAccountFrozenForDeletion(userId);
     }
 
-    function isAccountDeletionActive(userId) {
-      return isOwner(userId)
-        && !isAccountFrozenForDeletion(userId)
-        && exists(/databases/$(database)/documents/users/$(userId))
-        && get(/databases/$(database)/documents/users/$(userId)).data.deletionInProgress == true;
+    function isSignedInActive() {
+      return isSignedIn() && !isAccountFrozenForDeletion(request.auth.uid);
+    }
+
+    function isActiveFamilyMember(familyId) {
+      return isFamilyMember(familyId) && !isAccountFrozenForDeletion(request.auth.uid);
+    }
+
+    function isActiveFamilyManager(familyId) {
+      return isFamilyManager(familyId) && !isAccountFrozenForDeletion(request.auth.uid);
     }
 
     function isPositiveInt(val) {
@@ -58,6 +63,34 @@ service cloud.firestore {
     function isTxReversed(data) {
       return data.get('verificationStatus', '') is string
         && data.get('verificationStatus', '').lower() == 'reversed';
+    }
+
+    function isServerVerifiedOrBankTx(data) {
+      return isTxVerified(data)
+        || data.get('sourceKind', '') in ['bankWebhook', 'bankApi', 'sepayWebhook', 'sepayApi'];
+    }
+
+    function isClientAllowedPaymentOrderVerificationSource(data) {
+      return !('verificationSource' in data)
+        || data.verificationSource == null
+        || (
+          data.verificationSource is string
+          && data.verificationSource in ['none', 'matchedByDevice', 'userConfirmed']
+        );
+    }
+
+    function isValidFin01LinkedCreate(data, userId) {
+      return !(data.get('kind', '') in ['adjustment', 'refund', 'reversal'])
+        || (
+          data.get('sourceKind', '') == 'manual'
+          && data.get('verification', '') == 'userConfirmed'
+          && (
+            (hasNonEmptyString(data, 'adjustmentOfTxId')
+              && existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$(data.adjustmentOfTxId)))
+            || (hasNonEmptyString(data, 'reversalOfId')
+              && existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$(data.reversalOfId)))
+          )
+        );
     }
 
     function familyDoc(familyId) {
@@ -227,26 +260,54 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow create: if isActiveOwner(userId)
         && request.resource.data.id == userId
-        && !('password' in request.resource.data);
+        && !request.resource.data.keys().hasAny([
+          'password',
+          'deletionInProgress',
+          'deletionStartedAt',
+          'accountFrozen',
+          'deletedAt',
+          'serverRole',
+          'role'
+        ]);
       allow update: if isActiveOwner(userId)
         && request.resource.data.id == resource.data.id
         && !('password' in request.resource.data)
-        && (
-          resource.data.get('deletionInProgress', false) != true
-          || request.resource.data.get('deletionInProgress', false) == true
-        );
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'password',
+          'deletionInProgress',
+          'deletionStartedAt',
+          'accountFrozen',
+          'deletedAt',
+          'serverRole',
+          'role'
+        ]);
       allow delete: if false;
 
       match /wallets/{walletId} {
         allow read: if isOwner(userId);
         allow create: if isActiveOwner(userId)
           && request.resource.data.ownerId == userId
-          && request.resource.data.balanceMinor is int;
-        // F06 / Section 40 / AUD-010: Balance updates must preserve identity, carry timestamp,
-        // and prove a brand-new atomic ledger_audit entry with exact balance math!
+          && request.resource.data.balanceMinor is int
+          && !request.resource.data.keys().hasAny([
+            'observedBankBalanceMinor',
+            'lastObservedBalanceAtEpochMs',
+            'lastObservedBalanceEventId'
+          ]);
+        // F06 / Section 40 / AUD-010 / SEC-06: Balance updates must preserve identity, protect server/ledger fields,
+        // carry timestamp, and prove a brand-new atomic ledger_audit entry for THIS wallet with exact balance math!
         allow update: if isActiveOwner(userId)
           && request.resource.data.ownerId == resource.data.ownerId
           && request.resource.data.get('id', walletId) == resource.data.get('id', walletId)
+          && (
+            !(resource.data.get('linkedBankConnectionId', '') is string && resource.data.get('linkedBankConnectionId', '').size() > 0)
+            || request.resource.data.get('linkedBankConnectionId', '') == resource.data.get('linkedBankConnectionId', '')
+          )
+          && !(resource.data.get('hasTransactions', false) == true && request.resource.data.get('hasTransactions', false) != true)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'observedBankBalanceMinor',
+            'lastObservedBalanceAtEpochMs',
+            'lastObservedBalanceEventId'
+          ])
           && request.resource.data.balanceMinor is int
           && (
             request.resource.data.balanceMinor == resource.data.balanceMinor
@@ -258,6 +319,7 @@ service cloud.firestore {
               && request.resource.data.lastAuditId.size() > 0
               && !exists(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId))
               && existsAfter(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId))
+              && getAfter(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId)).data.walletId == walletId
               && getAfter(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId)).data.previousBalanceMinor == resource.data.balanceMinor
               && getAfter(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId)).data.newBalanceMinor == request.resource.data.balanceMinor
               && getAfter(/databases/$(database)/documents/users/$(userId)/ledger_audits/$(request.resource.data.lastAuditId)).data.previousBalanceMinor
@@ -279,6 +341,11 @@ service cloud.firestore {
           && request.resource.data.get('txId', '').size() > 0
           && request.resource.data.get('walletId', '') is string
           && request.resource.data.get('walletId', '').size() > 0
+          && existsAfter(/databases/$(database)/documents/users/$(userId)/transactions/$(request.resource.data.txId))
+          && (
+            getAfter(/databases/$(database)/documents/users/$(userId)/transactions/$(request.resource.data.txId)).data.get('walletId', '') == request.resource.data.walletId
+            || getAfter(/databases/$(database)/documents/users/$(userId)/transactions/$(request.resource.data.txId)).data.get('targetWalletId', '') == request.resource.data.walletId
+          )
           && request.resource.data.previousBalanceMinor is int
           && request.resource.data.deltaMinor is int
           && request.resource.data.newBalanceMinor is int
@@ -292,14 +359,14 @@ service cloud.firestore {
         allow create, update: if isActiveOwner(userId)
           && request.resource.data.ownerId == userId
           && request.resource.data.netWorthMinor is int;
-        allow delete: if isAccountDeletionActive(userId);
+        allow delete: if false;
       }
 
       // MONTHLY AGGREGATED FINANCIAL SUMMARIES (FIX-001: Unbounded monthly rollup cache)
       match /monthly_summaries/{monthKey} {
         allow read: if isOwner(userId);
         allow create, update: if isActiveOwner(userId);
-        allow delete: if isAccountDeletionActive(userId);
+        allow delete: if false;
       }
 
       // SMART AUTOMATION ENGINE RULES & IMMUTABLE AUDIT LOGS (Section 20)
@@ -325,15 +392,27 @@ service cloud.firestore {
           && request.resource.data.ownerId == userId
           && isPositiveInt(request.resource.data.amountMinor)
           && request.resource.data.currencyCode == 'VND'
+          && !request.resource.data.keys().hasAny([
+            'externalTransactionId',
+            'providerEventKey',
+            'observedBalanceMinor',
+            'bankVerifiedAt',
+            'balanceAfterMinor'
+          ])
           && isClientAllowedTxVerification(request.resource.data.get('verification', null))
           && (
             !('verificationStatus' in request.resource.data)
             || isClientAllowedTxVerificationStatus(request.resource.data.verificationStatus)
           )
-          && isClientAllowedTxSourceKind(request.resource.data.get('sourceKind', null));
+          && isClientAllowedTxSourceKind(request.resource.data.get('sourceKind', null))
+          && isValidFin01LinkedCreate(request.resource.data, userId);
         allow update: if isActiveOwner(userId)
           && request.resource.data.ownerId == resource.data.ownerId
           && isPositiveInt(request.resource.data.amountMinor)
+          && (
+            resource.data.get('ledgerApplied', null) == null
+            || request.resource.data.get('ledgerApplied', null) == resource.data.ledgerApplied
+          )
           && (
             !isTxReversed(resource.data)
             || (
@@ -354,7 +433,7 @@ service cloud.firestore {
           )
           && (
             (
-              (isTxVerified(resource.data) || resource.data.get('sourceKind', '') in ['bankWebhook', 'bankApi'])
+              isServerVerifiedOrBankTx(resource.data)
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['categoryId', 'categoryName', 'merchant', 'note', 'updatedAt'])
               && request.resource.data.get('verification', null) == resource.data.get('verification', null)
               && request.resource.data.get('verificationStatus', null) == resource.data.get('verificationStatus', null)
@@ -366,6 +445,8 @@ service cloud.firestore {
               && request.resource.data.get('currencyCode', null) == resource.data.get('currencyCode', null)
               && request.resource.data.get('kind', null) == resource.data.get('kind', null)
               && request.resource.data.get('externalTransactionId', null) == resource.data.get('externalTransactionId', null)
+              && request.resource.data.get('providerEventKey', null) == resource.data.get('providerEventKey', null)
+              && request.resource.data.get('bankVerifiedAt', null) == resource.data.get('bankVerifiedAt', null)
               && request.resource.data.get('referenceCode', null) == resource.data.get('referenceCode', null)
               && request.resource.data.get('observedBalanceMinor', null) == resource.data.get('observedBalanceMinor', null)
               && request.resource.data.get('occurredAt', null) == resource.data.get('occurredAt', null)
@@ -376,7 +457,14 @@ service cloud.firestore {
               && request.resource.data.get('ledgerApplied', null) == resource.data.get('ledgerApplied', null)
             )
             || (
-              !(isTxVerified(resource.data) || resource.data.get('sourceKind', '') in ['bankWebhook', 'bankApi'])
+              !isServerVerifiedOrBankTx(resource.data)
+              && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                'externalTransactionId',
+                'providerEventKey',
+                'observedBalanceMinor',
+                'bankVerifiedAt',
+                'balanceAfterMinor'
+              ])
               && (!('verification' in request.resource.data) || isClientAllowedTxVerification(request.resource.data.verification))
               && (!('verification' in resource.data) || isClientAllowedTxVerification(request.resource.data.get('verification', null)))
               && (
@@ -393,8 +481,8 @@ service cloud.firestore {
               && (!('sourceKind' in resource.data) || isClientAllowedTxSourceKind(request.resource.data.get('sourceKind', null)))
             )
           );
-        // Immutable during normal operation; purged cleanly only during verified right-to-erasure account deletion
-        allow delete: if isAccountDeletionActive(userId);
+        // Immutable ledger: ONLY backend Admin SDK (`deleteUserAccountData`) purges transactions during right-to-erasure
+        allow delete: if false;
       }
 
       match /budgets/{budgetId} {
@@ -413,20 +501,20 @@ service cloud.firestore {
           allow read: if isOwner(userId);
           allow create: if isActiveOwner(userId)
             && isPositiveInt(request.resource.data.amountMinor);
-          allow delete: if isAccountDeletionActive(userId);
+          allow delete: if false;
         }
 
         match /expenses/{expId} {
           allow read: if isOwner(userId);
           allow create, update: if isActiveOwner(userId)
             && isPositiveInt(request.resource.data.amountMinor);
-          allow delete: if isAccountDeletionActive(userId);
+          allow delete: if false;
         }
 
         match /fund_audits/{auditId} {
           allow read: if isOwner(userId);
-          allow create, delete: if isActiveOwner(userId);
-          allow update: if false;
+          allow create: if isActiveOwner(userId);
+          allow update, delete: if false;
         }
       }
 
@@ -493,7 +581,7 @@ service cloud.firestore {
       match /source_claims/{claimId} {
         allow read: if isOwner(userId);
         allow create, update: if isActiveOwner(userId);
-        allow delete: if isAccountDeletionActive(userId);
+        allow delete: if false;
       }
 
       // NATIVE IN-APP BANK RECEIVING ACCOUNTS & DYNAMIC VIETQR PAYMENT ORDERS
@@ -507,6 +595,7 @@ service cloud.firestore {
         allow create: if isActiveOwner(userId)
           && request.resource.data.ownerId == userId
           && isPositiveInt(request.resource.data.amountMinor)
+          && isClientAllowedPaymentOrderVerificationSource(request.resource.data)
           && !isVerifiedByBankField(request.resource.data.get('verification', ''))
           && !(request.resource.data.get('status', '') is string && request.resource.data.get('status', '').lower() == 'verified');
         allow update: if isActiveOwner(userId)
@@ -519,6 +608,8 @@ service cloud.firestore {
           && request.resource.data.get('paymentCode', null) == resource.data.get('paymentCode', null)
           && request.resource.data.get('emvQrPayload', null) == resource.data.get('emvQrPayload', null)
           && request.resource.data.get('createdAt', null) == resource.data.get('createdAt', null)
+          && resource.data.get('verificationSource', '') != 'verifiedByProvider'
+          && isClientAllowedPaymentOrderVerificationSource(request.resource.data)
           && !isVerifiedByBankField(request.resource.data.get('verification', ''))
           && !(request.resource.data.get('status', '') is string && request.resource.data.get('status', '').lower() == 'verified');
         allow delete: if isActiveOwner(userId);
@@ -699,8 +790,8 @@ service cloud.firestore {
     match /family_invites/{inviteCode} {
       allow get: if isSignedIn();
       allow list: if false;
-      allow create: if isSignedIn()
-        && isFamilyManager(request.resource.data.familyId)
+      allow create: if isSignedInActive()
+        && isActiveFamilyManager(request.resource.data.familyId)
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.inviteCode == inviteCode
         && !('inviteeContact' in request.resource.data)
@@ -726,7 +817,7 @@ service cloud.firestore {
         );
       // (a) Family Owner/Admin manages/revokes invite metadata without exposing contact PII or forging usage/consumption, OR
       // (b) Non-member joining atomically consumes exactly 1 slot alongside families/{familyId} update
-      allow update: if isSignedIn() && (
+      allow update: if isSignedInActive() && (
         (
           isFamilyManager(resource.data.familyId)
           && request.resource.data.familyId == resource.data.familyId
@@ -770,7 +861,7 @@ service cloud.firestore {
           && getAfter(/databases/$(database)/documents/families/$(resource.data.familyId)).data.lastJoinedInviteCode == inviteCode
         )
       );
-      allow delete: if isSignedIn() && isFamilyManager(resource.data.familyId);
+      allow delete: if isSignedInActive() && isActiveFamilyManager(resource.data.familyId);
     }
 
     // =========================================================================
@@ -779,13 +870,13 @@ service cloud.firestore {
     match /families/{familyId} {
       allow read: if isSignedIn() && request.auth.uid in resource.data.memberIds;
 
-      allow create: if isSignedIn()
+      allow create: if isSignedInActive()
         && request.resource.data.createdBy == request.auth.uid
         && request.resource.data.memberIds == [request.auth.uid]
         && request.resource.data.memberRoles.keys().hasOnly([request.auth.uid])
         && request.resource.data.memberRoles[request.auth.uid] == 'owner';
 
-      allow update: if isSignedIn() && (
+      allow update: if isSignedInActive() && (
         // 1a. Owner manages family metadata & member roles while keeping creator & own owner role intact (F03 / AUD-005)
         (
           request.auth.uid in resource.data.memberRoles
@@ -871,14 +962,14 @@ service cloud.firestore {
       // AUD-001: Family Shared Fund — Zero-start balance, immutable audit trail, atomic contributions & 9-state expense lifecycle
       match /funds/{fundId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.id == fundId
           && request.resource.data.ownerId == request.auth.uid
           && request.resource.data.familyId == familyId
           && request.resource.data.balanceMinor == 0
           && request.resource.data.targetAmountMinor is int
           && request.resource.data.targetAmountMinor >= 0;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.get('id', fundId) == resource.data.get('id', fundId)
           && request.resource.data.get('ownerId', resource.data.ownerId) == resource.data.ownerId
           && request.resource.data.familyId == resource.data.familyId
@@ -888,7 +979,7 @@ service cloud.firestore {
           && (
             (
               request.resource.data.balanceMinor == resource.data.balanceMinor
-              && (isFamilyManager(familyId) || resource.data.ownerId == request.auth.uid)
+              && (isActiveFamilyManager(familyId) || resource.data.ownerId == request.auth.uid)
             )
             || (
               request.resource.data.balanceMinor != resource.data.balanceMinor
@@ -916,7 +1007,7 @@ service cloud.firestore {
                 )
                 || (
                   request.resource.data.lastEventType == 'expense_executed'
-                  && isFamilyManager(familyId)
+                  && isActiveFamilyManager(familyId)
                   && exists(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId))
                   && get(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId)).data.status in ['approved', 'pending']
                   && getAfter(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId)).data.status == 'executed'
@@ -925,7 +1016,7 @@ service cloud.firestore {
                 )
                 || (
                   request.resource.data.lastEventType == 'expense_reversed'
-                  && isFamilyManager(familyId)
+                  && isActiveFamilyManager(familyId)
                   && exists(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId))
                   && get(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId)).data.status in ['executed', 'disputed']
                   && getAfter(/databases/$(database)/documents/families/$(familyId)/funds/$(fundId)/expenses/$(request.resource.data.lastEventId)).data.status == 'reversed'
@@ -935,11 +1026,11 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isFamilyManager(familyId) && resource.data.balanceMinor == 0;
+        allow delete: if isActiveFamilyManager(familyId) && resource.data.balanceMinor == 0;
 
         match /fund_audits/{auditId} {
           allow read: if isFamilyMember(familyId);
-          allow create: if isFamilyMember(familyId)
+          allow create: if isActiveFamilyMember(familyId)
             && request.resource.data.actorId == request.auth.uid
             && request.resource.data.fundId == fundId
             && request.resource.data.previousBalanceMinor is int
@@ -950,7 +1041,7 @@ service cloud.firestore {
 
         match /contributions/{contribId} {
           allow read: if isFamilyMember(familyId);
-          allow create: if isFamilyMember(familyId)
+          allow create: if isActiveFamilyMember(familyId)
             && request.resource.data.get('id', contribId) == contribId
             && request.resource.data.contributorId == request.auth.uid
             && isPositiveInt(request.resource.data.amountMinor)
@@ -963,7 +1054,7 @@ service cloud.firestore {
 
         match /expenses/{expId} {
           allow read: if isFamilyMember(familyId);
-          allow create: if isFamilyMember(familyId)
+          allow create: if isActiveFamilyMember(familyId)
             && request.resource.data.get('id', expId) == expId
             && request.resource.data.get('fundId', fundId) == fundId
             && request.resource.data.requesterId == request.auth.uid
@@ -971,7 +1062,7 @@ service cloud.firestore {
             && request.resource.data.status in ['draft', 'pending_approval', 'pending']
             && !('decidedBy' in request.resource.data)
             && !('executedBy' in request.resource.data);
-          allow update: if isFamilyMember(familyId)
+          allow update: if isActiveFamilyMember(familyId)
             && request.resource.data.get('id', expId) == resource.data.get('id', expId)
             && request.resource.data.get('fundId', fundId) == resource.data.get('fundId', fundId)
             && request.resource.data.requesterId == resource.data.requesterId
@@ -999,7 +1090,7 @@ service cloud.firestore {
               )
               // Manager transitions: approve/reject (with separation-of-duties), execute, reconcile, reverse
               || (
-                isFamilyManager(familyId)
+                isActiveFamilyManager(familyId)
                 && (
                   (
                     resource.data.status in ['pending_approval', 'pending']
@@ -1054,114 +1145,117 @@ service cloud.firestore {
 
       match /shared_events/{eventId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == resource.data.ownerId
-          && (resource.data.ownerId == request.auth.uid || isFamilyManager(familyId));
-        allow delete: if isFamilyMember(familyId)
-          && (resource.data.ownerId == request.auth.uid || isFamilyManager(familyId));
+          && (resource.data.ownerId == request.auth.uid || isActiveFamilyManager(familyId));
+        allow delete: if isActiveFamilyMember(familyId)
+          && (resource.data.ownerId == request.auth.uid || isActiveFamilyManager(familyId));
       }
 
       match /availability/{slotId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && resource.data.ownerId == request.auth.uid
           && request.resource.data.ownerId == resource.data.ownerId;
-        allow delete: if isFamilyMember(familyId)
-          && (resource.data.ownerId == request.auth.uid || isFamilyManager(familyId));
+        allow delete: if isActiveFamilyMember(familyId)
+          && (resource.data.ownerId == request.auth.uid || isActiveFamilyManager(familyId));
       }
 
       match /tasks/{taskId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.createdBy == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.createdBy == resource.data.createdBy
           && (
             request.auth.uid == resource.data.createdBy
-            || isFamilyManager(familyId)
+            || isActiveFamilyManager(familyId)
             || (
               request.auth.uid == resource.data.assigneeId
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'responseNote', 'updatedAt'])
             )
           );
-        allow delete: if isFamilyMember(familyId)
-          && (resource.data.createdBy == request.auth.uid || isFamilyManager(familyId));
+        allow delete: if isActiveFamilyMember(familyId)
+          && (resource.data.createdBy == request.auth.uid || isActiveFamilyManager(familyId));
       }
 
       match /vehicles/{vehicleId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == resource.data.ownerId;
-        allow delete: if isFamilyMember(familyId)
-          && (resource.data.ownerId == request.auth.uid || isFamilyManager(familyId));
+        allow delete: if isActiveFamilyMember(familyId)
+          && (resource.data.ownerId == request.auth.uid || isActiveFamilyManager(familyId));
 
         match /maintenances/{recordId} {
-          allow read, create: if isFamilyMember(familyId);
-          allow delete: if isFamilyMember(familyId)
+          allow read: if isFamilyMember(familyId);
+          allow create: if isActiveFamilyMember(familyId);
+          allow delete: if isActiveFamilyMember(familyId)
             && (
               get(/databases/$(database)/documents/families/$(familyId)/vehicles/$(vehicleId)).data.ownerId == request.auth.uid
-              || isFamilyManager(familyId)
+              || isActiveFamilyManager(familyId)
             );
         }
 
         match /fuel_logs/{logId} {
-          allow read, create: if isFamilyMember(familyId);
-          allow delete: if isFamilyMember(familyId)
+          allow read: if isFamilyMember(familyId);
+          allow create: if isActiveFamilyMember(familyId);
+          allow delete: if isActiveFamilyMember(familyId)
             && (
               get(/databases/$(database)/documents/families/$(familyId)/vehicles/$(vehicleId)).data.ownerId == request.auth.uid
-              || isFamilyManager(familyId)
+              || isActiveFamilyManager(familyId)
             );
         }
       }
 
       match /bills/{billId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.ownerId == resource.data.ownerId;
-        allow delete: if isFamilyMember(familyId)
-          && (resource.data.ownerId == request.auth.uid || isFamilyManager(familyId));
+        allow delete: if isActiveFamilyMember(familyId)
+          && (resource.data.ownerId == request.auth.uid || isActiveFamilyManager(familyId));
       }
 
       match /shopping_items/{itemId} {
-        allow read, create, update, delete: if isFamilyMember(familyId);
+        allow read: if isFamilyMember(familyId);
+        allow create, update, delete: if isActiveFamilyMember(familyId);
       }
 
       // SHARED FAMILY DOCUMENT VAULT (Bills & Contracts, Vehicle Papers, Insurance, Important Docs)
       match /documents/{docId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.familyId == familyId
           && request.resource.data.uploadedBy == request.auth.uid;
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && request.resource.data.familyId == resource.data.familyId
-          && (resource.data.uploadedBy == request.auth.uid || isFamilyManager(familyId))
+          && (resource.data.uploadedBy == request.auth.uid || isActiveFamilyManager(familyId))
           && request.resource.data.uploadedBy == resource.data.uploadedBy;
-        allow delete: if isFamilyManager(familyId)
-          || (isFamilyMember(familyId) && resource.data.uploadedBy == request.auth.uid);
+        allow delete: if isActiveFamilyManager(familyId)
+          || (isActiveFamilyMember(familyId) && resource.data.uploadedBy == request.auth.uid);
       }
 
       // SHARED BILL SPLITTING (F05 / AUD-003: Real member shares, sum == totalAmountMinor invariant up to 20 members, locked payer/creator authority & settled deletion lock)
       match /split_bills/{billId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.get('id', billId) == billId
           && request.resource.data.familyId == familyId
           && isPositiveInt(request.resource.data.totalAmountMinor)
           && request.resource.data.paidByUserId is string
           && request.resource.data.paidByUserId in familyDoc(familyId).data.memberIds
-          && (request.resource.data.paidByUserId == request.auth.uid || isFamilyManager(familyId))
+          && (request.resource.data.paidByUserId == request.auth.uid || isActiveFamilyManager(familyId))
           && hasValidSplitBillShares(request.resource.data, familyId)
           && request.resource.data.get('status', 'open') in ['open', 'pending_confirmation'];
-        allow update: if isFamilyMember(familyId)
-          && (resource.data.paidByUserId == request.auth.uid || isFamilyManager(familyId))
+        allow update: if isActiveFamilyMember(familyId)
+          && (resource.data.paidByUserId == request.auth.uid || isActiveFamilyManager(familyId))
           && resource.data.get('status', 'open') != 'locked'
           && resource.data.get('status', 'open') != 'settled'
           && request.resource.data.get('id', billId) == resource.data.get('id', billId)
@@ -1170,15 +1264,15 @@ service cloud.firestore {
           && isPositiveInt(request.resource.data.totalAmountMinor)
           && request.resource.data.get('status', 'open') in ['open', 'pending_confirmation', 'settled', 'locked']
           && hasValidSplitBillShares(request.resource.data, familyId);
-        allow delete: if isFamilyMember(familyId)
+        allow delete: if isActiveFamilyMember(familyId)
           && resource.data.get('status', 'open') == 'open'
-          && (resource.data.paidByUserId == request.auth.uid || isFamilyManager(familyId));
+          && (resource.data.paidByUserId == request.auth.uid || isActiveFamilyManager(familyId));
       }
 
       // TWO-STEP DEBT SETTLEMENT CONSENT REQUESTS (F04 / AUD-002: Debtor initiates 'pending', Creditor confirms/rejects atomically)
       match /settlement_requests/{requestId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.familyId == familyId
           && isPositiveInt(request.resource.data.amountMinor)
           && request.resource.data.fromUserId is string
@@ -1188,7 +1282,7 @@ service cloud.firestore {
           && request.resource.data.fromUserId in familyDoc(familyId).data.memberIds
           && request.resource.data.toUserId in familyDoc(familyId).data.memberIds
           && request.resource.data.status == 'pending';
-        allow update: if isFamilyMember(familyId)
+        allow update: if isActiveFamilyMember(familyId)
           && resource.data.status == 'pending'
           && request.auth.uid == resource.data.toUserId
           && request.resource.data.confirmedBy == request.auth.uid
@@ -1208,7 +1302,7 @@ service cloud.firestore {
       // DEBT SETTLEMENT LEDGER (F04 / SEC-04 / AUD-002: Append-only; forbids unilateral debtor creation & unverified bank_transfer forgery)
       match /settlements/{settlementId} {
         allow read: if isFamilyMember(familyId);
-        allow create: if isFamilyMember(familyId)
+        allow create: if isActiveFamilyMember(familyId)
           && request.resource.data.get('id', settlementId) == settlementId
           && request.resource.data.familyId == familyId
           && isPositiveInt(request.resource.data.amountMinor)
@@ -1250,7 +1344,7 @@ service cloud.firestore {
               && request.resource.data.amountMinor == get(/databases/$(database)/documents/families/$(familyId)/settlements/$(request.resource.data.reversalOfId)).data.amountMinor
               && (
                 request.auth.uid == get(/databases/$(database)/documents/families/$(familyId)/settlements/$(request.resource.data.reversalOfId)).data.toUserId
-                || isFamilyManager(familyId)
+                || isActiveFamilyManager(familyId)
               )
             )
           );

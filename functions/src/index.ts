@@ -16,6 +16,7 @@ import { FirebaseAdminFcmSender, FirestoreAdminBankingStore } from "./firestoreS
 import {
   assertAllowedKeys,
   assertBoundedString,
+  assertNotAccountDeletionFrozen,
   assertOptionalBoolean,
   assertPerUidRateLimit,
   enforceAppCheckFlag,
@@ -163,6 +164,7 @@ export const verifyAndLinkBankConnection = onCall(
     }
 
     const db = admin.firestore();
+    await assertNotAccountDeletionFrozen(db, uid);
     await assertPerUidRateLimit(db, uid, "verifyAndLinkBankConnection", 10, 60_000);
 
     const data = assertAllowedKeys(request.data, [
@@ -306,6 +308,7 @@ export const disconnectBankConnection = onCall(
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập.");
     }
     const db = admin.firestore();
+    await assertNotAccountDeletionFrozen(db, uid);
     await assertPerUidRateLimit(db, uid, "disconnectBankConnection", 10, 60_000);
     const data = assertAllowedKeys(request.data, ["connectionId"]);
     const connectionId = assertBoundedString(data.connectionId, "connectionId", {
@@ -338,6 +341,7 @@ export const migrateLegacySePayToken = onCall(
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập.");
     }
     const db = admin.firestore();
+    await assertNotAccountDeletionFrozen(db, uid);
     await assertPerUidRateLimit(db, uid, "migrateLegacySePayToken", 10, 60_000);
     assertAllowedKeys(request.data, []);
     const store = new FirestoreAdminBankingStore(db);
@@ -370,7 +374,9 @@ export const reconcileBankConnectionViaApi = onCall(
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập.");
     }
     const db = admin.firestore();
-    await assertPerUidRateLimit(db, uid, "reconcileBankConnectionViaApi", 10, 60_000);
+    await assertNotAccountDeletionFrozen(db, uid);
+    const requestStartMs = Date.now();
+    await assertPerUidRateLimit(db, uid, "reconcileBankConnectionViaApi", 10, 60_000, requestStartMs);
     const data = assertAllowedKeys(request.data, [
       "connectionId",
       "sepayApiToken",
@@ -394,6 +400,7 @@ export const reconcileBankConnectionViaApi = onCall(
     const dateMax = assertBoundedString(data.transactionDateMax, "transactionDateMax", {
       maxLength: 32
     });
+    const effectiveDateMax = dateMax || new Date(requestStartMs).toISOString();
     const ignoreWatermark = assertOptionalBoolean(data.ignoreWatermark, "ignoreWatermark", false);
 
     const connRef = db.collection("server_bank_connections").doc(connectionId);
@@ -427,15 +434,16 @@ export const reconcileBankConnectionViaApi = onCall(
       pageSize: 100,
       maxPages: 10,
       stopAtExternalTxId: watermarkTxId,
+      nowMs: requestStartMs,
       fetchPage: async (pageIndex, pageLimit) => {
         const offset = pageIndex * pageLimit;
         const params = new URLSearchParams({
           account_number: accountNumber,
           limit: String(pageLimit),
-          offset: String(offset)
+          offset: String(offset),
+          transaction_date_max: effectiveDateMax
         });
         if (dateMin) params.set("transaction_date_min", dateMin);
-        if (dateMax) params.set("transaction_date_max", dateMax);
 
         const resp = await fetchWithTimeout(`https://my.sepay.vn/userapi/transactions/list?${params.toString()}`, {
           method: "GET",
@@ -454,11 +462,27 @@ export const reconcileBankConnectionViaApi = onCall(
 
     // BANK-03: Watermark advance is already CAS-committed inside `reconcilePaginatedSePayPages`
     // ONLY when `summary.incomplete === false` and grantVersion is unchanged.
-    const jobId = `rec_${connectionId}_${Date.now()}`;
+    const summaryExtras = summary as unknown as Record<string, unknown>;
+    const hasMore =
+      typeof summaryExtras.hasMore === "boolean" ? summaryExtras.hasMore : summary.incomplete;
+    const status =
+      typeof summaryExtras.status === "string"
+        ? summaryExtras.status
+        : summary.incomplete
+          ? "PARTIAL"
+          : "COMPLETED";
+    const reason =
+      typeof summaryExtras.reason === "string"
+        ? summaryExtras.reason
+        : summary.watermarkAbortedReason ?? null;
+
+    const jobId = `rec_${connectionId}_${requestStartMs}`;
     await db.collection("bank_reconciliation_jobs").doc(jobId).set({
       id: jobId,
       ownerId: uid,
       connectionId,
+      status,
+      transactionDateMax: effectiveDateMax,
       pagesFetched: summary.pagesFetched,
       fetchedCount: summary.fetchedCount,
       processedCount: summary.processedCount,
@@ -466,12 +490,17 @@ export const reconcileBankConnectionViaApi = onCall(
       invalidCount: summary.invalidCount,
       skippedCount: summary.skippedCount,
       incomplete: summary.incomplete,
+      hasMore,
+      watermarkAdvanced: summary.watermarkAdvanced,
       reachedPreviousWatermark: summary.reachedPreviousWatermark,
+      ...(reason ? { reason } : {}),
       completedAt: admin.firestore.Timestamp.now()
     });
 
     return {
       ok: true,
+      jobId,
+      status,
       pagesFetched: summary.pagesFetched,
       fetchedCount: summary.fetchedCount,
       processedCount: summary.processedCount,
@@ -479,7 +508,10 @@ export const reconcileBankConnectionViaApi = onCall(
       invalidCount: summary.invalidCount,
       skippedCount: summary.skippedCount,
       incomplete: summary.incomplete,
-      reachedPreviousWatermark: summary.reachedPreviousWatermark
+      hasMore,
+      watermarkAdvanced: summary.watermarkAdvanced,
+      reachedPreviousWatermark: summary.reachedPreviousWatermark,
+      ...(reason ? { reason } : {})
     };
   }
 );
@@ -520,6 +552,7 @@ export const createFamilyInvite = onCall(
     if (!uid) {
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập để tạo mã mời.");
     }
+    await assertNotAccountDeletionFrozen(admin.firestore(), uid);
     const data = (request.data ?? {}) as Record<string, unknown>;
     const rawKind = typeof data.inviteKind === "string" ? data.inviteKind : undefined;
     const inviteKind: InviteKind | undefined =
@@ -585,6 +618,7 @@ export const joinFamilyByInvite = onCall(
     if (!uid) {
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập để tham gia nhóm.");
     }
+    await assertNotAccountDeletionFrozen(admin.firestore(), uid);
     const data = (request.data ?? {}) as Record<string, unknown>;
     const token = (request.auth?.token ?? {}) as Record<string, unknown>;
     const authEmailVerified = token.email_verified === true;
@@ -612,6 +646,7 @@ export const revokeFamilyInvite = onCall(
     if (!uid) {
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập để thu hồi mã mời.");
     }
+    await assertNotAccountDeletionFrozen(admin.firestore(), uid);
     const data = (request.data ?? {}) as Record<string, unknown>;
     try {
       return await createFamilyInviteCoordinator().revokeFamilyInvite({
@@ -655,18 +690,21 @@ export const onUserAccountDocumentDeleted = onDocumentDeleted(
     if (!uid) return;
     const db = admin.firestore();
     const jobSnap = await db.collection("account_deletion_jobs").doc(uid).get();
+    let requireAuthDeletion = false;
     if (jobSnap.exists) {
       const job = jobSnap.data() ?? {};
-      if (job.status === "completed") {
+      if (job.status === "completed" || job.phase === "COMPLETED") {
         return;
       }
       const leaseExpiresAtMs = typeof job.leaseExpiresAtMs === "number" ? job.leaseExpiresAtMs : 0;
       if (job.status === "in_progress" && leaseExpiresAtMs > Date.now()) {
         return;
       }
+      requireAuthDeletion = job.requireAuthDeletion === true;
     }
     await runAccountDeletion(db, uid, {
-      isTrigger: true
+      isTrigger: true,
+      requireAuthDeletion
     });
   }
 );

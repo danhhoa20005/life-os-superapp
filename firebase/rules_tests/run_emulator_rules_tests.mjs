@@ -1074,9 +1074,24 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       403,
     );
 
-    // Changing balanceMinor WITH atomic ledger_audit in same batch -> SUCCEEDS (200)!
+    // Changing balanceMinor WITH atomic ledger_audit + matching transaction in same batch -> SUCCEEDS (200)!
     assert.equal(
       await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_aud_1`,
+          exists: false,
+          data: {
+            id: 'tx_aud_1',
+            ownerId: uid,
+            walletId: 'w_main',
+            kind: 'income',
+            direction: 'credit',
+            amountMinor: 500000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
         {
           path: `users/${uid}/ledger_audits/aud_1`,
           exists: false,
@@ -1996,12 +2011,12 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
     );
   });
 
-  it('11. P0 Attack 7 & 8 (AUD-010, AUD-021) — Blocks wallet audit replay/math skew, extended verified tx lock, and monotonic deletion lock', async () => {
+  it('11. P0 Attack 7 & 8 (AUD-010, AUD-021, SEC-05, SEC-06) — Blocks wallet audit replay/math skew, extended verified tx lock, and client deletionInProgress writes', async () => {
     const uid = `u_p0_ledger_${Date.now()}`;
     assert.equal(
       await firestoreRequest('PATCH', `users/${uid}`, {
         uid,
-        data: { id: uid, fullName: 'Minh', deletionInProgress: false },
+        data: { id: uid, fullName: 'Minh' },
       }),
       200,
     );
@@ -2013,9 +2028,24 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       200,
     );
 
-    // Valid audit_1 -> 200
+    // Valid audit_1 with matching transaction -> 200
     assert.equal(
       await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_aud_1`,
+          exists: false,
+          data: {
+            id: 'tx_aud_1',
+            ownerId: uid,
+            walletId: 'w_1',
+            kind: 'expense',
+            direction: 'debit',
+            amountMinor: 200000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
         {
           path: `users/${uid}/ledger_audits/aud_1`,
           exists: false,
@@ -2055,6 +2085,21 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
     // Attack 7b: Wallet update with inconsistent audit math -> 403
     assert.equal(
       await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_bad_math`,
+          exists: false,
+          data: {
+            id: 'tx_bad_math',
+            ownerId: uid,
+            walletId: 'w_1',
+            kind: 'income',
+            direction: 'credit',
+            amountMinor: 100000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
         {
           path: `users/${uid}/ledger_audits/aud_bad_math`,
           exists: false,
@@ -2127,7 +2172,7 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       403,
     );
 
-    // Attack 8 (AUD-021 & SEC-02): Start deletion -> ledger_audits remains append-only (DELETE 403), cannot roll back deletionInProgress to false!
+    // Attack 8 (AUD-021 & SEC-05): Client CANNOT set deletionInProgress: true/false, and ledger_audits remains append-only (DELETE 403)!
     assert.equal(
       await firestoreCommitBatch(uid, [
         {
@@ -2137,7 +2182,7 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
           data: { deletionInProgress: true },
         },
       ]),
-      200,
+      403,
     );
     assert.equal(await firestoreRequest('DELETE', `users/${uid}/ledger_audits/aud_1`, { uid }), 403);
     assert.equal(
@@ -3043,7 +3088,7 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
     );
   });
 
-  it('16. H5 — Allows owner read/delete of daily_preferences, legacy medical cleanup paths & personal_funds/*/fund_audits while blocking other users and legacy writes', async () => {
+  it('16. H5 & SEC-05 — Allows owner read/delete of daily_preferences & legacy medical cleanup paths while locking personal_funds/*/fund_audits delete', async () => {
     const uid = `h5_owner_${Date.now()}`;
     const otherUid = `h5_other_${Date.now()}`;
 
@@ -3148,9 +3193,10 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       await firestoreRequest('DELETE', `users/${uid}/personal_funds/pf_1/fund_audits/fa_1`, { uid: otherUid }),
       403,
     );
+    // SEC-05: fund_audits is an immutable financial audit log -> client DELETE denied (403)
     assert.equal(
       await firestoreRequest('DELETE', `users/${uid}/personal_funds/pf_1/fund_audits/fa_1`, { uid }),
-      200,
+      403,
     );
 
     // 16d. Server-only account_deletion_jobs is locked from all client access -> 403
@@ -3502,7 +3548,40 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       }),
       403,
     );
-    // ledger_audits: valid -> 200; update & delete -> DENIED (403)
+    // ledger_audits: orphan txId (transaction does not exist) -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_orphan`, {
+        uid,
+        data: {
+          id: 'la_orphan',
+          ownerId: uid,
+          txId: 'tx_1',
+          walletId: 'w_1',
+          previousBalanceMinor: 1000,
+          deltaMinor: 500,
+          newBalanceMinor: 1500,
+        },
+      }),
+      403,
+    );
+    // Create matching transaction tx_1 -> then ledger_audits: valid -> 200; update & delete -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_1`, {
+        uid,
+        data: {
+          id: 'tx_1',
+          ownerId: uid,
+          walletId: 'w_1',
+          kind: 'income',
+          direction: 'credit',
+          amountMinor: 500,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
     assert.equal(
       await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_ok`, {
         uid,
@@ -3812,5 +3891,841 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
         `Expected 403 when mutating payment_orders.${field}`,
       );
     }
+  });
+
+  it('21. SEC-05 — Removes client deletionInProgress authority, enforces user lifecycle allowlist, denies immutable financial deletes, and freezes family writes under tombstone', async () => {
+    const suffix = Date.now();
+    const uid = `sec05_u_${suffix}`;
+
+    // 21a. Creating users/{uid} with server-owned lifecycle fields MUST be DENIED (403)
+    for (const [field, val] of [
+      ['deletionInProgress', true],
+      ['deletionStartedAt', new Date()],
+      ['accountFrozen', true],
+      ['deletedAt', new Date()],
+      ['serverRole', 'admin'],
+      ['role', 'admin'],
+      ['password', 'plaintext_pw'],
+    ]) {
+      assert.equal(
+        await firestoreRequest('PATCH', `users/${uid}_bad_${field}`, {
+          uid: `${uid}_bad_${field}`,
+          data: { id: `${uid}_bad_${field}`, fullName: 'Minh', [field]: val },
+        }),
+        403,
+        `Expected 403 when creating users doc with '${field}'`,
+      );
+    }
+
+    // Valid user creation -> 200
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}`, {
+        uid,
+        data: { id: uid, fullName: 'Minh', email: 'minh@lifeos.vn' },
+      }),
+      200,
+    );
+
+    // Updating users/{uid} to set/modify server-owned lifecycle fields MUST be DENIED (403)
+    for (const [field, val] of [
+      ['deletionInProgress', true],
+      ['deletionStartedAt', new Date()],
+      ['accountFrozen', true],
+      ['deletedAt', new Date()],
+      ['serverRole', 'superadmin'],
+      ['role', 'owner'],
+    ]) {
+      assert.equal(
+        await firestoreCommitBatch(uid, [
+          {
+            path: `users/${uid}`,
+            exists: true,
+            updateMask: [field],
+            data: { [field]: val },
+          },
+        ]),
+        403,
+        `Expected 403 when updating users doc field '${field}'`,
+      );
+    }
+
+    // 21b. Seed immutable financial docs AND Admin-seed `deletionInProgress: true` on users/{uid}:
+    //      Client DELETE on immutable financial collections MUST STILL BE DENIED (403)!
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `users/${uid}`, {
+        data: { id: uid, fullName: 'Minh', deletionInProgress: true },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_imm`, {
+        uid,
+        data: {
+          id: 'tx_imm',
+          ownerId: uid,
+          walletId: 'w_1',
+          kind: 'expense',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/net_worth_snapshots/2026-11`, {
+        uid,
+        data: { id: '2026-11', ownerId: uid, netWorthMinor: 1000000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-11`, {
+        uid,
+        data: { id: '2026-11', ownerId: uid, incomeMinor: 1000000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/source_claims/claim_1`, {
+        uid,
+        data: { id: 'claim_1', ownerId: uid },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/personal_funds/pf_s5`, {
+        uid,
+        data: { id: 'pf_s5', ownerId: uid, balanceMinor: 0 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/personal_funds/pf_s5/fund_audits/fa_s5`, {
+        uid,
+        data: { id: 'fa_s5', ownerId: uid, deltaMinor: 100000, newBalanceMinor: 100000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/personal_funds/pf_s5/contributions/c_s5`, {
+        uid,
+        data: { id: 'c_s5', ownerId: uid, amountMinor: 100000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/personal_funds/pf_s5/expenses/e_s5`, {
+        uid,
+        data: { id: 'e_s5', ownerId: uid, amountMinor: 50000 },
+      }),
+      200,
+    );
+
+    for (const delPath of [
+      `users/${uid}/transactions/tx_imm`,
+      `users/${uid}/net_worth_snapshots/2026-11`,
+      `users/${uid}/monthly_summaries/2026-11`,
+      `users/${uid}/source_claims/claim_1`,
+      `users/${uid}/personal_funds/pf_s5/fund_audits/fa_s5`,
+      `users/${uid}/personal_funds/pf_s5/contributions/c_s5`,
+      `users/${uid}/personal_funds/pf_s5/expenses/e_s5`,
+    ]) {
+      assert.equal(
+        await firestoreRequest('DELETE', delPath, { uid }),
+        403,
+        `Expected 403 deleting immutable financial doc '${delPath}' even with deletionInProgress: true`,
+      );
+    }
+
+    // 21c. Frozen user under `account_deletion_tombstones/{uid}` CANNOT write to ANY family/shared path!
+    const { famId, ownerId, memberId, invCode } = await seedFamilyWithRoles('sec05_fam');
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `account_deletion_tombstones/${memberId}`, {
+        data: { uid: memberId, status: 'deleting', startedAtMs: Date.now(), expiresAtMs: Date.now() + 86400000 },
+      }),
+      200,
+    );
+
+    // Frozen member cannot create a new family -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `families/fam_frozen_${suffix}`, {
+        uid: memberId,
+        data: {
+          id: `fam_frozen_${suffix}`,
+          name: 'Frozen Family',
+          createdBy: memberId,
+          memberIds: [memberId],
+          memberRoles: { [memberId]: 'owner' },
+        },
+      }),
+      403,
+    );
+    // Frozen member cannot leave/update family -> 403
+    assert.equal(
+      await firestoreCommitBatch(memberId, [
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberIds', 'memberRoles', 'memberNames', 'updatedAt'],
+          data: {
+            memberIds: [ownerId],
+            memberRoles: { [ownerId]: 'owner' },
+            memberNames: { [ownerId]: 'Trưởng nhóm' },
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      403,
+    );
+    // Frozen member cannot write split_bills, settlement_requests, availability, documents, tasks, shared_events, shopping_items -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/split_bills/bill_frozen`, {
+        uid: memberId,
+        data: {
+          id: 'bill_frozen',
+          familyId: famId,
+          title: 'Frozen bill',
+          paidByUserId: memberId,
+          totalAmountMinor: 100000,
+          sharesByUserId: { [ownerId]: 50000, [memberId]: 50000 },
+          status: 'open',
+        },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/settlement_requests/req_frozen`, {
+        uid: memberId,
+        data: {
+          id: 'req_frozen',
+          familyId: famId,
+          fromUserId: memberId,
+          toUserId: ownerId,
+          amountMinor: 50000,
+          status: 'pending',
+        },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/availability/av_frozen`, {
+        uid: memberId,
+        data: { id: 'av_frozen', ownerId: memberId, label: 'Frozen' },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/documents/doc_frozen`, {
+        uid: memberId,
+        data: { id: 'doc_frozen', familyId: famId, uploadedBy: memberId, title: 'Frozen' },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/tasks/task_frozen`, {
+        uid: memberId,
+        data: { id: 'task_frozen', createdBy: memberId, title: 'Frozen' },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/shared_events/ev_frozen`, {
+        uid: memberId,
+        data: { id: 'ev_frozen', ownerId: memberId, title: 'Frozen' },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/shopping_items/shop_frozen`, {
+        uid: memberId,
+        data: { id: 'shop_frozen', title: 'Sữa' },
+      }),
+      403,
+    );
+
+    // Frozen owner cannot create/update/delete family_invites; frozen outsider cannot consume invite -> 403
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `account_deletion_tombstones/${ownerId}`, {
+        data: { uid: ownerId, status: 'deleting', startedAtMs: Date.now(), expiresAtMs: Date.now() + 86400000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/FAM-FRZ-${suffix}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: `FAM-FRZ-${suffix}`,
+          familyId: famId,
+          createdBy: ownerId,
+          maxUses: 1,
+          usedCount: 0,
+          revoked: false,
+          status: 'active',
+          expiresAt: new Date(Date.now() + 3600000),
+        },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('DELETE', `family_invites/${invCode}`, { uid: ownerId }),
+      403,
+    );
+  });
+
+  it('22. SEC-06 & FIN-01 — Enforces ledger_audit tx+wallet binding, wallet protective immutability, server tx provenance lock & linked adjustment/refund creation', async () => {
+    const uid = `sec06_u_${Date.now()}`;
+
+    // Seed two wallets: w_a (linked + hasTransactions) and w_b
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/wallets/w_a`, {
+        uid,
+        data: {
+          id: 'w_a',
+          ownerId: uid,
+          name: 'VCB Chính',
+          balanceMinor: 1000000,
+          linkedBankConnectionId: 'conn_vcb_99',
+          hasTransactions: true,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/wallets/w_b`, {
+        uid,
+        data: { id: 'w_b', ownerId: uid, name: 'Tiền mặt', balanceMinor: 500000 },
+      }),
+      200,
+    );
+
+    // 22a. Client CANNOT create wallet with server-observed balance metadata -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/wallets/w_bad_obs`, {
+        uid,
+        data: {
+          id: 'w_bad_obs',
+          ownerId: uid,
+          name: 'Ví giả',
+          balanceMinor: 500000,
+          observedBankBalanceMinor: 500000,
+        },
+      }),
+      403,
+    );
+
+    // 22b. Wallet update mutating linkedBankConnectionId, clearing hasTransactions, or mutating observed metadata -> DENIED (403)
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['linkedBankConnectionId'],
+          data: { linkedBankConnectionId: '' },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['hasTransactions'],
+          data: { hasTransactions: false },
+        },
+      ]),
+      403,
+    );
+    for (const [field, val] of [
+      ['observedBankBalanceMinor', 9999999],
+      ['lastObservedBalanceAtEpochMs', Date.now()],
+      ['lastObservedBalanceEventId', 'ev_forged'],
+    ]) {
+      assert.equal(
+        await firestoreCommitBatch(uid, [
+          {
+            path: `users/${uid}/wallets/w_a`,
+            exists: true,
+            updateMask: [field],
+            data: { [field]: val },
+          },
+        ]),
+        403,
+        `Expected 403 mutating wallet.${field}`,
+      );
+    }
+
+    // 22c. Ledger audit binding: orphan audit (missing txId doc) -> 403; mismatched walletId -> 403; wallet pointing to other wallet's audit -> 403
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/ledger_audits/aud_orphan`,
+          exists: false,
+          data: {
+            id: 'aud_orphan',
+            ownerId: uid,
+            txId: 'tx_nonexistent',
+            walletId: 'w_a',
+            previousBalanceMinor: 1000000,
+            deltaMinor: 100000,
+            newBalanceMinor: 1100000,
+          },
+        },
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['balanceMinor', 'lastAuditId', 'updatedAt'],
+          data: { balanceMinor: 1100000, lastAuditId: 'aud_orphan', updatedAt: new Date() },
+        },
+      ]),
+      403,
+    );
+
+    // Mismatched walletId: tx belongs to w_b, audit claims w_a -> 403!
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_wb_only`,
+          exists: false,
+          data: {
+            id: 'tx_wb_only',
+            ownerId: uid,
+            walletId: 'w_b',
+            kind: 'income',
+            direction: 'credit',
+            amountMinor: 100000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
+        {
+          path: `users/${uid}/ledger_audits/aud_mismatch`,
+          exists: false,
+          data: {
+            id: 'aud_mismatch',
+            ownerId: uid,
+            txId: 'tx_wb_only',
+            walletId: 'w_a',
+            previousBalanceMinor: 1000000,
+            deltaMinor: 100000,
+            newBalanceMinor: 1100000,
+          },
+        },
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['balanceMinor', 'lastAuditId', 'updatedAt'],
+          data: { balanceMinor: 1100000, lastAuditId: 'aud_mismatch', updatedAt: new Date() },
+        },
+      ]),
+      403,
+    );
+
+    // Transfer audit for targetWalletId (`w_b`) alongside `w_a` -> ALLOWED (200)!
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_xfer_1`,
+          exists: false,
+          data: {
+            id: 'tx_xfer_1',
+            ownerId: uid,
+            walletId: 'w_a',
+            targetWalletId: 'w_b',
+            kind: 'transfer',
+            direction: 'debit',
+            amountMinor: 200000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
+        {
+          path: `users/${uid}/ledger_audits/aud_xfer_src`,
+          exists: false,
+          data: {
+            id: 'aud_xfer_src',
+            ownerId: uid,
+            txId: 'tx_xfer_1',
+            walletId: 'w_a',
+            previousBalanceMinor: 1000000,
+            deltaMinor: -200000,
+            newBalanceMinor: 800000,
+          },
+        },
+        {
+          path: `users/${uid}/ledger_audits/aud_xfer_dst`,
+          exists: false,
+          data: {
+            id: 'aud_xfer_dst',
+            ownerId: uid,
+            txId: 'tx_xfer_1',
+            walletId: 'w_b',
+            previousBalanceMinor: 500000,
+            deltaMinor: 200000,
+            newBalanceMinor: 700000,
+          },
+        },
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['balanceMinor', 'lastAuditId', 'updatedAt'],
+          data: { balanceMinor: 800000, lastAuditId: 'aud_xfer_src', updatedAt: new Date() },
+        },
+        {
+          path: `users/${uid}/wallets/w_b`,
+          exists: true,
+          updateMask: ['balanceMinor', 'lastAuditId', 'updatedAt'],
+          data: { balanceMinor: 700000, lastAuditId: 'aud_xfer_dst', updatedAt: new Date() },
+        },
+      ]),
+      200,
+    );
+
+    // Wallet pointing lastAuditId to an audit belonging to another wallet -> DENIED (403)!
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_for_b`,
+          exists: false,
+          data: {
+            id: 'tx_for_b',
+            ownerId: uid,
+            walletId: 'w_b',
+            kind: 'income',
+            direction: 'credit',
+            amountMinor: 100000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+          },
+        },
+        {
+          path: `users/${uid}/ledger_audits/aud_for_b`,
+          exists: false,
+          data: {
+            id: 'aud_for_b',
+            ownerId: uid,
+            txId: 'tx_for_b',
+            walletId: 'w_b',
+            previousBalanceMinor: 800000,
+            deltaMinor: 100000,
+            newBalanceMinor: 900000,
+          },
+        },
+        {
+          path: `users/${uid}/wallets/w_a`,
+          exists: true,
+          updateMask: ['balanceMinor', 'lastAuditId', 'updatedAt'],
+          data: { balanceMinor: 900000, lastAuditId: 'aud_for_b', updatedAt: new Date() },
+        },
+      ]),
+      403,
+    );
+
+    // 22d. Server-only provenance fields forbidden on transaction create -> ALL DENIED (403)
+    for (const [field, val] of [
+      ['externalTransactionId', 'sepay_forged_1'],
+      ['providerEventKey', 'sepay_conn_1'],
+      ['observedBalanceMinor', 9999999],
+      ['bankVerifiedAt', new Date()],
+      ['balanceAfterMinor', 9999999],
+    ]) {
+      assert.equal(
+        await firestoreRequest('PATCH', `users/${uid}/transactions/tx_prov_${field}`, {
+          uid,
+          data: {
+            id: `tx_prov_${field}`,
+            ownerId: uid,
+            walletId: 'w_a',
+            kind: 'income',
+            amountMinor: 100000,
+            currencyCode: 'VND',
+            verification: 'userConfirmed',
+            sourceKind: 'manual',
+            [field]: val,
+          },
+        }),
+        403,
+        `Expected 403 creating tx with server provenance field '${field}'`,
+      );
+    }
+
+    // Mutating ledgerApplied once set (false -> true or true -> false) -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_la_false`, {
+        uid,
+        data: {
+          id: 'tx_la_false',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'expense',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'provisional',
+          sourceKind: 'manual',
+          ledgerApplied: false,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_la_false`,
+          exists: true,
+          updateMask: ['ledgerApplied'],
+          data: { ledgerApplied: true },
+        },
+      ]),
+      403,
+    );
+
+    // 22e. FIN-01: Linked adjustment/refund/reversal allowed ONLY when linked to existing tx + manual + userConfirmed;
+    //      original server-verified tx stays 100% immutable except user annotations!
+    const srvOrig = {
+      id: 'tx_srv_orig',
+      ownerId: uid,
+      walletId: 'w_a',
+      kind: 'expense',
+      direction: 'debit',
+      amountMinor: 400000,
+      currencyCode: 'VND',
+      verification: 'verified',
+      verificationStatus: 'VERIFIED',
+      sourceKind: 'bankApi',
+      externalTransactionId: 'sepay_orig_1',
+      ledgerApplied: true,
+      note: 'Thanh toán gốc',
+    };
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `users/${uid}/transactions/tx_srv_orig`, {
+        data: srvOrig,
+      }),
+      200,
+    );
+
+    // Unlinked refund or ghost adjustmentOfTxId -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_bad_refund_1`, {
+        uid,
+        data: {
+          id: 'tx_bad_refund_1',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'refund',
+          direction: 'credit',
+          amountMinor: 400000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_bad_refund_2`, {
+        uid,
+        data: {
+          id: 'tx_bad_refund_2',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'adjustment',
+          adjustmentOfTxId: 'tx_ghost_id',
+          direction: 'credit',
+          amountMinor: 100000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      403,
+    );
+
+    // Valid linked refund & adjustment & reversal against server-verified original tx -> ALLOWED (200)!
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_fin01_refund`, {
+        uid,
+        data: {
+          id: 'tx_fin01_refund',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'refund',
+          adjustmentOfTxId: 'tx_srv_orig',
+          direction: 'credit',
+          amountMinor: 150000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+          note: 'Hoàn tiền một phần',
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_fin01_adj`, {
+        uid,
+        data: {
+          id: 'tx_fin01_adj',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'adjustment',
+          adjustmentOfTxId: 'tx_srv_orig',
+          direction: 'credit',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_fin01_rev`, {
+        uid,
+        data: {
+          id: 'tx_fin01_rev',
+          ownerId: uid,
+          walletId: 'w_a',
+          kind: 'reversal',
+          reversalOfId: 'tx_srv_orig',
+          direction: 'credit',
+          amountMinor: 400000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
+
+    // Original server-verified tx still blocks non-annotation mutation (`verificationStatus`, `amountMinor`) -> 403,
+    // while allowing user annotation (`note`, `categoryName`, `updatedAt`) -> 200!
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_srv_orig`,
+          exists: true,
+          updateMask: ['verificationStatus', 'reversedById'],
+          data: { verificationStatus: 'REVERSED', reversedById: 'tx_fin01_rev' },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/transactions/tx_srv_orig`,
+          exists: true,
+          updateMask: ['note', 'categoryName', 'updatedAt'],
+          data: { note: 'Đã có giao dịch hoàn tiền bù trừ', categoryName: 'Mua sắm', updatedAt: new Date() },
+        },
+      ]),
+      200,
+    );
+  });
+
+  it('23. BANK-09 — Blocks client payment_orders verificationSource=verifiedByProvider while permitting none/matchedByDevice/userConfirmed', async () => {
+    const uid = `bank09_u_${Date.now()}`;
+    const createdAt = new Date();
+    const baseOrder = {
+      ownerId: uid,
+      walletId: 'w_bank',
+      bankBin: '970436',
+      bankCode: 'VCB',
+      accountNumber: '0071000886868',
+      amountMinor: 250000,
+      receivedAmountMinor: 0,
+      paymentCode: 'LO999111',
+      emvQrPayload: '000201',
+      status: 'pending',
+      createdAt,
+    };
+
+    // Client create with verificationSource: 'verifiedByProvider' -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/payment_orders/ord_forged_prov`, {
+        uid,
+        data: { ...baseOrder, id: 'ord_forged_prov', verificationSource: 'verifiedByProvider' },
+      }),
+      403,
+    );
+
+    // Client create with allowed verificationSources -> ALLOWED (200)
+    for (const allowedSrc of ['none', 'matchedByDevice', 'userConfirmed']) {
+      assert.equal(
+        await firestoreRequest('PATCH', `users/${uid}/payment_orders/ord_${allowedSrc}`, {
+          uid,
+          data: { ...baseOrder, id: `ord_${allowedSrc}`, verificationSource: allowedSrc },
+        }),
+        200,
+        `Expected 200 creating payment_order with verificationSource='${allowedSrc}'`,
+      );
+    }
+
+    // Client update escalating to verificationSource: 'verifiedByProvider' -> DENIED (403)
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/ord_none`,
+          exists: true,
+          updateMask: ['verificationSource', 'status'],
+          data: { verificationSource: 'verifiedByProvider', status: 'paid' },
+        },
+      ]),
+      403,
+    );
+
+    // Client update transitioning 'none' -> 'matchedByDevice' -> 'userConfirmed' -> ALLOWED (200)
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/ord_none`,
+          exists: true,
+          updateMask: ['verificationSource', 'updatedAt'],
+          data: { verificationSource: 'matchedByDevice', updatedAt: new Date() },
+        },
+      ]),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/ord_none`,
+          exists: true,
+          updateMask: ['verificationSource', 'updatedAt'],
+          data: { verificationSource: 'userConfirmed', updatedAt: new Date() },
+        },
+      ]),
+      200,
+    );
+
+    // Admin SDK sets verificationSource: 'verifiedByProvider' -> client CANNOT tamper/downgrade it (403)
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `users/${uid}/payment_orders/ord_srv_ver`, {
+        data: {
+          ...baseOrder,
+          id: 'ord_srv_ver',
+          status: 'paid',
+          verificationSource: 'verifiedByProvider',
+          receivedAmountMinor: 250000,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/ord_srv_ver`,
+          exists: true,
+          updateMask: ['verificationSource'],
+          data: { verificationSource: 'userConfirmed' },
+        },
+      ]),
+      403,
+    );
   });
 });

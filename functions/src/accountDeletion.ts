@@ -6,6 +6,7 @@ import { assertAllowedKeys, assertBoundedString, assertPerUidRateLimit } from ".
 export const RECENT_LOGIN_MAX_AGE_SECONDS = 300; // 5 minutes
 export const DEFAULT_DELETION_LEASE_MS = 5 * 60 * 1000; // 5 minutes
 export const DEFAULT_RETENTION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+export const MAX_DELETION_RECOVERY_ATTEMPTS = 10;
 
 export const OWNER_SCOPED_SERVER_COLLECTIONS = [
   "server_bank_connections",
@@ -18,6 +19,25 @@ export const OWNER_SCOPED_SERVER_COLLECTIONS = [
 ] as const;
 
 export type AccountDeletionStatus = "in_progress" | "completed" | "failed";
+
+export type AccountDeletionPhase =
+  | "REQUESTED"
+  | "AUTHORIZED"
+  | "FROZEN"
+  | "DISCOVERED"
+  | "PURGING_SHARED_REFERENCES"
+  | "PURGING_PRIVATE_DATA"
+  | "VERIFYING"
+  | "AUTH_DELETED"
+  | "COMPLETED"
+  | "RETRYABLE"
+  | "BLOCKED_PRECONDITION"
+  | "NEEDS_OPERATOR";
+
+export interface DiscoveredFamilyTarget {
+  readonly familyId: string;
+  readonly action: "delete_solo" | "remove_member";
+}
 
 export interface AccountDeletionSteps {
   families: string;
@@ -32,6 +52,15 @@ export interface AccountDeletionAuthClient {
   deleteUser(uid: string): Promise<void>;
 }
 
+export type DeletionHookStep =
+  | "before_discovery"
+  | "before_families"
+  | "after_family_mutation"
+  | "before_server_collections"
+  | "before_user_subtree"
+  | "before_verification"
+  | "before_auth_delete";
+
 export interface DeleteAccountOptions {
   readonly skipFamilyOwnerPrecondition?: boolean;
   readonly skipUserRecursiveDelete?: boolean;
@@ -39,21 +68,31 @@ export interface DeleteAccountOptions {
   readonly requireAuthDeletion?: boolean;
   readonly authClient?: AccountDeletionAuthClient;
   readonly nowMs?: number;
+  readonly nowProvider?: () => number;
   readonly leaseOwner?: string;
   readonly leaseDurationMs?: number;
   readonly retentionTtlMs?: number;
+  readonly initialPhase?: AccountDeletionPhase;
   readonly beforeStepHook?: (
-    step: "before_families" | "before_server_collections" | "before_user_subtree" | "before_auth_delete"
+    step: DeletionHookStep,
+    context?: {
+      readonly familyId?: string;
+      readonly action?: "deleted_solo" | "removed_member";
+      readonly phase?: AccountDeletionPhase;
+      readonly leaseEpoch?: number;
+    }
   ) => Promise<void>;
 }
 
 export interface DeleteAccountResult {
   readonly ok: true;
   readonly status: "completed";
+  readonly phase: "COMPLETED";
   readonly deletedCount: number;
   readonly verifiedClean: true;
   readonly authDeleted: boolean;
   readonly jobId: string;
+  readonly leaseEpoch: number;
 }
 
 export interface RecoverStaleDeletionsResult {
@@ -70,6 +109,10 @@ function isAuthUserNotFoundError(err: unknown): boolean {
   return rec.code === "auth/user-not-found" || rec.errorInfo?.code === "auth/user-not-found";
 }
 
+function isStaleLeaseError(err: unknown): boolean {
+  return err instanceof HttpsError && err.message.startsWith("STALE_DELETION_LEASE");
+}
+
 function extractSafeErrorCode(err: unknown): string {
   if (err instanceof HttpsError) {
     if (err.message.startsWith("FAMILY_OWNER_TRANSFER_REQUIRED")) {
@@ -77,6 +120,12 @@ function extractSafeErrorCode(err: unknown): string {
     }
     if (err.message.startsWith("REQUIRES_RECENT_LOGIN")) {
       return "REQUIRES_RECENT_LOGIN";
+    }
+    if (err.message.startsWith("STALE_DELETION_LEASE")) {
+      return "STALE_DELETION_LEASE";
+    }
+    if (err.message.startsWith("DELETION_IN_PROGRESS")) {
+      return "DELETION_IN_PROGRESS";
     }
     return `https_${err.code}`;
   }
@@ -88,6 +137,22 @@ function extractSafeErrorCode(err: unknown): string {
     }
   }
   return "internal_error";
+}
+
+function normalizeDiscoveredFamilies(raw: unknown): DiscoveredFamilyTarget[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, DiscoveredFamilyTarget>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const familyId = typeof rec.familyId === "string" ? rec.familyId.trim() : "";
+    const action =
+      rec.action === "delete_solo" || rec.action === "remove_member" ? rec.action : null;
+    if (familyId && action) {
+      byId.set(familyId, { familyId, action });
+    }
+  }
+  return Array.from(byId.values());
 }
 
 /**
@@ -151,10 +216,58 @@ export async function purgeServerCollectionsForOwner(
   return deletedCount;
 }
 
+export async function verifySharedReferencesClean(
+  db: admin.firestore.Firestore,
+  cleanUid: string,
+  discoveredFamilies: readonly DiscoveredFamilyTarget[]
+): Promise<boolean> {
+  const liveFamSnap = await db
+    .collection("families")
+    .where("memberIds", "array-contains", cleanUid)
+    .limit(1)
+    .get();
+  if (!liveFamSnap.empty) {
+    return false;
+  }
+
+  for (const target of discoveredFamilies) {
+    const famRef = db.collection("families").doc(target.familyId);
+    if (target.action === "delete_solo") {
+      const [famSnap, subCols, invitesSnap] = await Promise.all([
+        famRef.get(),
+        famRef.listCollections(),
+        db.collection("family_invites").where("familyId", "==", target.familyId).limit(1).get()
+      ]);
+      if (famSnap.exists || subCols.length > 0 || !invitesSnap.empty) {
+        return false;
+      }
+    } else {
+      const famSnap = await famRef.get();
+      if (famSnap.exists) {
+        const d = famSnap.data() ?? {};
+        const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
+        if (memberIds.includes(cleanUid)) {
+          return false;
+        }
+      }
+      const availSnap = await famRef
+        .collection("availability")
+        .where("ownerId", "==", cleanUid)
+        .limit(1)
+        .get();
+      if (!availSnap.empty) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function verifyOwnerAccountClean(
   db: admin.firestore.Firestore,
   cleanUid: string,
-  checkUserSubtree: boolean
+  checkUserSubtree: boolean,
+  discoveredFamilies: readonly DiscoveredFamilyTarget[] = []
 ): Promise<boolean> {
   if (checkUserSubtree) {
     const userDocRef = db.collection("users").doc(cleanUid);
@@ -180,7 +293,7 @@ export async function verifyOwnerAccountClean(
   if (directRateLimitSnap.exists) {
     return false;
   }
-  return true;
+  return verifySharedReferencesClean(db, cleanUid, discoveredFamilies);
 }
 
 function isFamilyOwnerOfDoc(data: Record<string, unknown>, uid: string): boolean {
@@ -209,7 +322,200 @@ async function assertFamilyOwnerPrecondition(
 }
 
 /**
- * Authoritative, leased, resumable account deletion coordinator.
+ * Heartbeat lease renewal fenced by `(leaseOwner, leaseEpoch)`.
+ * Aborts immediately with `STALE_DELETION_LEASE` if a newer worker superseded `leaseEpoch`.
+ */
+export async function renewDeletionLease(
+  db: admin.firestore.Firestore,
+  uid: string,
+  leaseOwner: string,
+  leaseEpoch: number,
+  nowMs: number = Date.now(),
+  leaseDurationMs: number = DEFAULT_DELETION_LEASE_MS,
+  nextPhase?: AccountDeletionPhase
+): Promise<{ readonly leaseEpoch: number; readonly leaseExpiresAtMs: number }> {
+  const cleanUid = uid.trim();
+  if (!cleanUid || !leaseOwner.trim()) {
+    throw new HttpsError("aborted", "STALE_DELETION_LEASE: Thiếu thông tin lease hợp lệ.");
+  }
+  const jobRef = db.collection("account_deletion_jobs").doc(cleanUid);
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(jobRef);
+    if (!snap.exists) {
+      throw new HttpsError(
+        "aborted",
+        "STALE_DELETION_LEASE: Tài liệu tiến trình xóa tài khoản không còn tồn tại."
+      );
+    }
+    const d = snap.data() ?? {};
+    const currentEpoch = typeof d.leaseEpoch === "number" ? d.leaseEpoch : 0;
+    if (d.status !== "in_progress" || d.leaseOwner !== leaseOwner || currentEpoch !== leaseEpoch) {
+      throw new HttpsError(
+        "aborted",
+        "STALE_DELETION_LEASE: Quyền xử lý xóa tài khoản đã bị tiến trình mới hơn tiếp quản."
+      );
+    }
+    const leaseExpiresAtMs = nowMs + leaseDurationMs;
+    tx.set(
+      jobRef,
+      {
+        leaseExpiresAtMs,
+        lastHeartbeatAtMs: nowMs,
+        ...(nextPhase ? { phase: nextPhase } : {}),
+        updatedAt: admin.firestore.Timestamp.fromMillis(nowMs),
+        updatedAtMs: nowMs
+      },
+      { merge: true }
+    );
+    return { leaseEpoch: currentEpoch, leaseExpiresAtMs };
+  });
+}
+
+async function writeJobFenced(
+  db: admin.firestore.Firestore,
+  uid: string,
+  leaseOwner: string,
+  leaseEpoch: number,
+  patch: Record<string, unknown>,
+  nowMs: number,
+  alsoUpdateTombstone?: {
+    readonly tombstoneRef: admin.firestore.DocumentReference;
+    readonly data: Record<string, unknown>;
+  }
+): Promise<void> {
+  const jobRef = db.collection("account_deletion_jobs").doc(uid);
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(jobRef);
+    if (!snap.exists) {
+      throw new HttpsError(
+        "aborted",
+        "STALE_DELETION_LEASE: Tài liệu tiến trình xóa tài khoản không còn tồn tại."
+      );
+    }
+    const d = snap.data() ?? {};
+    const currentEpoch = typeof d.leaseEpoch === "number" ? d.leaseEpoch : 0;
+    if (d.leaseOwner !== leaseOwner || currentEpoch !== leaseEpoch) {
+      throw new HttpsError(
+        "aborted",
+        "STALE_DELETION_LEASE: Quyền xử lý xóa tài khoản đã bị tiến trình mới hơn tiếp quản."
+      );
+    }
+    tx.set(
+      jobRef,
+      {
+        ...patch,
+        updatedAt: admin.firestore.Timestamp.fromMillis(nowMs),
+        updatedAtMs: nowMs
+      },
+      { merge: true }
+    );
+    if (alsoUpdateTombstone) {
+      tx.set(alsoUpdateTombstone.tombstoneRef, alsoUpdateTombstone.data, { merge: true });
+    }
+  });
+}
+
+async function purgeSharedReferencesForTargets(params: {
+  readonly db: admin.firestore.Firestore;
+  readonly cleanUid: string;
+  readonly targets: readonly DiscoveredFamilyTarget[];
+  readonly options: DeleteAccountOptions;
+  readonly getNowMs: () => number;
+  readonly leaseEpoch: number;
+}): Promise<number> {
+  const { db, cleanUid, targets, options, getNowMs, leaseEpoch } = params;
+  let deletedCount = 0;
+
+  for (const target of targets) {
+    const famRef = db.collection("families").doc(target.familyId);
+    const txResult = await db.runTransaction(async (tx) => {
+      const fresh = await tx.get(famRef);
+      if (!fresh.exists) {
+        return {
+          action:
+            target.action === "delete_solo"
+              ? ("already_deleted_solo" as const)
+              : ("already_absent" as const),
+          deletedInvites: 0
+        };
+      }
+      const d = fresh.data() ?? {};
+      const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
+      if (!memberIds.includes(cleanUid)) {
+        return {
+          action:
+            target.action === "delete_solo" && memberIds.length === 0
+              ? ("already_deleted_solo" as const)
+              : ("already_removed_member" as const),
+          deletedInvites: 0
+        };
+      }
+
+      if (!options.skipFamilyOwnerPrecondition && isFamilyOwnerOfDoc(d, cleanUid) && memberIds.length > 1) {
+        throw new HttpsError(
+          "failed-precondition",
+          "FAMILY_OWNER_TRANSFER_REQUIRED: Bạn đang là trưởng nhóm của một không gian chung có thành viên khác. Vui lòng chuyển quyền hoặc giải tán nhóm trước khi xóa tài khoản."
+        );
+      }
+
+      const remaining = memberIds.filter((id) => id !== cleanUid);
+      if (remaining.length === 0) {
+        // Atomically read & delete pending family_invites and the family document itself inside ONE transaction
+        // so no concurrent member can join while deleting a solo family!
+        const invitesQuery = db.collection("family_invites").where("familyId", "==", target.familyId).limit(400);
+        const invitesSnap = await tx.get(invitesQuery);
+        for (const invDoc of invitesSnap.docs) {
+          tx.delete(invDoc.ref);
+        }
+        tx.delete(famRef);
+        return { action: "deleted_solo" as const, deletedInvites: invitesSnap.size };
+      }
+
+      tx.update(famRef, {
+        memberIds: admin.firestore.FieldValue.arrayRemove(cleanUid),
+        [`memberRoles.${cleanUid}`]: admin.firestore.FieldValue.delete(),
+        [`memberNames.${cleanUid}`]: admin.firestore.FieldValue.delete(),
+        updatedAt: admin.firestore.Timestamp.fromMillis(getNowMs())
+      });
+      return { action: "removed_member" as const, deletedInvites: 0 };
+    });
+
+    if (txResult.action === "deleted_solo" || txResult.action === "removed_member") {
+      await options.beforeStepHook?.("after_family_mutation", {
+        familyId: target.familyId,
+        action: txResult.action,
+        phase: "PURGING_SHARED_REFERENCES",
+        leaseEpoch
+      });
+    }
+
+    if (txResult.action === "deleted_solo" || txResult.action === "already_deleted_solo") {
+      deletedCount += txResult.deletedInvites;
+      deletedCount += await deleteQueryInBatches(db, () =>
+        db.collection("family_invites").where("familyId", "==", target.familyId)
+      );
+      await db.recursiveDelete(famRef);
+      deletedCount += 1;
+    } else if (
+      txResult.action === "removed_member" ||
+      txResult.action === "already_removed_member" ||
+      txResult.action === "already_absent"
+    ) {
+      deletedCount += await deleteQueryInBatches(db, () =>
+        famRef.collection("availability").where("ownerId", "==", cleanUid)
+      );
+      if (txResult.action === "removed_member") {
+        deletedCount += 1;
+      }
+    }
+  }
+
+  return deletedCount;
+}
+
+/**
+ * Authoritative, leased, resumable account deletion coordinator with durable phase state machine,
+ * pre-purge family discovery persistence (DEL-06), and monotonic fencing leaseEpoch + heartbeat renewal (DEL-05).
  */
 export async function runAccountDeletion(
   db: admin.firestore.Firestore,
@@ -221,11 +527,12 @@ export async function runAccountDeletion(
     throw new HttpsError("invalid-argument", "Thiếu mã người dùng cần xóa dữ liệu.");
   }
 
-  const nowMs = options.nowMs ?? Date.now();
+  const getNowMs = () => (options.nowProvider ? options.nowProvider() : options.nowMs ?? Date.now());
+  const nowMs = getNowMs();
   const leaseDurationMs = options.leaseDurationMs ?? DEFAULT_DELETION_LEASE_MS;
   const retentionTtlMs = options.retentionTtlMs ?? DEFAULT_RETENTION_TTL_MS;
   const leaseOwner = options.leaseOwner ?? crypto.randomUUID();
-  const requireAuthDeletion = options.requireAuthDeletion === true;
+  const requestedRequireAuthDeletion = options.requireAuthDeletion === true;
 
   // Check family ownership precondition BEFORE writing tombstone or starting destructive steps
   if (!options.skipFamilyOwnerPrecondition) {
@@ -236,21 +543,31 @@ export async function runAccountDeletion(
   const tombstoneRef = db.collection("account_deletion_tombstones").doc(cleanUid);
   const nowTs = admin.firestore.Timestamp.fromMillis(nowMs);
 
-  const leaseOutcome = await db.runTransaction(async (tx) => {
+  let leaseOutcome = await db.runTransaction(async (tx) => {
     const [jobSnap, tombstoneSnap] = await Promise.all([
       tx.get(jobRef),
       tx.get(tombstoneRef)
     ]);
     const jobData = jobSnap.exists ? (jobSnap.data() ?? {}) : {};
     const existingTombstoneData = tombstoneSnap.exists ? (tombstoneSnap.data() ?? {}) : {};
+    const effectiveRequireAuthDeletion =
+      requestedRequireAuthDeletion || jobData.requireAuthDeletion === true;
+    const existingDiscovered = normalizeDiscoveredFamilies(jobData.discoveredFamilies);
+    const prevEpoch =
+      typeof jobData.leaseEpoch === "number" && Number.isFinite(jobData.leaseEpoch)
+        ? jobData.leaseEpoch
+        : 0;
 
     if (jobSnap.exists && jobData.status === "completed" && jobData.verifiedClean === true) {
-      if (!requireAuthDeletion || jobData.authDeleted === true) {
+      if (!effectiveRequireAuthDeletion || jobData.authDeleted === true) {
         return {
           alreadyCompleted: true as const,
           jobId: String(jobData.jobId ?? `del_${cleanUid}`),
           authDeleted: Boolean(jobData.authDeleted),
+          effectiveRequireAuthDeletion,
           steps: (jobData.steps ?? {}) as AccountDeletionSteps,
+          discoveredFamilies: existingDiscovered,
+          leaseEpoch: prevEpoch,
           tombstoneAlreadyDeleted: tombstoneSnap.exists && existingTombstoneData.status === "deleted"
         };
       }
@@ -279,7 +596,7 @@ export async function runAccountDeletion(
           ? "completed"
           : "pending",
       verification: existingSteps.verification === "completed" ? "completed" : "pending",
-      authDeletion: requireAuthDeletion
+      authDeletion: effectiveRequireAuthDeletion
         ? existingSteps.authDeletion === "completed"
           ? "completed"
           : "pending"
@@ -294,6 +611,16 @@ export async function runAccountDeletion(
         : `del_${cleanUid}_${nowMs}`;
     const startedAtMs =
       typeof jobData.startedAtMs === "number" ? jobData.startedAtMs : nowMs;
+    const nextEpoch = prevEpoch + 1;
+    const rawPrevPhase = typeof jobData.phase === "string" ? jobData.phase : "";
+    const resumedPhase: AccountDeletionPhase =
+      rawPrevPhase === "DISCOVERED" ||
+      rawPrevPhase === "PURGING_SHARED_REFERENCES" ||
+      rawPrevPhase === "PURGING_PRIVATE_DATA" ||
+      rawPrevPhase === "VERIFYING" ||
+      rawPrevPhase === "AUTH_DELETED"
+        ? (rawPrevPhase as AccountDeletionPhase)
+        : "FROZEN";
 
     tx.set(
       jobRef,
@@ -301,11 +628,16 @@ export async function runAccountDeletion(
         uid: cleanUid,
         jobId,
         status: "in_progress",
+        phase: resumedPhase,
         leaseOwner,
+        leaseEpoch: nextEpoch,
         leaseExpiresAtMs: nowMs + leaseDurationMs,
-        requireAuthDeletion: requireAuthDeletion || jobData.requireAuthDeletion === true,
+        lastHeartbeatAtMs: nowMs,
+        requireAuthDeletion: effectiveRequireAuthDeletion,
         steps,
+        ...(existingDiscovered.length > 0 ? { discoveredFamilies: existingDiscovered } : {}),
         ...(jobSnap.exists ? {} : { startedAt: nowTs, startedAtMs }),
+        ...(options.initialPhase ? { lastAuthorizedPhase: options.initialPhase } : {}),
         updatedAt: nowTs,
         updatedAtMs: nowMs,
         expiresAtMs: nowMs + retentionTtlMs
@@ -333,7 +665,10 @@ export async function runAccountDeletion(
       alreadyCompleted: false as const,
       jobId,
       authDeleted: Boolean(jobData.authDeleted),
+      effectiveRequireAuthDeletion,
       steps,
+      discoveredFamilies: existingDiscovered,
+      leaseEpoch: nextEpoch,
       tombstoneAlreadyDeleted: existingTombstoneData.status === "deleted"
     };
   });
@@ -342,18 +677,20 @@ export async function runAccountDeletion(
     const alreadyClean = await verifyOwnerAccountClean(
       db,
       cleanUid,
-      !options.skipUserRecursiveDelete
+      !options.skipUserRecursiveDelete,
+      leaseOutcome.discoveredFamilies
     );
     if (alreadyClean) {
       if (!leaseOutcome.tombstoneAlreadyDeleted) {
+        const doneMs = getNowMs();
         await tombstoneRef.set(
           {
             uid: cleanUid,
             status: "deleted",
             jobId: leaseOutcome.jobId,
-            completedAtMs: nowMs,
-            updatedAtMs: nowMs,
-            expiresAtMs: nowMs + retentionTtlMs
+            completedAtMs: doneMs,
+            updatedAtMs: doneMs,
+            expiresAtMs: doneMs + retentionTtlMs
           },
           { merge: true }
         );
@@ -361,118 +698,211 @@ export async function runAccountDeletion(
       return {
         ok: true,
         status: "completed",
+        phase: "COMPLETED",
         deletedCount: 0,
         verifiedClean: true,
         authDeleted: leaseOutcome.authDeleted,
-        jobId: leaseOutcome.jobId
+        jobId: leaseOutcome.jobId,
+        leaseEpoch: leaseOutcome.leaseEpoch
       };
     }
-    // Re-acquire below if stragglers were discovered on an already-completed job.
-    await jobRef.set(
-      {
-        status: "in_progress",
-        leaseOwner,
-        leaseExpiresAtMs: nowMs + leaseDurationMs,
-        updatedAt: nowTs,
-        updatedAtMs: nowMs
-      },
-      { merge: true }
-    );
+
+    // Re-acquire lease with monotonic epoch if stragglers were discovered on an already-completed job.
+    const reacquireMs = getNowMs();
+    const reacquiredEpoch = await db.runTransaction(async (tx) => {
+      const snap = await tx.get(jobRef);
+      const d = snap.data() ?? {};
+      const currEpoch = typeof d.leaseEpoch === "number" ? d.leaseEpoch : leaseOutcome.leaseEpoch;
+      const nextEpoch = currEpoch + 1;
+      tx.set(
+        jobRef,
+        {
+          status: "in_progress",
+          phase: "FROZEN",
+          leaseOwner,
+          leaseEpoch: nextEpoch,
+          leaseExpiresAtMs: reacquireMs + leaseDurationMs,
+          lastHeartbeatAtMs: reacquireMs,
+          updatedAt: admin.firestore.Timestamp.fromMillis(reacquireMs),
+          updatedAtMs: reacquireMs
+        },
+        { merge: true }
+      );
+      return nextEpoch;
+    });
+    leaseOutcome = {
+      ...leaseOutcome,
+      alreadyCompleted: false,
+      leaseEpoch: reacquiredEpoch
+    };
   }
 
-  const { jobId, steps } = leaseOutcome;
+  const { jobId, steps, leaseEpoch, effectiveRequireAuthDeletion } = leaseOutcome;
+  let discoveredFamilies: DiscoveredFamilyTarget[] = [...leaseOutcome.discoveredFamilies];
+  let authDeleted = leaseOutcome.authDeleted;
   let deletedCount = 0;
+  let currentPhase: AccountDeletionPhase = "FROZEN";
 
   try {
-    // Step 1: Atomic family membership removal & solo-family deletion inside transaction
+    // Phase 1 (DEL-06): DISCOVERED — Discover all families containing `uid` and persist
+    // `discoveredFamilies` BEFORE mutating ANY family doc or removing `uid` from `memberIds`!
     if (steps.families !== "completed") {
-      await options.beforeStepHook?.("before_families");
-      const famSnap = await db.collection("families").where("memberIds", "array-contains", cleanUid).get();
-      for (const famDoc of famSnap.docs) {
-        const txResult = await db.runTransaction(async (tx) => {
-          const fresh = await tx.get(famDoc.ref);
-          if (!fresh.exists) {
-            return { action: "none" as const, deletedInvites: 0 };
-          }
-          const d = fresh.data() ?? {};
-          const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
-          if (!memberIds.includes(cleanUid)) {
-            return { action: "none" as const, deletedInvites: 0 };
-          }
+      currentPhase = "DISCOVERED";
+      await renewDeletionLease(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        getNowMs(),
+        leaseDurationMs,
+        "DISCOVERED"
+      );
+      await options.beforeStepHook?.("before_discovery", { phase: "DISCOVERED", leaseEpoch });
 
-          if (!options.skipFamilyOwnerPrecondition && isFamilyOwnerOfDoc(d, cleanUid) && memberIds.length > 1) {
-            throw new HttpsError(
-              "failed-precondition",
-              "FAMILY_OWNER_TRANSFER_REQUIRED: Bạn đang là trưởng nhóm của một không gian chung có thành viên khác. Vui lòng chuyển quyền hoặc giải tán nhóm trước khi xóa tài khoản."
-            );
-          }
-
-          const remaining = memberIds.filter((id) => id !== cleanUid);
-          if (remaining.length === 0) {
-            // Atomically read & delete pending family_invites and the family document itself inside ONE transaction
-            // so no concurrent member can join while deleting a solo family!
-            const invitesQuery = db.collection("family_invites").where("familyId", "==", famDoc.id).limit(400);
-            const invitesSnap = await tx.get(invitesQuery);
-            for (const invDoc of invitesSnap.docs) {
-              tx.delete(invDoc.ref);
-            }
-            tx.delete(famDoc.ref);
-            return { action: "deleted_solo" as const, deletedInvites: invitesSnap.size };
-          }
-
-          tx.update(famDoc.ref, {
-            memberIds: admin.firestore.FieldValue.arrayRemove(cleanUid),
-            [`memberRoles.${cleanUid}`]: admin.firestore.FieldValue.delete(),
-            [`memberNames.${cleanUid}`]: admin.firestore.FieldValue.delete(),
-            updatedAt: admin.firestore.Timestamp.now()
-          });
-          return { action: "removed_member" as const, deletedInvites: 0 };
-        });
-
-        if (txResult.action === "deleted_solo") {
-          deletedCount += txResult.deletedInvites;
-          deletedCount += await deleteQueryInBatches(db, () =>
-            db.collection("family_invites").where("familyId", "==", famDoc.id)
+      const liveFamSnap = await db.collection("families").where("memberIds", "array-contains", cleanUid).get();
+      const mergedMap = new Map<string, DiscoveredFamilyTarget>();
+      for (const existing of discoveredFamilies) {
+        mergedMap.set(existing.familyId, existing);
+      }
+      for (const famDoc of liveFamSnap.docs) {
+        const d = famDoc.data() ?? {};
+        const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
+        if (!options.skipFamilyOwnerPrecondition && isFamilyOwnerOfDoc(d, cleanUid) && memberIds.length > 1) {
+          throw new HttpsError(
+            "failed-precondition",
+            "FAMILY_OWNER_TRANSFER_REQUIRED: Bạn đang là trưởng nhóm của một không gian chung có thành viên khác. Vui lòng chuyển quyền hoặc giải tán nhóm trước khi xóa tài khoản."
           );
-          await db.recursiveDelete(famDoc.ref);
-          deletedCount += 1;
-        } else if (txResult.action === "removed_member") {
-          deletedCount += await deleteQueryInBatches(db, () =>
-            famDoc.ref.collection("availability").where("ownerId", "==", cleanUid)
-          );
-          deletedCount += 1;
         }
+        const remaining = memberIds.filter((id) => id !== cleanUid);
+        mergedMap.set(famDoc.id, {
+          familyId: famDoc.id,
+          action: remaining.length === 0 ? "delete_solo" : "remove_member"
+        });
+      }
+      discoveredFamilies = Array.from(mergedMap.values());
+
+      await writeJobFenced(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        {
+          phase: "DISCOVERED",
+          discoveredFamilies
+        },
+        getNowMs()
+      );
+
+      // Phase 2 (DEL-06): PURGING_SHARED_REFERENCES — Iterate union of persisted `discoveredFamilies` + live query
+      currentPhase = "PURGING_SHARED_REFERENCES";
+      await renewDeletionLease(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        getNowMs(),
+        leaseDurationMs,
+        "PURGING_SHARED_REFERENCES"
+      );
+      await options.beforeStepHook?.("before_families", {
+        phase: "PURGING_SHARED_REFERENCES",
+        leaseEpoch
+      });
+
+      const postHookSnap = await db.collection("families").where("memberIds", "array-contains", cleanUid).get();
+      const unionMap = new Map<string, DiscoveredFamilyTarget>();
+      for (const target of discoveredFamilies) {
+        unionMap.set(target.familyId, target);
+      }
+      for (const famDoc of postHookSnap.docs) {
+        const d = famDoc.data() ?? {};
+        const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
+        const remaining = memberIds.filter((id) => id !== cleanUid);
+        unionMap.set(famDoc.id, {
+          familyId: famDoc.id,
+          action: remaining.length === 0 ? "delete_solo" : "remove_member"
+        });
+      }
+      const targetsToPurge = Array.from(unionMap.values());
+      if (targetsToPurge.length !== discoveredFamilies.length) {
+        discoveredFamilies = targetsToPurge;
+        await writeJobFenced(
+          db,
+          cleanUid,
+          leaseOwner,
+          leaseEpoch,
+          { discoveredFamilies },
+          getNowMs()
+        );
       }
 
+      deletedCount += await purgeSharedReferencesForTargets({
+        db,
+        cleanUid,
+        targets: targetsToPurge,
+        options,
+        getNowMs,
+        leaseEpoch
+      });
+
       steps.families = "completed";
-      await jobRef.set(
+      await writeJobFenced(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
         {
-          steps: { families: "completed" },
-          updatedAt: admin.firestore.Timestamp.now(),
-          updatedAtMs: Date.now()
+          steps: { families: "completed" }
         },
-        { merge: true }
+        getNowMs()
       );
     }
 
-    // Step 2: Purge ALL server-only collections
+    // Phase 3: PURGING_PRIVATE_DATA — Purge server-only collections & user subtree
     if (steps.serverCollections !== "completed") {
-      await options.beforeStepHook?.("before_server_collections");
+      currentPhase = "PURGING_PRIVATE_DATA";
+      await renewDeletionLease(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        getNowMs(),
+        leaseDurationMs,
+        "PURGING_PRIVATE_DATA"
+      );
+      await options.beforeStepHook?.("before_server_collections", {
+        phase: "PURGING_PRIVATE_DATA",
+        leaseEpoch
+      });
       deletedCount += await purgeServerCollectionsForOwner(db, cleanUid);
       steps.serverCollections = "completed";
-      await jobRef.set(
+      await writeJobFenced(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
         {
-          steps: { serverCollections: "completed" },
-          updatedAt: admin.firestore.Timestamp.now(),
-          updatedAtMs: Date.now()
+          steps: { serverCollections: "completed" }
         },
-        { merge: true }
+        getNowMs()
       );
     }
 
-    // Step 3: Complete recursive deletion of `users/{uid}` and ALL nested subcollections
     if (!options.skipUserRecursiveDelete && steps.userSubtree !== "completed") {
-      await options.beforeStepHook?.("before_user_subtree");
+      currentPhase = "PURGING_PRIVATE_DATA";
+      await renewDeletionLease(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        getNowMs(),
+        leaseDurationMs,
+        "PURGING_PRIVATE_DATA"
+      );
+      await options.beforeStepHook?.("before_user_subtree", {
+        phase: "PURGING_PRIVATE_DATA",
+        leaseEpoch
+      });
       const userDocRef = db.collection("users").doc(cleanUid);
       const [userSnap, subCols] = await Promise.all([
         userDocRef.get(),
@@ -483,19 +913,48 @@ export async function runAccountDeletion(
         deletedCount += userSnap.exists ? 1 : subCols.length;
       }
       steps.userSubtree = "completed";
-      await jobRef.set(
+      await writeJobFenced(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
         {
-          steps: { userSubtree: "completed" },
-          updatedAt: admin.firestore.Timestamp.now(),
-          updatedAtMs: Date.now()
+          steps: { userSubtree: "completed" }
         },
-        { merge: true }
+        getNowMs()
       );
     }
 
-    // Step 4: Verify clean Firestore state (and sweep stragglers if resumed after a prior partial state)
-    let clean = await verifyOwnerAccountClean(db, cleanUid, !options.skipUserRecursiveDelete);
+    // Phase 4: VERIFYING — Verify clean Firestore & shared-reference state (sweeping stragglers if needed)
+    currentPhase = "VERIFYING";
+    await renewDeletionLease(
+      db,
+      cleanUid,
+      leaseOwner,
+      leaseEpoch,
+      getNowMs(),
+      leaseDurationMs,
+      "VERIFYING"
+    );
+    await options.beforeStepHook?.("before_verification", { phase: "VERIFYING", leaseEpoch });
+
+    let clean = await verifyOwnerAccountClean(
+      db,
+      cleanUid,
+      !options.skipUserRecursiveDelete,
+      discoveredFamilies
+    );
     if (!clean) {
+      if (discoveredFamilies.length > 0) {
+        deletedCount += await purgeSharedReferencesForTargets({
+          db,
+          cleanUid,
+          targets: discoveredFamilies,
+          options,
+          getNowMs,
+          leaseEpoch
+        });
+      }
       deletedCount += await purgeServerCollectionsForOwner(db, cleanUid);
       if (!options.skipUserRecursiveDelete) {
         const userDocRef = db.collection("users").doc(cleanUid);
@@ -508,130 +967,208 @@ export async function runAccountDeletion(
           deletedCount += 1;
         }
       }
-      clean = await verifyOwnerAccountClean(db, cleanUid, !options.skipUserRecursiveDelete);
+      clean = await verifyOwnerAccountClean(
+        db,
+        cleanUid,
+        !options.skipUserRecursiveDelete,
+        discoveredFamilies
+      );
     }
 
     if (!clean) {
       throw new HttpsError("internal", "Không thể xác minh xóa sạch hoàn toàn dữ liệu tài khoản.");
     }
     steps.verification = "completed";
+    await writeJobFenced(
+      db,
+      cleanUid,
+      leaseOwner,
+      leaseEpoch,
+      {
+        steps: { verification: "completed" }
+      },
+      getNowMs()
+    );
 
-    // Step 5: Firebase Auth token revocation + account deletion (required for callable flow)
-    let authDeleted = false;
-    if (requireAuthDeletion) {
-      await options.beforeStepHook?.("before_auth_delete");
-      const authClient = options.authClient ?? admin.auth();
-      try {
-        await authClient.revokeRefreshTokens(cleanUid);
-      } catch (authErr) {
-        if (!isAuthUserNotFoundError(authErr)) {
-          throw authErr;
+    // Phase 5: AUTH_DELETED — Firebase Auth token revocation + account deletion (required for callable flow)
+    if (effectiveRequireAuthDeletion) {
+      currentPhase = "AUTH_DELETED";
+      await renewDeletionLease(
+        db,
+        cleanUid,
+        leaseOwner,
+        leaseEpoch,
+        getNowMs(),
+        leaseDurationMs,
+        "AUTH_DELETED"
+      );
+      if (steps.authDeletion !== "completed" || !authDeleted) {
+        await options.beforeStepHook?.("before_auth_delete", {
+          phase: "AUTH_DELETED",
+          leaseEpoch
+        });
+        const authClient = options.authClient ?? admin.auth();
+        try {
+          await authClient.revokeRefreshTokens(cleanUid);
+        } catch (authErr) {
+          if (!isAuthUserNotFoundError(authErr)) {
+            throw authErr;
+          }
         }
-      }
-      try {
-        await authClient.deleteUser(cleanUid);
-      } catch (authErr) {
-        if (!isAuthUserNotFoundError(authErr)) {
-          throw authErr;
+        try {
+          await authClient.deleteUser(cleanUid);
+        } catch (authErr) {
+          if (!isAuthUserNotFoundError(authErr)) {
+            throw authErr;
+          }
         }
+        authDeleted = true;
+        steps.authDeletion = "completed";
+        await writeJobFenced(
+          db,
+          cleanUid,
+          leaseOwner,
+          leaseEpoch,
+          {
+            phase: "AUTH_DELETED",
+            authDeleted: true,
+            steps: { authDeletion: "completed" }
+          },
+          getNowMs()
+        );
       }
-      authDeleted = true;
-      steps.authDeletion = "completed";
     }
 
-    // Step 6: Mark job completed and freeze tombstone permanently until TTL expiry
-    const completedMs = options.nowMs ?? Date.now();
+    // Phase 6: COMPLETED — Mark job completed (fenced) and freeze tombstone permanently until TTL expiry
+    currentPhase = "COMPLETED";
+    const completedMs = getNowMs();
     const completedTs = admin.firestore.Timestamp.fromMillis(completedMs);
-    await Promise.all([
-      jobRef.set(
-        {
-          uid: cleanUid,
-          jobId,
-          status: "completed",
-          leaseOwner: null,
-          leaseExpiresAtMs: 0,
-          steps,
-          verifiedClean: true,
-          authDeleted,
-          deletedCount,
-          completedAt: completedTs,
-          completedAtMs: completedMs,
-          updatedAt: completedTs,
-          updatedAtMs: completedMs,
-          expiresAtMs: completedMs + retentionTtlMs
-        },
-        { merge: true }
-      ),
-      tombstoneRef.set(
-        {
+    await writeJobFenced(
+      db,
+      cleanUid,
+      leaseOwner,
+      leaseEpoch,
+      {
+        uid: cleanUid,
+        jobId,
+        status: "completed",
+        phase: "COMPLETED",
+        leaseOwner: null,
+        leaseExpiresAtMs: 0,
+        steps,
+        discoveredFamilies,
+        verifiedClean: true,
+        authDeleted,
+        deletedCount,
+        completedAt: completedTs,
+        completedAtMs: completedMs,
+        expiresAtMs: completedMs + retentionTtlMs
+      },
+      completedMs,
+      {
+        tombstoneRef,
+        data: {
           uid: cleanUid,
           status: "deleted",
           jobId,
           completedAtMs: completedMs,
           updatedAtMs: completedMs,
           expiresAtMs: completedMs + retentionTtlMs
-        },
-        { merge: true }
-      )
-    ]);
+        }
+      }
+    );
 
     return {
       ok: true,
       status: "completed",
+      phase: "COMPLETED",
       deletedCount,
       verifiedClean: true,
       authDeleted,
-      jobId
+      jobId,
+      leaseEpoch
     };
   } catch (err) {
+    // CRITICAL FENCING INVARIANT: A stale worker whose leaseEpoch was superseded MUST abort
+    // immediately WITHOUT modifying `account_deletion_jobs/{uid}` or `account_deletion_tombstones/{uid}`!
+    if (isStaleLeaseError(err)) {
+      throw err;
+    }
+
     const safeErrorCode = extractSafeErrorCode(err);
-    const errMs = options.nowMs ?? Date.now();
+    const errMs = getNowMs();
     const nothingDeletedYet =
       steps.families !== "completed" &&
       steps.serverCollections !== "completed" &&
       steps.userSubtree !== "completed";
 
-    if (safeErrorCode === "FAMILY_OWNER_TRANSFER_REQUIRED" && nothingDeletedYet && !leaseOutcome.tombstoneAlreadyDeleted) {
+    if (
+      safeErrorCode === "FAMILY_OWNER_TRANSFER_REQUIRED" &&
+      nothingDeletedYet &&
+      !leaseOutcome.tombstoneAlreadyDeleted
+    ) {
       // Unfreeze account cleanly when deletion aborted BEFORE any data was deleted!
       await Promise.allSettled([
         tombstoneRef.delete(),
-        jobRef.set(
+        writeJobFenced(
+          db,
+          cleanUid,
+          leaseOwner,
+          leaseEpoch,
           {
             uid: cleanUid,
             jobId,
             status: "failed",
+            phase: "BLOCKED_PRECONDITION",
+            lastFailedPhase: currentPhase,
             leaseOwner: null,
             leaseExpiresAtMs: 0,
             steps,
             verifiedClean: false,
-            authDeleted: false,
+            authDeleted,
             lastError: safeErrorCode,
-            updatedAt: admin.firestore.Timestamp.fromMillis(errMs),
-            updatedAtMs: errMs,
             expiresAtMs: errMs + retentionTtlMs
           },
-          { merge: true }
+          errMs
         )
       ]);
     } else {
-      await jobRef
-        .set(
-          {
-            uid: cleanUid,
-            jobId,
-            status: "failed",
-            leaseOwner: null,
-            leaseExpiresAtMs: 0,
-            steps,
-            verifiedClean: false,
-            authDeleted: false,
-            lastError: safeErrorCode,
-            updatedAt: admin.firestore.Timestamp.fromMillis(errMs),
-            updatedAtMs: errMs,
-            expiresAtMs: errMs + retentionTtlMs
-          },
-          { merge: true }
-        )
+      await db
+        .runTransaction(async (tx) => {
+          const snap = await tx.get(jobRef);
+          if (!snap.exists) return;
+          const d = snap.data() ?? {};
+          const currentEpoch = typeof d.leaseEpoch === "number" ? d.leaseEpoch : 0;
+          if (d.leaseOwner !== leaseOwner || currentEpoch !== leaseEpoch) {
+            return;
+          }
+          const prevAttempts = typeof d.attemptCount === "number" ? d.attemptCount : 0;
+          const nextAttempts = prevAttempts + 1;
+          const errorPhase: AccountDeletionPhase =
+            nextAttempts >= MAX_DELETION_RECOVERY_ATTEMPTS ? "NEEDS_OPERATOR" : "RETRYABLE";
+          tx.set(
+            jobRef,
+            {
+              uid: cleanUid,
+              jobId,
+              status: "failed",
+              phase: errorPhase,
+              lastFailedPhase: currentPhase,
+              attemptCount: nextAttempts,
+              leaseOwner: null,
+              leaseExpiresAtMs: 0,
+              steps,
+              ...(discoveredFamilies.length > 0 ? { discoveredFamilies } : {}),
+              verifiedClean: false,
+              authDeleted,
+              lastError: safeErrorCode,
+              updatedAt: admin.firestore.Timestamp.fromMillis(errMs),
+              updatedAtMs: errMs,
+              expiresAtMs: errMs + retentionTtlMs
+            },
+            { merge: true }
+          );
+        })
         .catch(() => undefined);
     }
 
@@ -684,14 +1221,29 @@ export async function handleDeleteUserAccountDataCallable(
   return runAccountDeletion(params.db, uid, {
     requireAuthDeletion: true,
     authClient: params.authClient,
+    initialPhase: "AUTHORIZED",
     nowMs
   });
 }
 
+const RESUMABLE_IN_PROGRESS_PHASES = new Set<string>([
+  "REQUESTED",
+  "AUTHORIZED",
+  "FROZEN",
+  "DISCOVERED",
+  "PURGING_SHARED_REFERENCES",
+  "PURGING_PRIVATE_DATA",
+  "VERIFYING",
+  "AUTH_DELETED",
+  "RETRYABLE"
+]);
+
 /**
  * Scheduled recovery & PII minimization sweeper:
- * 1. Resumes stalled `account_deletion_jobs` stuck in `in_progress` past `leaseExpiresAtMs`.
- * 2. Purges expired `completed` jobs and `deleted` tombstones past `expiresAtMs`.
+ * 1. Resumes stalled `account_deletion_jobs` stuck in `in_progress` (any interrupted phase:
+ *    `DISCOVERED`, `PURGING_SHARED_REFERENCES`, `PURGING_PRIVATE_DATA`, `VERIFYING`, `AUTH_DELETED`)
+ *    past `leaseExpiresAtMs`, plus `RETRYABLE` / `failed` jobs.
+ * 2. Purges ONLY terminal expired `completed` jobs (never active/uncompleted jobs) and `deleted` tombstones past `expiresAtMs`.
  */
 export async function recoverStaleAccountDeletionJobs(params: {
   readonly db: admin.firestore.Firestore;
@@ -705,6 +1257,7 @@ export async function recoverStaleAccountDeletionJobs(params: {
   let failedResumes = 0;
   let purgedExpiredJobs = 0;
   let purgedExpiredTombstones = 0;
+  const handledJobIds = new Set<string>();
 
   const inProgressSnap = await db
     .collection("account_deletion_jobs")
@@ -713,10 +1266,16 @@ export async function recoverStaleAccountDeletionJobs(params: {
     .get();
 
   for (const jobDoc of inProgressSnap.docs) {
+    if (handledJobIds.has(jobDoc.id)) continue;
+    handledJobIds.add(jobDoc.id);
     checkedJobs += 1;
     const d = jobDoc.data() ?? {};
     const leaseExpiresAtMs = typeof d.leaseExpiresAtMs === "number" ? d.leaseExpiresAtMs : 0;
     if (leaseExpiresAtMs > nowMs) {
+      continue;
+    }
+    const phase = typeof d.phase === "string" ? d.phase : "";
+    if (phase === "BLOCKED_PRECONDITION" || phase === "NEEDS_OPERATOR") {
       continue;
     }
     try {
@@ -731,39 +1290,56 @@ export async function recoverStaleAccountDeletionJobs(params: {
     }
   }
 
-  // Also retry transient failures where Firestore verification passed but Auth deletion had failed
+  // Resume transient failures across ANY interrupted phase (`RETRYABLE`, `DISCOVERED`, `PURGING_*`, `VERIFYING`, `AUTH_DELETED`)
   const failedSnap = await db
     .collection("account_deletion_jobs")
     .where("status", "==", "failed")
     .limit(batchLimit)
     .get();
 
-  for (const jobDoc of failedSnap.docs) {
+  const retryableSnap = await db
+    .collection("account_deletion_jobs")
+    .where("phase", "==", "RETRYABLE")
+    .limit(batchLimit)
+    .get();
+
+  for (const jobDoc of [...failedSnap.docs, ...retryableSnap.docs]) {
+    if (handledJobIds.has(jobDoc.id)) continue;
     const d = jobDoc.data() ?? {};
     const lastError = typeof d.lastError === "string" ? d.lastError : "";
-    const expiresAtMs = typeof d.expiresAtMs === "number" ? d.expiresAtMs : Number.MAX_SAFE_INTEGER;
-    const steps = (d.steps ?? {}) as Record<string, unknown>;
+    const phase = typeof d.phase === "string" ? d.phase : "";
+    const attemptCount = typeof d.attemptCount === "number" ? d.attemptCount : 0;
     if (
-      lastError !== "FAMILY_OWNER_TRANSFER_REQUIRED" &&
-      d.requireAuthDeletion === true &&
-      steps.verification === "completed" &&
-      expiresAtMs > nowMs
+      phase === "BLOCKED_PRECONDITION" ||
+      phase === "NEEDS_OPERATOR" ||
+      phase === "COMPLETED" ||
+      lastError === "FAMILY_OWNER_TRANSFER_REQUIRED" ||
+      attemptCount >= MAX_DELETION_RECOVERY_ATTEMPTS
     ) {
-      checkedJobs += 1;
-      try {
-        await runAccountDeletion(db, jobDoc.id, {
-          requireAuthDeletion: true,
-          authClient,
-          nowMs
-        });
-        resumedJobs += 1;
-      } catch {
-        failedResumes += 1;
-      }
+      continue;
+    }
+    if (phase && !RESUMABLE_IN_PROGRESS_PHASES.has(phase)) {
+      continue;
+    }
+    const leaseExpiresAtMs = typeof d.leaseExpiresAtMs === "number" ? d.leaseExpiresAtMs : 0;
+    if (d.status === "in_progress" && leaseExpiresAtMs > nowMs) {
+      continue;
+    }
+    handledJobIds.add(jobDoc.id);
+    checkedJobs += 1;
+    try {
+      await runAccountDeletion(db, jobDoc.id, {
+        requireAuthDeletion: d.requireAuthDeletion === true,
+        authClient,
+        nowMs
+      });
+      resumedJobs += 1;
+    } catch {
+      failedResumes += 1;
     }
   }
 
-  // Purge expired completed jobs & deleted tombstones past `expiresAtMs`
+  // Purge ONLY terminal expired `completed` jobs (NEVER purge active/uncompleted/retryable jobs!)
   const expiredJobsSnap = await db
     .collection("account_deletion_jobs")
     .where("expiresAtMs", "<=", nowMs)
@@ -775,7 +1351,11 @@ export async function recoverStaleAccountDeletionJobs(params: {
     let count = 0;
     for (const doc of expiredJobsSnap.docs) {
       const d = doc.data() ?? {};
-      if (d.status === "completed" || (d.status === "failed" && d.lastError === "FAMILY_OWNER_TRANSFER_REQUIRED")) {
+      const isCompletedClean = d.status === "completed" && d.verifiedClean === true;
+      const isBlockedPrecondition =
+        d.status === "failed" &&
+        (d.phase === "BLOCKED_PRECONDITION" || d.lastError === "FAMILY_OWNER_TRANSFER_REQUIRED");
+      if (isCompletedClean || isBlockedPrecondition) {
         batch.delete(doc.ref);
         count += 1;
       }
