@@ -409,7 +409,9 @@ final class NotificationIngestionState extends Equatable {
   final List<PaymentOrderEntity> paymentOrders;
   final PaymentOrderEntity? latestCreatedOrder;
   final IngestionOutcome? lastOutcome;
+  final BankReconciliationResult? lastReconciliationResult;
   final String? infoMessage;
+  final String? warningMessage;
   final String? exportedJson;
   final bool accountDeleted;
   final Failure? failure;
@@ -428,7 +430,9 @@ final class NotificationIngestionState extends Equatable {
     this.paymentOrders = const <PaymentOrderEntity>[],
     this.latestCreatedOrder,
     this.lastOutcome,
+    this.lastReconciliationResult,
     this.infoMessage,
+    this.warningMessage,
     this.exportedJson,
     this.accountDeleted = false,
     this.failure,
@@ -453,8 +457,12 @@ final class NotificationIngestionState extends Equatable {
     PaymentOrderEntity? latestCreatedOrder,
     bool clearLatestCreatedOrder = false,
     IngestionOutcome? lastOutcome,
+    BankReconciliationResult? lastReconciliationResult,
+    bool clearLastReconciliationResult = false,
     String? infoMessage,
     bool clearInfoMessage = false,
+    String? warningMessage,
+    bool clearWarningMessage = false,
     String? exportedJson,
     bool? accountDeleted,
     Failure? failure,
@@ -480,7 +488,13 @@ final class NotificationIngestionState extends Equatable {
           ? null
           : (latestCreatedOrder ?? this.latestCreatedOrder),
       lastOutcome: lastOutcome ?? this.lastOutcome,
+      lastReconciliationResult: clearLastReconciliationResult
+          ? null
+          : (lastReconciliationResult ?? this.lastReconciliationResult),
       infoMessage: clearInfoMessage ? null : (infoMessage ?? this.infoMessage),
+      warningMessage: clearWarningMessage
+          ? null
+          : (warningMessage ?? this.warningMessage),
       exportedJson: exportedJson ?? this.exportedJson,
       accountDeleted: accountDeleted ?? this.accountDeleted,
       failure: clearFailure ? null : (failure ?? this.failure),
@@ -502,7 +516,9 @@ final class NotificationIngestionState extends Equatable {
     paymentOrders,
     latestCreatedOrder,
     lastOutcome,
+    lastReconciliationResult,
     infoMessage,
+    warningMessage,
     exportedJson,
     accountDeleted,
     failure,
@@ -742,10 +758,17 @@ class NotificationIngestionBloc
 
     await emit.forEach<Result<SourceConsentEntity>>(
       _repository.watchAndroidNotificationConsent(event.userId),
-      onData: (res) => res.fold(
-        (f) => state.copyWith(isLoading: false, failure: f),
-        (c) => state.copyWith(isLoading: false, consent: c, clearFailure: true),
-      ),
+      onData: (res) =>
+          res.fold((f) => state.copyWith(isLoading: false, failure: f), (c) {
+            _fcmService?.updateSoundboxPolicy(
+              voiceSoundboxEnabled: c.voiceSoundboxEnabled,
+            );
+            return state.copyWith(
+              isLoading: false,
+              consent: c,
+              clearFailure: true,
+            );
+          }),
     );
   }
 
@@ -793,6 +816,11 @@ class NotificationIngestionBloc
     var pushGranted = state.isPushPermissionGranted;
     if (event.enabled && _fcmService != null) {
       pushGranted = await _fcmService.bindAuthenticatedUser(event.userId);
+    }
+    if (event.voiceSoundboxEnabled != null) {
+      _fcmService?.updateSoundboxPolicy(
+        voiceSoundboxEnabled: event.voiceSoundboxEnabled,
+      );
     }
     res.fold(
       (f) => emit(
@@ -1034,22 +1062,85 @@ class NotificationIngestionBloc
     BankConnectionReconcileRequested event,
     Emitter<NotificationIngestionState> emit,
   ) async {
-    emit(state.copyWith(isLoading: true, clearFailure: true));
+    emit(
+      state.copyWith(
+        isLoading: true,
+        clearFailure: true,
+        clearInfoMessage: true,
+        clearWarningMessage: true,
+      ),
+    );
     final res = await _repository.reconcileBankConnection(
       userId: event.userId,
       connectionId: event.connectionId,
       sepayApiToken: event.sepayApiToken,
     );
     res.fold(
-      (f) => emit(state.copyWith(isLoading: false, failure: f)),
-      (count) => emit(
+      (f) => emit(
         state.copyWith(
           isLoading: false,
-          infoMessage:
-              'Đã đối soát bù từ máy chủ SePay ($count giao dịch mới).',
-          clearFailure: true,
+          failure: f,
+          clearInfoMessage: true,
+          clearWarningMessage: true,
         ),
       ),
+      (result) {
+        if (!result.ok) {
+          emit(
+            state.copyWith(
+              isLoading: false,
+              lastReconciliationResult: result,
+              failure: ValidationFailure(
+                message: (result.reason != null && result.reason!.isNotEmpty)
+                    ? result.reason!
+                    : 'Đối soát ngân hàng chưa thành công.',
+              ),
+              clearInfoMessage: true,
+              clearWarningMessage: true,
+            ),
+          );
+          return;
+        }
+        final invalidNote = result.invalidCount > 0
+            ? ' (${result.invalidCount} bản ghi lỗi bị bỏ qua)'
+            : '';
+        if (result.incomplete || result.hasMore) {
+          emit(
+            state.copyWith(
+              isLoading: false,
+              lastReconciliationResult: result,
+              warningMessage:
+                  'Đã đồng bộ một phần (${result.processedCount} GD mới$invalidNote; còn giao dịch chưa tải — bấm Tiếp tục đối soát để hoàn tất).',
+              clearInfoMessage: true,
+              clearFailure: true,
+            ),
+          );
+          return;
+        }
+        if (result.invalidCount > 0) {
+          emit(
+            state.copyWith(
+              isLoading: false,
+              lastReconciliationResult: result,
+              warningMessage:
+                  'Đã đối soát ${result.processedCount} GD mới, phát hiện ${result.invalidCount} bản ghi không hợp lệ bị bỏ qua.',
+              clearInfoMessage: true,
+              clearFailure: true,
+            ),
+          );
+          return;
+        }
+        emit(
+          state.copyWith(
+            isLoading: false,
+            lastReconciliationResult: result,
+            infoMessage:
+                'Đã đối soát bù từ máy chủ SePay (${result.processedCount} giao dịch mới).',
+            clearWarningMessage: true,
+            clearFailure: true,
+          ),
+        );
+      },
     );
   }
 
@@ -1114,8 +1205,12 @@ class NotificationIngestionBloc
     NotificationsSessionClearedOnLogout event,
     Emitter<NotificationIngestionState> emit,
   ) async {
+    final prevUid = state.consent?.ownerId.trim();
     await _cancelAllUserSubscriptions();
     await _fcmService?.unbindAndDeactivateOnLogout();
+    if (prevUid != null && prevUid.isNotEmpty) {
+      await _repository.resumePendingLocalDeletionCleanupIfAny(prevUid);
+    }
     emit(const NotificationIngestionState());
   }
 

@@ -240,6 +240,28 @@ class TransactionRemoteDataSource {
     required DateTime occurredAt,
     List<TransactionSplitLine> splitLines = const [],
   }) async {
+    if (amountMinor <= 0) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Số tiền giao dịch phải lớn hơn 0 ₫.',
+      );
+    }
+    if (kind == TransactionKind.transfer ||
+        kind == TransactionKind.creditCardPayment) {
+      if (targetWalletId == null || targetWalletId.trim().isEmpty) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Vui lòng chọn ví/tài khoản đích.',
+        );
+      }
+      if (targetWalletId == walletId) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Ví nguồn và ví đích không được trùng nhau.',
+        );
+      }
+    }
+
     final txRef = _txCol(userId).doc(operationId);
     final sourceWalletRef = _walletsCol(userId).doc(walletId);
     final targetWalletRef = targetWalletId != null
@@ -442,39 +464,57 @@ class TransactionRemoteDataSource {
         );
       }
 
-      tx.set(
-        txRef,
-        TransactionModel.toFirestoreMap(
-          id: operationId,
-          operationId: operationId,
-          ownerId: userId,
-          walletId: walletId,
-          targetWalletId: targetWalletId,
-          categoryId: categoryId,
-          categoryName: categoryName,
-          kind: kind,
-          direction: direction,
-          amountMinor: amountMinor,
-          merchant: merchant,
-          note: note,
-          occurredAt: occurredAt,
-          sourceKind: TransactionSourceKind.manual,
-          verification: TransactionVerification.userConfirmed,
-          verificationStatus: LedgerVerificationStatuses.userConfirmed,
-          crossSourceFingerprint: fingerprint,
-          isVehicleMaintenanceHint:
-              inferred.isVehicleMaintenance ||
-              splitLines.any((l) => l.categoryName.contains('Bảo dưỡng')),
-          splitLines: splitLines,
-          balanceAfterMinor: newSourceBal,
-          walletName: sourceName,
-          now: now,
-        ),
-      );
+      final txPayload = TransactionModel.toFirestoreMap(
+        id: operationId,
+        operationId: operationId,
+        ownerId: userId,
+        walletId: walletId,
+        targetWalletId: targetWalletId,
+        categoryId: categoryId,
+        categoryName: categoryName,
+        kind: kind,
+        direction: direction,
+        amountMinor: amountMinor,
+        merchant: merchant,
+        note: note,
+        occurredAt: occurredAt,
+        sourceKind: TransactionSourceKind.manual,
+        verification: TransactionVerification.userConfirmed,
+        verificationStatus: LedgerVerificationStatuses.userConfirmed,
+        crossSourceFingerprint: fingerprint,
+        isVehicleMaintenanceHint:
+            inferred.isVehicleMaintenance ||
+            splitLines.any((l) => l.categoryName.contains('Bảo dưỡng')),
+        splitLines: splitLines,
+        balanceAfterMinor: newSourceBal,
+        walletName: sourceName,
+        now: now,
+      )..['partialRefundTotalMinor'] = 0;
+      tx.set(txRef, txPayload);
     });
 
     final createdSnap = await txRef.get();
     return TransactionModel.fromFirestore(createdSnap);
+  }
+
+  static bool _isServerVerifiedImmutableBankTx(TransactionEntity tx) {
+    return tx.verification == TransactionVerification.verified ||
+        tx.verificationStatus?.toUpperCase() ==
+            LedgerVerificationStatuses.verified ||
+        tx.sourceKind == TransactionSourceKind.bankWebhook ||
+        tx.sourceKind == TransactionSourceKind.bankApi;
+  }
+
+  static Map<String, dynamic> _stripClientBlockedTxFields(
+    Map<String, dynamic> payload,
+  ) {
+    return payload
+      ..remove('ledgerApplied')
+      ..remove('observedBalanceMinor')
+      ..remove('externalTransactionId')
+      ..remove('referenceCode')
+      ..remove('sourceProvider')
+      ..remove('sourceEventKey');
   }
 
   Future<TransactionModel> reverseTransaction({
@@ -483,14 +523,23 @@ class TransactionRemoteDataSource {
     required String reason,
   }) async {
     final origRef = _txCol(userId).doc(transactionId);
-    final revId = 'rev_$transactionId';
-    final revRef = _txCol(userId).doc(revId);
+    final standardRevId = 'rev_$transactionId';
+    final adjRevId = 'adj_rev_$transactionId';
+    final standardRevRef = _txCol(userId).doc(standardRevId);
+    final adjRevRef = _txCol(userId).doc(adjRevId);
+    late String resolvedRevId;
 
     await _firestore.runTransaction((tx) async {
       final origSnap = await tx.get(origRef);
-      final existingRevSnap = await tx.get(revRef);
-      if (existingRevSnap.exists) {
+      final existingStdSnap = await tx.get(standardRevRef);
+      final existingAdjSnap = await tx.get(adjRevRef);
+      if (existingAdjSnap.exists) {
+        resolvedRevId = adjRevId;
+        return;
+      }
+      if (existingStdSnap.exists) {
         // Idempotent reversal guard (`FIX-007`): return existing reversal record cleanly.
+        resolvedRevId = standardRevId;
         return;
       }
       if (!origSnap.exists) {
@@ -513,6 +562,44 @@ class TransactionRemoteDataSource {
         );
       }
 
+      final isBankVerified = _isServerVerifiedImmutableBankTx(orig);
+      final trackedPartialRefund = origSnap.data()?['partialRefundTotalMinor'];
+      if (!isBankVerified && trackedPartialRefund is num) {
+        if (trackedPartialRefund.toInt() > 0) {
+          throw const AppException(
+            code: 'CONFLICT_FAILURE',
+            message:
+                'Giao dịch đã có bút toán hoàn tiền một phần — hãy tạo hoàn tiền phần còn lại thay vì đảo toàn bộ.',
+          );
+        }
+      } else {
+        // Check linked adjustments/partial refunds referencing orig.id inside tx
+        final linkedQuery = await _txCol(
+          userId,
+        ).where('reversalOfId', isEqualTo: transactionId).get();
+        for (final doc in linkedQuery.docs) {
+          final liveDoc = await tx.get(doc.reference);
+          if (!liveDoc.exists) continue;
+          final data = liveDoc.data();
+          if (data == null || data['verification'] == 'rejected') continue;
+          if (data['kind'] == TransactionKind.reversal.name) {
+            resolvedRevId = liveDoc.id;
+            return;
+          }
+          if (data['isRefund'] == true) {
+            throw const AppException(
+              code: 'CONFLICT_FAILURE',
+              message:
+                  'Giao dịch đã có bút toán hoàn tiền một phần — hãy tạo hoàn tiền phần còn lại thay vì đảo toàn bộ.',
+            );
+          }
+        }
+      }
+
+      final revId = isBankVerified ? adjRevId : standardRevId;
+      final revRef = isBankVerified ? adjRevRef : standardRevRef;
+      resolvedRevId = revId;
+
       final sourceRef = _walletsCol(userId).doc(orig.walletId);
       final sourceSnap = await tx.get(sourceRef);
       final sourceBal =
@@ -521,12 +608,13 @@ class TransactionRemoteDataSource {
           (sourceSnap.data()?['name'] as String?) ?? orig.walletName;
 
       DocumentReference<Map<String, dynamic>>? targetRef;
+      DocumentSnapshot<Map<String, dynamic>>? targetSnap;
       int? targetBal;
       String? targetName;
       var targetExists = false;
       if (orig.targetWalletId != null) {
         targetRef = _walletsCol(userId).doc(orig.targetWalletId);
-        final targetSnap = await tx.get(targetRef);
+        targetSnap = await tx.get(targetRef);
         targetExists = targetSnap.exists;
         targetBal = (targetSnap.data()?['balanceMinor'] as num?)?.toInt() ?? 0;
         targetName = targetSnap.data()?['name'] as String?;
@@ -534,7 +622,15 @@ class TransactionRemoteDataSource {
 
       final now = DateTime.now();
       final revTs = Timestamp.fromDate(now);
-      final srcAuditId = 'aud_rev_$transactionId';
+      final srcAuditId = isBankVerified
+          ? 'aud_adj_rev_$transactionId'
+          : 'aud_rev_$transactionId';
+      final auditSource = isBankVerified
+          ? 'manual_bank_adjustment'
+          : 'manual_reversal';
+      final auditVerifStatus = isBankVerified
+          ? LedgerVerificationStatuses.userConfirmed
+          : LedgerVerificationStatuses.reversed;
       late final int newSourceBal;
 
       if (orig.kind == TransactionKind.transfer ||
@@ -550,8 +646,8 @@ class TransactionRemoteDataSource {
           newBalanceMinor: newSourceBal,
           createdAt: now,
           actorId: userId,
-          source: 'manual_reversal',
-          verificationStatus: LedgerVerificationStatuses.reversed,
+          source: auditSource,
+          verificationStatus: auditVerifStatus,
           walletName: sourceName,
           kind: TransactionKind.reversal.name,
         );
@@ -578,7 +674,9 @@ class TransactionRemoteDataSource {
 
         if (targetRef != null && targetBal != null) {
           final newTargetBal = targetBal - orig.amountMinor;
-          final dstAuditId = 'aud_rev_${transactionId}_dst';
+          final dstAuditId = isBankVerified
+              ? 'aud_adj_rev_${transactionId}_dst'
+              : 'aud_rev_${transactionId}_dst';
           final dstAuditRes = LedgerIntegrityEngine.buildAndValidateAudit(
             auditId: dstAuditId,
             operationId: revId,
@@ -589,8 +687,8 @@ class TransactionRemoteDataSource {
             newBalanceMinor: newTargetBal,
             createdAt: now,
             actorId: userId,
-            source: 'manual_reversal',
-            verificationStatus: LedgerVerificationStatuses.reversed,
+            source: auditSource,
+            verificationStatus: auditVerifStatus,
             walletName: targetName,
             kind: TransactionKind.reversal.name,
           );
@@ -629,8 +727,8 @@ class TransactionRemoteDataSource {
           newBalanceMinor: newSourceBal,
           createdAt: now,
           actorId: userId,
-          source: 'manual_reversal',
-          verificationStatus: LedgerVerificationStatuses.reversed,
+          source: auditSource,
+          verificationStatus: auditVerifStatus,
           walletName: sourceName,
           kind: TransactionKind.reversal.name,
         );
@@ -656,13 +754,16 @@ class TransactionRemoteDataSource {
       }
 
       final revDirection = orig.direction == 'debit' ? 'credit' : 'debit';
-      tx.update(origRef, {
-        'reversedById': revId,
-        'verificationStatus': LedgerVerificationStatuses.reversed,
-        'updatedAt': revTs,
-      });
-      tx.set(
-        revRef,
+      // SEC-01 / FIN-01: Immutable bank-verified transactions MUST NEVER be updated by client;
+      // preserve original provenance untouched and record only the compensating adjustment doc.
+      if (!isBankVerified) {
+        tx.update(origRef, {
+          'reversedById': revId,
+          'verificationStatus': LedgerVerificationStatuses.reversed,
+          'updatedAt': revTs,
+        });
+      }
+      final revPayload = _stripClientBlockedTxFields(
         TransactionModel.toFirestoreMap(
           id: revId,
           operationId: revId,
@@ -674,8 +775,14 @@ class TransactionRemoteDataSource {
           kind: TransactionKind.reversal,
           direction: revDirection,
           amountMinor: orig.amountMinor,
-          merchant: '[Đảo bút toán] ${orig.merchant}',
-          note: reason,
+          merchant: isBankVerified
+              ? '[Điều chỉnh đối ứng] ${orig.merchant}'
+              : '[Đảo bút toán] ${orig.merchant}',
+          note: reason.trim().isEmpty
+              ? (isBankVerified
+                    ? 'Bút toán điều chỉnh đối ứng cho giao dịch ngân hàng đã xác thực ${orig.id}'
+                    : 'Đảo bút toán giao dịch ${orig.id}')
+              : reason,
           occurredAt: now,
           sourceKind: TransactionSourceKind.manual,
           verification: TransactionVerification.userConfirmed,
@@ -687,10 +794,216 @@ class TransactionRemoteDataSource {
           now: now,
         ),
       );
+      tx.set(revRef, revPayload);
     });
 
-    final revSnap = await revRef.get();
+    final revSnap = await _txCol(userId).doc(resolvedRevId).get();
     return TransactionModel.fromFirestore(revSnap);
+  }
+
+  /// Creates an idempotent partial refund / adjustment referencing [originalTransactionId]
+  /// (`refund_<originalId>_<operationId>`) without mutating an immutable bank-verified original.
+  Future<TransactionModel> createPartialRefundAdjustment({
+    required String userId,
+    required String originalTransactionId,
+    required int refundAmountMinor,
+    required String reason,
+    String? operationId,
+  }) async {
+    if (refundAmountMinor <= 0) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Số tiền hoàn một phần phải lớn hơn 0 ₫.',
+      );
+    }
+    final cleanOrigId = originalTransactionId.trim();
+    if (cleanOrigId.isEmpty) {
+      throw const AppException(
+        code: 'VALIDATION_FAILURE',
+        message: 'Thiếu mã giao dịch gốc để tạo hoàn tiền.',
+      );
+    }
+    final cleanOpId = (operationId != null && operationId.trim().isNotEmpty)
+        ? operationId.trim()
+        : _uuid.v4();
+    final refundId = 'refund_${cleanOrigId}_$cleanOpId';
+    final origRef = _txCol(userId).doc(cleanOrigId);
+    final refundRef = _txCol(userId).doc(refundId);
+    final stdRevRef = _txCol(userId).doc('rev_$cleanOrigId');
+    final adjRevRef = _txCol(userId).doc('adj_rev_$cleanOrigId');
+
+    await _firestore.runTransaction((tx) async {
+      final existingRefundSnap = await tx.get(refundRef);
+      if (existingRefundSnap.exists) {
+        return;
+      }
+      final origSnap = await tx.get(origRef);
+      if (!origSnap.exists) {
+        throw const AppException(
+          code: 'NOT_FOUND',
+          message: 'Không tìm thấy giao dịch gốc.',
+        );
+      }
+      final stdRevSnap = await tx.get(stdRevRef);
+      final adjRevSnap = await tx.get(adjRevRef);
+      if (stdRevSnap.exists || adjRevSnap.exists) {
+        throw const AppException(
+          code: 'CONFLICT_FAILURE',
+          message: 'Giao dịch gốc đã được hoàn tác toàn bộ trước đó.',
+        );
+      }
+
+      final orig = TransactionModel.fromFirestore(origSnap).entity;
+      if (orig.isReversed || orig.kind == TransactionKind.reversal) {
+        throw const AppException(
+          code: 'CONFLICT_FAILURE',
+          message: 'Giao dịch gốc đã được đảo bút toán hoặc là bút toán đảo.',
+        );
+      }
+      if (!orig.isConfirmedInLedger) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Chỉ tạo hoàn tiền cho giao dịch đã xác nhận ghi sổ.',
+        );
+      }
+      if (orig.kind == TransactionKind.transfer ||
+          orig.kind == TransactionKind.creditCardPayment) {
+        throw const AppException(
+          code: 'VALIDATION_FAILURE',
+          message: 'Không áp dụng hoàn tiền một phần cho chuyển khoản nội bộ.',
+        );
+      }
+
+      final isBankVerified = _isServerVerifiedImmutableBankTx(orig);
+      final trackedPartialRefund = origSnap.data()?['partialRefundTotalMinor'];
+      var refundedSoFar = 0;
+      if (!isBankVerified && trackedPartialRefund is num) {
+        refundedSoFar = trackedPartialRefund.toInt();
+      } else {
+        final priorLinkedQuery = await _txCol(
+          userId,
+        ).where('reversalOfId', isEqualTo: cleanOrigId).get();
+        for (final doc in priorLinkedQuery.docs) {
+          if (doc.id == refundId) continue;
+          final liveDoc = await tx.get(doc.reference);
+          if (!liveDoc.exists) continue;
+          final data = liveDoc.data();
+          if (data == null || data['verification'] == 'rejected') continue;
+          if (data['kind'] == TransactionKind.reversal.name) {
+            throw const AppException(
+              code: 'CONFLICT_FAILURE',
+              message: 'Giao dịch gốc đã được hoàn tác toàn bộ trước đó.',
+            );
+          }
+          final amt = (data['amountMinor'] as num?)?.toInt() ?? 0;
+          if (amt > 0) {
+            refundedSoFar += amt;
+          }
+        }
+      }
+
+      if (refundedSoFar + refundAmountMinor > orig.amountMinor) {
+        throw AppException(
+          code: 'VALIDATION_FAILURE',
+          message:
+              'Tổng hoàn tiền (${refundedSoFar + refundAmountMinor}) vượt quá số tiền gốc (${orig.amountMinor}).',
+        );
+      }
+
+      final sourceRef = _walletsCol(userId).doc(orig.walletId);
+      final sourceSnap = await tx.get(sourceRef);
+      final sourceBal =
+          (sourceSnap.data()?['balanceMinor'] as num?)?.toInt() ?? 0;
+      final sourceName =
+          (sourceSnap.data()?['name'] as String?) ?? orig.walletName;
+
+      final refundDirection = orig.direction == 'debit' ? 'credit' : 'debit';
+      final refundDelta = refundDirection == 'credit'
+          ? refundAmountMinor
+          : -refundAmountMinor;
+      final newSourceBal = sourceBal + refundDelta;
+      final now = DateTime.now();
+      final tsNow = Timestamp.fromDate(now);
+      final auditId = 'aud_$refundId';
+      final refundKind = refundDirection == 'credit'
+          ? TransactionKind.income
+          : TransactionKind.expense;
+
+      final auditRes = LedgerIntegrityEngine.buildAndValidateAudit(
+        auditId: auditId,
+        operationId: refundId,
+        transactionId: refundId,
+        walletId: orig.walletId,
+        previousBalanceMinor: sourceBal,
+        deltaAmountMinor: refundDelta,
+        newBalanceMinor: newSourceBal,
+        createdAt: now,
+        actorId: userId,
+        source: 'manual_partial_refund',
+        verificationStatus: LedgerVerificationStatuses.userConfirmed,
+        walletName: sourceName,
+        kind: refundKind.name,
+      );
+      if (auditRes is Err<LedgerAuditRecord>) {
+        throw AppException(
+          code: auditRes.failure.code,
+          message: auditRes.failure.message,
+        );
+      }
+
+      if (sourceSnap.exists) {
+        tx.update(sourceRef, {
+          'balanceMinor': newSourceBal,
+          'lastAuditId': auditId,
+          'updatedAt': tsNow,
+        });
+      }
+      tx.set(
+        _auditCol(userId).doc(auditId),
+        (auditRes as Success<LedgerAuditRecord>).value.toPayloadMap(
+          createdAtValue: tsNow,
+        ),
+      );
+
+      final refundPayload = _stripClientBlockedTxFields(
+        TransactionModel.toFirestoreMap(
+          id: refundId,
+          operationId: refundId,
+          ownerId: userId,
+          walletId: orig.walletId,
+          categoryId: orig.categoryId,
+          categoryName: 'Hoàn tiền',
+          kind: refundKind,
+          direction: refundDirection,
+          amountMinor: refundAmountMinor,
+          merchant: '[Hoàn tiền một phần] ${orig.merchant}',
+          note: reason.trim().isEmpty
+              ? 'Điều chỉnh hoàn một phần cho giao dịch ${orig.id}'
+              : reason,
+          occurredAt: now,
+          sourceKind: TransactionSourceKind.manual,
+          verification: TransactionVerification.userConfirmed,
+          verificationStatus: LedgerVerificationStatuses.userConfirmed,
+          crossSourceFingerprint:
+              'refund_${orig.crossSourceFingerprint}_$cleanOpId',
+          reversalOfId: orig.id,
+          isRefund: true,
+          balanceAfterMinor: newSourceBal,
+          walletName: sourceName,
+          now: now,
+        ),
+      );
+      if (!isBankVerified) {
+        tx.update(origRef, {
+          'partialRefundTotalMinor': refundedSoFar + refundAmountMinor,
+          'updatedAt': tsNow,
+        });
+      }
+      tx.set(refundRef, refundPayload);
+    });
+
+    final snap = await refundRef.get();
+    return TransactionModel.fromFirestore(snap);
   }
 
   Future<void> decideProvisionalTransaction({

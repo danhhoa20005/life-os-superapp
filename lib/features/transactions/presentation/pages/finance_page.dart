@@ -1112,6 +1112,13 @@ class _TransactionsTabView extends StatefulWidget {
   State<_TransactionsTabView> createState() => _TransactionsTabViewState();
 }
 
+bool _isBankVerifiedImmutableTx(TransactionEntity tx) {
+  return tx.verification == TransactionVerification.verified ||
+      tx.verificationStatus?.toUpperCase() == 'VERIFIED' ||
+      tx.sourceKind == TransactionSourceKind.bankWebhook ||
+      tx.sourceKind == TransactionSourceKind.bankApi;
+}
+
 class _TransactionsTabViewState extends State<_TransactionsTabView> {
   late final TextEditingController _searchCtrl;
   final LifeOsStableListRegistry _txEntranceRegistry = LifeOsStableListRegistry(
@@ -1163,6 +1170,15 @@ class _TransactionsTabViewState extends State<_TransactionsTabView> {
     final amountColor = isInternal
         ? c.secondary
         : (isCredit ? c.success : c.textPrimary);
+    final isBankVerifiedImmutable = _isBankVerifiedImmutableTx(tx);
+    final allTxs = context.read<TransactionListBloc>().state.allTransactions;
+    final hasCompensatingReversal = allTxs.any(
+      (other) =>
+          other.kind == TransactionKind.reversal &&
+          other.verification != TransactionVerification.rejected &&
+          other.reversalOfId == tx.id,
+    );
+    final isEffectivelyReversed = tx.isReversed || hasCompensatingReversal;
 
     var revealReferenceCode = false;
     await showModalBottomSheet<void>(
@@ -1305,11 +1321,17 @@ class _TransactionsTabViewState extends State<_TransactionsTabView> {
                         String statusLabel,
                         IconData statusIcon,
                         LifeOsAccentTone statusTone,
-                      ) = tx.isReversed
+                      ) = isEffectivelyReversed
                           ? (
-                              'reversed',
-                              'Đã hoàn tác',
-                              Icons.undo_rounded,
+                              hasCompensatingReversal && isBankVerifiedImmutable
+                                  ? 'adjusted'
+                                  : 'reversed',
+                              hasCompensatingReversal && isBankVerifiedImmutable
+                                  ? 'Đã điều chỉnh đối ứng'
+                                  : 'Đã hoàn tác',
+                              hasCompensatingReversal && isBankVerifiedImmutable
+                                  ? Icons.tune_rounded
+                                  : Icons.undo_rounded,
                               LifeOsAccentTone.amber,
                             )
                           : tx.hasPendingWrites
@@ -1450,27 +1472,47 @@ class _TransactionsTabViewState extends State<_TransactionsTabView> {
                         ),
                       ),
                       if (tx.isConfirmedInLedger &&
-                          !tx.isReversed &&
+                          !isEffectivelyReversed &&
                           tx.kind != TransactionKind.reversal) ...[
                         const SizedBox(width: 10),
                         Expanded(
                           child: FilledButton.tonalIcon(
-                            icon: const Icon(Icons.undo_rounded, size: 18),
-                            label: const Text('Hoàn tác'),
+                            icon: Icon(
+                              isBankVerifiedImmutable
+                                  ? Icons.tune_rounded
+                                  : Icons.undo_rounded,
+                              size: 18,
+                            ),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                isBankVerifiedImmutable
+                                    ? 'Tạo điều chỉnh'
+                                    : 'Hoàn tác',
+                              ),
+                            ),
                             onPressed: () async {
                               Navigator.of(sheetCtx).pop();
                               final ok = await showDestructiveConfirmDialog(
                                 context: context,
-                                title: 'Hoàn tác giao dịch này?',
-                                message:
-                                    'Số tiền sẽ được cộng trả lại vào ví của bạn.',
-                                confirmLabel: 'Hoàn tác',
+                                title: isBankVerifiedImmutable
+                                    ? 'Tạo bút toán điều chỉnh đối ứng?'
+                                    : 'Hoàn tác giao dịch này?',
+                                message: isBankVerifiedImmutable
+                                    ? 'Giao dịch ngân hàng đã xác thực không bị sửa đổi bản gốc; hệ thống sẽ tạo bút toán điều chỉnh đối ứng trong sổ cá nhân.'
+                                    : 'Số tiền sẽ được cộng trả lại vào ví của bạn.',
+                                confirmLabel: isBankVerifiedImmutable
+                                    ? 'Tạo điều chỉnh'
+                                    : 'Hoàn tác',
                               );
                               if (ok && context.mounted) {
                                 context.read<TransactionActionBloc>().add(
                                   TransactionReverseRequested(
                                     userId: widget.userId,
                                     transactionId: tx.id,
+                                    reason: isBankVerifiedImmutable
+                                        ? 'Điều chỉnh đối ứng giao dịch ngân hàng'
+                                        : 'Hoàn tác giao dịch trên ứng dụng',
                                   ),
                                 );
                               }
@@ -2117,11 +2159,21 @@ class _FinanceStatementsSlot extends StatelessWidget {
           );
         }
 
+        final reversedTargetIds = <String>{
+          for (final t in state.allTransactions)
+            if (t.kind == TransactionKind.reversal &&
+                t.verification != TransactionVerification.rejected &&
+                t.reversalOfId != null &&
+                t.reversalOfId!.isNotEmpty)
+              t.reversalOfId!,
+        };
+
         final statementRows = <Object>[];
         for (final entry in groupedByDay.entries) {
           var dayNetMinor = 0;
           for (final tx in entry.value) {
             if (tx.isReversed ||
+                reversedTargetIds.contains(tx.id) ||
                 tx.kind == TransactionKind.transfer ||
                 tx.kind == TransactionKind.creditCardPayment ||
                 tx.kind == TransactionKind.reversal) {
@@ -2188,9 +2240,12 @@ class _FinanceStatementsSlot extends StatelessWidget {
             final splitSummary = tx.splitLines.isNotEmpty
                 ? 'Tách khoản: ${tx.splitLines.map((l) => '${l.categoryName} (${obscureBalances ? '•••••• ₫' : VndAmount.format(l.amountMinor)})').join(' · ')}'
                 : null;
+            final isEffectivelyReversed =
+                tx.isReversed || reversedTargetIds.contains(tx.id);
+            final isBankVerifiedImmutable = _isBankVerifiedImmutableTx(tx);
             final canUndo =
                 tx.isConfirmedInLedger &&
-                !tx.isReversed &&
+                !isEffectivelyReversed &&
                 tx.kind != TransactionKind.reversal;
 
             final statementTile = ProFintechStatementTile(
@@ -2202,7 +2257,7 @@ class _FinanceStatementsSlot extends StatelessWidget {
               balanceAfterMinor: tx.balanceAfterMinor,
               isCredit: isCredit,
               isTransfer: isInternal,
-              isReversed: tx.isReversed,
+              isReversed: isEffectivelyReversed,
               isProvisional:
                   tx.verification == TransactionVerification.provisional,
               needsReview:
@@ -2247,13 +2302,17 @@ class _FinanceStatementsSlot extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
-                              Icons.undo_rounded,
+                              isBankVerifiedImmutable
+                                  ? Icons.tune_rounded
+                                  : Icons.undo_rounded,
                               color: c.warning,
                               size: 19,
                             ),
                             const SizedBox(width: 6),
                             Text(
-                              'Hoàn tác',
+                              isBankVerifiedImmutable
+                                  ? 'Điều chỉnh'
+                                  : 'Hoàn tác',
                               style: TextStyle(
                                 fontWeight: FontWeight.w800,
                                 color: c.warning,
@@ -2265,16 +2324,24 @@ class _FinanceStatementsSlot extends StatelessWidget {
                       confirmDismiss: (_) async {
                         final ok = await showDestructiveConfirmDialog(
                           context: context,
-                          title: 'Hoàn tác giao dịch này?',
-                          message:
-                              'Số tiền sẽ được cộng trả lại vào ví của bạn.',
-                          confirmLabel: 'Hoàn tác',
+                          title: isBankVerifiedImmutable
+                              ? 'Tạo bút toán điều chỉnh đối ứng?'
+                              : 'Hoàn tác giao dịch này?',
+                          message: isBankVerifiedImmutable
+                              ? 'Giao dịch ngân hàng đã xác thực không bị sửa đổi bản gốc; hệ thống sẽ tạo bút toán điều chỉnh đối ứng trong sổ cá nhân.'
+                              : 'Số tiền sẽ được cộng trả lại vào ví của bạn.',
+                          confirmLabel: isBankVerifiedImmutable
+                              ? 'Tạo điều chỉnh'
+                              : 'Hoàn tác',
                         );
                         if (ok && context.mounted) {
                           context.read<TransactionActionBloc>().add(
                             TransactionReverseRequested(
                               userId: userId,
                               transactionId: tx.id,
+                              reason: isBankVerifiedImmutable
+                                  ? 'Điều chỉnh đối ứng giao dịch ngân hàng'
+                                  : 'Hoàn tác giao dịch trên ứng dụng',
                             ),
                           );
                         }

@@ -34,12 +34,20 @@ typedef CloudFunctionsInvoker =
     );
 
 class NotificationsRemoteDataSource {
+  static const String _pendingLocalDeletionPrefix =
+      'lifeos_pending_local_deletion_v1__u_';
+
+  @visibleForTesting
+  static String pendingLocalDeletionMarkerKey(String userId) =>
+      '$_pendingLocalDeletionPrefix${userId.trim()}';
+
   final FirebaseFirestore _firestore;
   final FirebaseAuth _firebaseAuth;
   final AndroidNotificationBridge _bridge;
   final CloudFunctionsInvoker? _functionsInvokerOverride;
   final FinancialAiRepository? _financialAiRepository;
   final Future<void> Function(String userId)? _clearUserVaultOverride;
+  final NativeSecureVaultBridge? _vaultOverride;
   final bool _allowLocalEmulatorlessFallbackForTest;
 
   NotificationsRemoteDataSource({
@@ -49,6 +57,7 @@ class NotificationsRemoteDataSource {
     CloudFunctionsInvoker? functionsInvokerOverride,
     FinancialAiRepository? financialAiRepository,
     Future<void> Function(String userId)? clearUserVaultOverride,
+    NativeSecureVaultBridge? vaultOverride,
     @visibleForTesting bool allowLocalEmulatorlessFallbackForTest = true,
   }) : _firestore = firestore,
        _firebaseAuth = firebaseAuth,
@@ -56,8 +65,12 @@ class NotificationsRemoteDataSource {
        _functionsInvokerOverride = functionsInvokerOverride,
        _financialAiRepository = financialAiRepository,
        _clearUserVaultOverride = clearUserVaultOverride,
+       _vaultOverride = vaultOverride,
        _allowLocalEmulatorlessFallbackForTest =
            allowLocalEmulatorlessFallbackForTest;
+
+  NativeSecureVaultBridge get _vault =>
+      _vaultOverride ?? NativeSecureVaultBridge.instance;
 
   static bool get _isFlutterTestRuntime {
     if (kIsWeb) return false;
@@ -88,9 +101,20 @@ class NotificationsRemoteDataSource {
       await _clearUserVaultOverride(userId);
       return;
     }
-    await NativeSecureVaultBridge.instance.clearSecretsForUser(userId);
-    await SparkSafeFileStorageService.clearVaultForUser(userId);
-    await PersonalAlarmStore.instance.clearSessionOnSignOut();
+    await SparkSafeFileStorageService.clearVaultForUser(
+      userId,
+      vaultBridge: _vault,
+    );
+    final secretsCleared = await _vault.clearSecretsForUser(userId);
+    if (!secretsCleared) {
+      throw const AppException(
+        code: 'LOCAL_VAULT_CLEANUP_INCOMPLETE',
+        message: 'Chưa thể xóa hoàn toàn khóa bảo mật cục bộ trên thiết bị.',
+      );
+    }
+    if (PersonalAlarmStore.instance.activeUserId == userId) {
+      await PersonalAlarmStore.instance.clearSessionOnSignOut();
+    }
   }
 
   Future<Map<String, dynamic>> _invokeBackendFunction(
@@ -389,6 +413,9 @@ class NotificationsRemoteDataSource {
       description: (d['description'] as String?) ?? '',
       emvQrPayload: (d['emvQrPayload'] as String?) ?? '',
       status: status,
+      verificationSource: PaymentOrderVerificationSource.fromName(
+        d['verificationSource'] as String?,
+      ),
       matchedTransactionId: d['matchedTransactionId'] as String?,
       matchedTransactionIds: matchedIds,
       reviewReason: d['reviewReason'] as String?,
@@ -489,6 +516,7 @@ class NotificationsRemoteDataSource {
       'description': cleanDesc,
       'emvQrPayload': emvQr,
       'status': PaymentOrderStatus.pending.name,
+      'verificationSource': PaymentOrderVerificationSource.none.name,
       'createdAt': Timestamp.fromDate(now),
       'updatedAt': Timestamp.fromDate(now),
     });
@@ -504,6 +532,9 @@ class NotificationsRemoteDataSource {
     final now = DateTime.now();
     await _paymentOrdersCol(userId).doc(orderId).update({
       'status': status.name,
+      if (status == PaymentOrderStatus.paid ||
+          status == PaymentOrderStatus.partial)
+        'verificationSource': PaymentOrderVerificationSource.userConfirmed.name,
       if (status == PaymentOrderStatus.paid) 'paidAt': Timestamp.fromDate(now),
       'updatedAt': Timestamp.fromDate(now),
     });
@@ -965,6 +996,8 @@ class NotificationsRemoteDataSource {
                 effectiveIsAmbiguousRouting = false;
                 orderUpdatePayload = {
                   'status': PaymentOrderStatus.needsReview.name,
+                  'verificationSource':
+                      PaymentOrderVerificationSource.matchedByDevice.name,
                   'reviewReason': orderReviewReason,
                   'matchedTransactionIds': updatedMatchedIds,
                   'matchedTransactionId': txId,
@@ -1008,6 +1041,8 @@ class NotificationsRemoteDataSource {
                     shouldCommitLedger = false;
                     orderUpdatePayload = {
                       'status': PaymentOrderStatus.needsReview.name,
+                      'verificationSource':
+                          PaymentOrderVerificationSource.matchedByDevice.name,
                       'receivedAmountMinor': newReceivedTotal,
                       'receivedContributions': contributions,
                       'matchedTransactionIds': updatedMatchedIds,
@@ -1021,6 +1056,8 @@ class NotificationsRemoteDataSource {
                     shouldCommitLedger = true;
                     orderUpdatePayload = {
                       'status': PaymentOrderStatus.partial.name,
+                      'verificationSource':
+                          PaymentOrderVerificationSource.matchedByDevice.name,
                       'receivedAmountMinor': newReceivedTotal,
                       'receivedContributions': contributions,
                       'matchedTransactionIds': updatedMatchedIds,
@@ -1034,6 +1071,8 @@ class NotificationsRemoteDataSource {
                     shouldCommitLedger = true;
                     orderUpdatePayload = {
                       'status': PaymentOrderStatus.paid.name,
+                      'verificationSource':
+                          PaymentOrderVerificationSource.matchedByDevice.name,
                       'receivedAmountMinor': newReceivedTotal,
                       'receivedContributions': contributions,
                       'matchedTransactionIds': updatedMatchedIds,
@@ -1947,7 +1986,16 @@ class NotificationsRemoteDataSource {
       }
     }
 
-    // 3. Invoke authoritative server-side Cloud Function `deleteUserAccountData`
+    // 3. Persist durable local deletion marker BEFORE invoking server deletion
+    //    so interrupted cleanup after server-side Auth deletion can always resume
+    //    on next startup / sign-out (`DEL-05`).
+    final deletionMarkerKey = pendingLocalDeletionMarkerKey(userId);
+    await _vault.writeSecret(
+      key: deletionMarkerKey,
+      value: DateTime.now().toIso8601String(),
+    );
+
+    // 4. Invoke authoritative server-side Cloud Function `deleteUserAccountData`
     //    with safe retry (2 attempts). Server is the SOLE deleter of cloud
     //    Firestore data & family memberships — client NEVER recreates `users/{uid}`
     //    or performs a second cloud wipe after the callable succeeds.
@@ -1986,6 +2034,9 @@ class NotificationsRemoteDataSource {
           resp['ok'] != true ||
           resp['verifiedClean'] == false ||
           (resp['status'] != null && resp['status'] != 'completed')) {
+        if (resp != null && resp['ok'] == false) {
+          await _vault.deleteSecret(deletionMarkerKey);
+        }
         throw AppException(
           code: 'SERVER_ACCOUNT_DELETION_FAILED',
           message:
@@ -2008,27 +2059,11 @@ class NotificationsRemoteDataSource {
       );
     }
 
-    // 4. Purge ONLY local device queues, user-scoped vault secrets, alarms,
-    //    widgets, outbox session state & behavior prefs after cloud confirmation.
-    await _bridge.clearAllQueuedNotifications();
-    await _bridge.syncConsentConfig(
-      enabled: false,
-      allowedPackages: const [],
-      voiceSoundboxEnabled: false,
-    );
-    await _clearUserScopedLocalVault(userId);
-    if (sl.isRegistered<OfflineOutboxService>()) {
-      await sl<OfflineOutboxService>().clearSessionOnSignOut();
-    }
-    await NativeAlarmSchedulerBridge.instance.clearAllAlarms();
-    if (sl.isRegistered<NativeHomeWidgetBridge>()) {
-      await sl<NativeHomeWidgetBridge>().clearWidgetsOnSignOut();
-    } else {
-      await NativeHomeWidgetBridge().clearWidgetsOnSignOut();
-    }
-    UserBehaviorPrefs.clearSessionOnSignOut();
+    // 5. Purge local device queues, user-scoped vault secrets, alarms,
+    //    widgets, outbox & behavior prefs after cloud confirmation, then clear marker.
+    await _completeLocalDeletionCleanup(userId);
 
-    // 5. Terminate Firebase Auth session cleanly after server/local cleanup.
+    // 6. Terminate Firebase Auth session cleanly after server/local cleanup.
     if (backendResponse?['authDeleted'] == true) {
       try {
         await _firebaseAuth.signOut();
@@ -2068,6 +2103,96 @@ class NotificationsRemoteDataSource {
         }
       }
     }
+  }
+
+  Future<void> _completeLocalDeletionCleanup(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+
+    await _bridge.clearAllQueuedNotifications();
+    await _bridge.syncConsentConfig(
+      enabled: false,
+      allowedPackages: const [],
+      voiceSoundboxEnabled: false,
+    );
+
+    // Cancel ONLY this user's scheduled OS alarms while keeping any other user's alarms intact.
+    final userAlarmPrefix = PersonalAlarmStore.osAlarmPrefixForUser(cleanUid);
+    final storedAlarms = await PersonalAlarmStore.instance.loadAlarms(
+      userId: cleanUid,
+    );
+    final scheduledAlarms = await NativeAlarmSchedulerBridge.instance
+        .listScheduledAlarms();
+    final hasOtherUserAlarms = scheduledAlarms.any(
+      (a) =>
+          a.eventId.startsWith('palarm_') &&
+          !a.eventId.startsWith(userAlarmPrefix),
+    );
+    for (final alarm in storedAlarms) {
+      await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+        PersonalAlarmStore.osAlarmIdFor(cleanUid, alarm.id),
+      );
+    }
+    for (final scheduled in scheduledAlarms) {
+      if (scheduled.eventId.startsWith(userAlarmPrefix)) {
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(
+          scheduled.eventId,
+        );
+      }
+    }
+    if (!hasOtherUserAlarms &&
+        (PersonalAlarmStore.instance.activeUserId == null ||
+            PersonalAlarmStore.instance.activeUserId == cleanUid)) {
+      await NativeAlarmSchedulerBridge.instance.clearAllAlarms();
+    }
+    if (PersonalAlarmStore.instance.activeUserId == cleanUid) {
+      if (hasOtherUserAlarms) {
+        PersonalAlarmStore.instance.setActiveUserId(null);
+        // Enqueue a public FIFO read so `setActiveUserId(null)` drains before vault erasure.
+        await PersonalAlarmStore.instance.loadAlarms(userId: cleanUid);
+      } else {
+        await PersonalAlarmStore.instance.clearSessionOnSignOut();
+      }
+    }
+
+    // Clear user-scoped outbox queue & session if active.
+    if (sl.isRegistered<OfflineOutboxService>()) {
+      final outbox = sl<OfflineOutboxService>();
+      if (outbox.activeUserId == cleanUid) {
+        await outbox.clearSessionOnSignOut();
+      }
+    }
+    await _vault.deleteSecret(OfflineOutboxService.storageKeyForUser(cleanUid));
+    await _vault.deleteSecret('offline_outbox_last_sync__u_$cleanUid');
+
+    // Clear widgets & behavior prefs only when unbound or bound to deleted user.
+    if (UserBehaviorPrefs.activeUserId == null ||
+        UserBehaviorPrefs.activeUserId == cleanUid) {
+      if (sl.isRegistered<NativeHomeWidgetBridge>()) {
+        await sl<NativeHomeWidgetBridge>().clearWidgetsOnSignOut();
+      } else {
+        await NativeHomeWidgetBridge().clearWidgetsOnSignOut();
+      }
+      UserBehaviorPrefs.clearSessionOnSignOut();
+    }
+
+    await _clearUserScopedLocalVault(cleanUid);
+    await _vault.deleteSecret(pendingLocalDeletionMarkerKey(cleanUid));
+  }
+
+  /// Finishes interrupted local vault/alarm/outbox cleanup for [userId] on app startup
+  /// or sign-out even when Firebase Auth session no longer exists (`DEL-05`).
+  Future<bool> resumePendingLocalDeletionCleanupIfAny(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+    final marker = await _vault.readSecret(
+      pendingLocalDeletionMarkerKey(cleanUid),
+    );
+    if (marker == null || marker.trim().isEmpty) {
+      return false;
+    }
+    await _completeLocalDeletionCleanup(cleanUid);
+    return true;
   }
 
   /// Pure local-test fallback ONLY used in emulatorless `flutter test` runs
@@ -2376,7 +2501,7 @@ class NotificationsRemoteDataSource {
     }
   }
 
-  Future<int> reconcileBankConnection({
+  Future<BankReconciliationResult> reconcileBankConnection({
     required String userId,
     required String connectionId,
     required String sepayApiToken,
@@ -2385,7 +2510,7 @@ class NotificationsRemoteDataSource {
       'connectionId': connectionId,
       'sepayApiToken': sepayApiToken.trim(),
     });
-    return (resp['processedCount'] as num?)?.toInt() ?? 0;
+    return BankReconciliationResult.fromMap(resp);
   }
 
   /// Phase 4 Migration (Section 14): Purges any legacy `users/{uid}/consents/sepay_api` plaintext token
@@ -2795,18 +2920,18 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
   }
 
   @override
-  Future<Result<int>> reconcileBankConnection({
+  Future<Result<BankReconciliationResult>> reconcileBankConnection({
     required String userId,
     required String connectionId,
     required String sepayApiToken,
   }) async {
     try {
-      final count = await _remoteDataSource.reconcileBankConnection(
+      final result = await _remoteDataSource.reconcileBankConnection(
         userId: userId,
         connectionId: connectionId,
         sepayApiToken: sepayApiToken,
       );
-      return Success(count);
+      return Success(result);
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }
@@ -3092,6 +3217,19 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
     try {
       await _remoteDataSource.deleteAccountAndPersonalData(userId);
       return const Success(null);
+    } catch (e) {
+      return Err(ErrorMapper.map(e));
+    }
+  }
+
+  @override
+  Future<Result<bool>> resumePendingLocalDeletionCleanupIfAny(
+    String userId,
+  ) async {
+    try {
+      final resumed = await _remoteDataSource
+          .resumePendingLocalDeletionCleanupIfAny(userId);
+      return Success(resumed);
     } catch (e) {
       return Err(ErrorMapper.map(e));
     }

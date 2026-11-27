@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 
+import '../utils/vnd_amount.dart';
+
 /// Top-level Firebase Cloud Messaging background handler (required by FlutterFire when app is backgrounded/terminated).
 /// Note: Server-side Cloud Functions (`sepayWebhook` -> `processSePayInboxWorker`) ALREADY persist
 /// the canonical transaction in Firestore independently of the device!
@@ -26,6 +28,9 @@ class IncomingBankingPushPayload {
   final String body;
   final bool openedFromSystemTray;
   final String? targetUid;
+  final String privacyMode;
+  final int? amountMinor;
+  final String? bankName;
 
   const IncomingBankingPushPayload({
     required this.notificationId,
@@ -38,7 +43,15 @@ class IncomingBankingPushPayload {
     required this.body,
     required this.openedFromSystemTray,
     this.targetUid,
+    this.privacyMode = 'standard',
+    this.amountMinor,
+    this.bankName,
   });
+
+  bool get isNeutralPrivacy => privacyMode.trim().toLowerCase() == 'neutral';
+
+  bool get requiresLedgerRefresh =>
+      isNeutralPrivacy || transactionId.trim().isEmpty;
 }
 
 abstract interface class FcmPlatformDriver {
@@ -66,14 +79,56 @@ class FirebaseFcmPlatformDriver implements FcmPlatformDriver {
     String? notificationBody,
     required bool openedFromSystemTray,
   }) {
-    if (d['type'] != 'bank_transaction' &&
-        (d['transactionId'] ?? '').toString().isEmpty) {
+    final rawType = (d['type'] ?? '').toString().trim();
+    final rawPrivacy = (d['privacyMode'] ?? 'standard')
+        .toString()
+        .trim()
+        .toLowerCase();
+    final privacyMode = rawPrivacy.isEmpty ? 'standard' : rawPrivacy;
+    final isNeutral = privacyMode == 'neutral';
+    final txId = (d['transactionId'] ?? '').toString().trim();
+
+    if (rawType != 'bank_transaction' &&
+        rawType != 'bank_sync' &&
+        !isNeutral &&
+        txId.isEmpty) {
       return null;
     }
-    final txId = (d['transactionId'] ?? '').toString();
-    final notifId = (d['notificationId'] ?? messageId ?? 'push_$txId')
-        .toString();
+
     final rawTargetUid = (d['targetUid'] ?? d['ownerId'])?.toString().trim();
+    final notifId =
+        (d['notificationId'] ??
+                messageId ??
+                (txId.isNotEmpty
+                    ? 'push_$txId'
+                    : 'push_sync_${rawTargetUid ?? 'anon'}'))
+            .toString();
+
+    int? parsedAmount;
+    if (!isNeutral) {
+      final rawAmt = d['amountMinor'];
+      final intVal = rawAmt is num
+          ? rawAmt.toInt()
+          : int.tryParse((rawAmt ?? '').toString().trim());
+      if (intVal != null && intVal > 0) {
+        parsedAmount = intVal;
+      }
+    }
+
+    final resolvedTitle =
+        (notificationTitle != null && notificationTitle.trim().isNotEmpty)
+        ? notificationTitle
+        : (isNeutral
+              ? 'Life OS — Biến động tài khoản mới'
+              : 'Life OS — Biến động ngân hàng');
+    final resolvedBody =
+        (notificationBody != null && notificationBody.trim().isNotEmpty)
+        ? notificationBody
+        : (isNeutral
+              ? 'Mở ứng dụng để đồng bộ và xem chi tiết giao dịch.'
+              : '');
+    final rawBankName = (d['bankName'] ?? d['bankCode'])?.toString().trim();
+
     return IncomingBankingPushPayload(
       notificationId: notifId,
       transactionId: txId,
@@ -81,12 +136,17 @@ class FirebaseFcmPlatformDriver implements FcmPlatformDriver {
       connectionId: (d['connectionId'] ?? '').toString(),
       direction: (d['direction'] ?? 'credit').toString(),
       verificationStatus: (d['verificationStatus'] ?? 'VERIFIED').toString(),
-      title: notificationTitle ?? 'Life OS — Biến động ngân hàng',
-      body: notificationBody ?? '',
+      title: resolvedTitle,
+      body: resolvedBody,
       openedFromSystemTray: openedFromSystemTray,
       targetUid: (rawTargetUid == null || rawTargetUid.isEmpty)
           ? null
           : rawTargetUid,
+      privacyMode: privacyMode,
+      amountMinor: parsedAmount,
+      bankName: (rawBankName == null || rawBankName.isEmpty)
+          ? null
+          : rawBankName,
     );
   }
 
@@ -190,10 +250,19 @@ class FirebaseFcmPlatformDriver implements FcmPlatformDriver {
 class FcmBankingMessagingService {
   final FirebaseFirestore _firestore;
   final FcmPlatformDriver _driver;
+  final Future<void> Function(String message)? _speakSoundbox;
+  final FutureOr<void> Function(
+    String userId,
+    IncomingBankingPushPayload payload,
+  )?
+  _onLedgerRefreshRequested;
 
   String? _activeUserId;
   String? _activeDeviceId;
   int _sessionGeneration = 0;
+  bool _voiceSoundboxEnabled = false;
+  bool _isDeviceLocked = false;
+  bool _hasVerifiedForegroundConsent = false;
   StreamSubscription<String>? _registeredSub;
   StreamSubscription<IncomingBankingPushPayload>? _foregroundSub;
   StreamSubscription<IncomingBankingPushPayload>? _openedSub;
@@ -203,23 +272,122 @@ class FcmBankingMessagingService {
       StreamController<IncomingBankingPushPayload>.broadcast();
   final StreamController<IncomingBankingPushPayload> _deepLinkEventsCtrl =
       StreamController<IncomingBankingPushPayload>.broadcast();
+  final StreamController<String> _ledgerRefreshCtrl =
+      StreamController<String>.broadcast();
 
   IncomingBankingPushPayload? _pendingColdStartDeepLink;
 
   FcmBankingMessagingService({
     required FirebaseFirestore firestore,
     FcmPlatformDriver? driver,
+    Future<void> Function(String message)? speakSoundbox,
+    FutureOr<void> Function(String userId, IncomingBankingPushPayload payload)?
+    onLedgerRefreshRequested,
   }) : _firestore = firestore,
-       _driver = driver ?? const FirebaseFcmPlatformDriver();
+       _driver = driver ?? const FirebaseFcmPlatformDriver(),
+       _speakSoundbox = speakSoundbox,
+       _onLedgerRefreshRequested = onLedgerRefreshRequested;
 
   @visibleForTesting
   int get sessionGeneration => _sessionGeneration;
+
+  @visibleForTesting
+  String? get activeUserId => _activeUserId;
 
   Stream<IncomingBankingPushPayload> get foregroundNotifications =>
       _foregroundEventsCtrl.stream;
 
   Stream<IncomingBankingPushPayload> get deepLinkRequests =>
       _deepLinkEventsCtrl.stream;
+
+  Stream<String> get ledgerRefreshRequests => _ledgerRefreshCtrl.stream;
+
+  void updateSoundboxPolicy({
+    bool? voiceSoundboxEnabled,
+    bool? isDeviceLocked,
+    bool? hasVerifiedForegroundConsent,
+  }) {
+    if (voiceSoundboxEnabled != null) {
+      _voiceSoundboxEnabled = voiceSoundboxEnabled;
+    }
+    if (isDeviceLocked != null) {
+      _isDeviceLocked = isDeviceLocked;
+    }
+    if (hasVerifiedForegroundConsent != null) {
+      _hasVerifiedForegroundConsent = hasVerifiedForegroundConsent;
+    }
+  }
+
+  /// Guards Soundbox TTS announcements (`BANK-08`):
+  /// NEVER speaks amounts if `activeUserId` is null/empty, session generation
+  /// mismatched, `targetUid` mismatched, device is locked, or `privacyMode == 'neutral'`
+  /// lacks verified foreground consent (or no positive verified amount is known).
+  Future<bool> maybeSpeakBankingPushAnnouncement({
+    required IncomingBankingPushPayload payload,
+    required int expectedSessionGeneration,
+    required bool voiceSoundboxEnabled,
+    bool hasVerifiedForegroundConsent = false,
+    bool isDeviceLocked = false,
+    int? verifiedLedgerAmountMinor,
+    Future<void> Function(String message)? speakerOverride,
+  }) async {
+    final activeUid = _activeUserId?.trim();
+    if (activeUid == null || activeUid.isEmpty) {
+      return false;
+    }
+    if (expectedSessionGeneration != _sessionGeneration) {
+      return false;
+    }
+    final target = payload.targetUid?.trim();
+    if (payload.targetUid != null && target != activeUid) {
+      return false;
+    }
+    if (payload.isNeutralPrivacy && (target == null || target.isEmpty)) {
+      return false;
+    }
+    if (!voiceSoundboxEnabled || isDeviceLocked) {
+      return false;
+    }
+    if (payload.isNeutralPrivacy && !hasVerifiedForegroundConsent) {
+      return false;
+    }
+
+    final amountToSpeak = payload.isNeutralPrivacy
+        ? verifiedLedgerAmountMinor
+        : (verifiedLedgerAmountMinor ?? payload.amountMinor);
+    if (amountToSpeak == null || amountToSpeak <= 0) {
+      return false;
+    }
+
+    final speaker = speakerOverride ?? _speakSoundbox;
+    if (speaker == null) {
+      return false;
+    }
+
+    final directionPrefix = payload.direction == 'debit' ? 'Đã chi' : 'Đã nhận';
+    final bankSuffix =
+        (payload.bankName != null && payload.bankName!.trim().isNotEmpty)
+        ? ' tại ${payload.bankName!.trim()}'
+        : '';
+    await speaker(
+      '$directionPrefix ${VndAmount.format(amountToSpeak)}$bankSuffix',
+    );
+    return true;
+  }
+
+  void _triggerLedgerRefresh(
+    String userId,
+    IncomingBankingPushPayload payload,
+  ) {
+    if (_activeUserId != userId) return;
+    if (!_ledgerRefreshCtrl.isClosed) {
+      _ledgerRefreshCtrl.add(userId);
+    }
+    final cb = _onLedgerRefreshRequested;
+    if (cb != null) {
+      unawaited(Future<void>.sync(() => cb(userId, payload)));
+    }
+  }
 
   IncomingBankingPushPayload? consumePendingColdStartDeepLink() {
     final pending = _pendingColdStartDeepLink;
@@ -294,7 +462,21 @@ class FcmBankingMessagingService {
         return;
       }
       _seenForegroundNotificationIds.add(payload.notificationId);
+      if (payload.requiresLedgerRefresh) {
+        _triggerLedgerRefresh(userId, payload);
+      }
       _foregroundEventsCtrl.add(payload);
+      if (_speakSoundbox != null) {
+        unawaited(
+          maybeSpeakBankingPushAnnouncement(
+            payload: payload,
+            expectedSessionGeneration: bindGeneration,
+            voiceSoundboxEnabled: _voiceSoundboxEnabled,
+            hasVerifiedForegroundConsent: _hasVerifiedForegroundConsent,
+            isDeviceLocked: _isDeviceLocked,
+          ),
+        );
+      }
     });
 
     await _openedSub?.cancel();
@@ -306,6 +488,9 @@ class FcmBankingMessagingService {
         return;
       }
       if (!_isAudienceMatch(payload, userId)) return;
+      if (payload.requiresLedgerRefresh) {
+        _triggerLedgerRefresh(userId, payload);
+      }
       _deepLinkEventsCtrl.add(payload);
     });
 
@@ -314,6 +499,9 @@ class FcmBankingMessagingService {
         _sessionGeneration == bindGeneration &&
         _activeUserId == userId &&
         _isAudienceMatch(coldStart, userId)) {
+      if (coldStart.requiresLedgerRefresh) {
+        _triggerLedgerRefresh(userId, coldStart);
+      }
       _pendingColdStartDeepLink = coldStart;
       _deepLinkEventsCtrl.add(coldStart);
     }
@@ -360,6 +548,9 @@ class FcmBankingMessagingService {
     final prevDev = _activeDeviceId;
     _pendingColdStartDeepLink = null;
     _seenForegroundNotificationIds.clear();
+    _voiceSoundboxEnabled = false;
+    _hasVerifiedForegroundConsent = false;
+    _isDeviceLocked = false;
 
     await _registeredSub?.cancel();
     await _foregroundSub?.cancel();

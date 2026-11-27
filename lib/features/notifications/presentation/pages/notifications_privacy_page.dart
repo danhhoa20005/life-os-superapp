@@ -502,6 +502,35 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
     };
   }
 
+  static SemanticStatusKind _verificationSourceBadgeKind(
+    PaymentOrderVerificationSource source,
+  ) {
+    return switch (source) {
+      PaymentOrderVerificationSource.verifiedByProvider =>
+        SemanticStatusKind.success,
+      PaymentOrderVerificationSource.matchedByDevice => SemanticStatusKind.info,
+      PaymentOrderVerificationSource.userConfirmed =>
+        SemanticStatusKind.warning,
+      PaymentOrderVerificationSource.none => SemanticStatusKind.provisional,
+    };
+  }
+
+  Future<void> _showReconcileTokenDialog({
+    required BuildContext context,
+    required String userId,
+    required BankConnectionEntity conn,
+  }) async {
+    final bloc = context.read<NotificationIngestionBloc>();
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _SePayReconcileTokenDialog(
+        userId: userId,
+        connection: conn,
+        bloc: bloc,
+      ),
+    );
+  }
+
   static SemanticStatusKind _bankConnectionBadgeKind(
     BankConnectionEntity conn,
   ) {
@@ -563,9 +592,21 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                           ],
                         ),
                       ),
-                      SemanticStatusBadge(
-                        kind: _paymentOrderBadgeKind(order.status),
-                        label: order.status.displayLabel,
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          SemanticStatusBadge(
+                            kind: _paymentOrderBadgeKind(order.status),
+                            label: order.status.displayLabel,
+                          ),
+                          SemanticStatusBadge(
+                            kind: _verificationSourceBadgeKind(
+                              order.verificationSource,
+                            ),
+                            label: order.verificationSource.displayLabelVi,
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -830,6 +871,7 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
     return BlocListener<NotificationIngestionBloc, NotificationIngestionState>(
       listenWhen: (p, n) =>
           p.infoMessage != n.infoMessage ||
+          p.warningMessage != n.warningMessage ||
           p.failure != n.failure ||
           p.lastOutcome != n.lastOutcome ||
           p.accountDeleted != n.accountDeleted ||
@@ -844,6 +886,12 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
             context,
             state.failure!.message,
             kind: LifeOsToastKind.error,
+          );
+        } else if (state.warningMessage != null) {
+          LifeOsTopToast.show(
+            context,
+            state.warningMessage!,
+            kind: LifeOsToastKind.warning,
           );
         } else if (state.infoMessage != null) {
           LifeOsTopToast.show(
@@ -891,6 +939,8 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                 p.bankConnections != n.bankConnections ||
                 p.notificationPreferences != n.notificationPreferences ||
                 p.paymentOrders != n.paymentOrders ||
+                p.lastReconciliationResult != n.lastReconciliationResult ||
+                p.warningMessage != n.warningMessage ||
                 p.isPushPermissionGranted != n.isPushPermissionGranted ||
                 p.isNativePermissionGranted != n.isNativePermissionGranted ||
                 p.exportedJson != n.exportedJson,
@@ -1159,14 +1209,29 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                                                         ],
                                                       ),
                                                     ),
-                                                    SemanticStatusBadge(
-                                                      kind:
-                                                          _paymentOrderBadgeKind(
-                                                            order.status,
+                                                    Wrap(
+                                                      spacing: 6,
+                                                      runSpacing: 4,
+                                                      children: [
+                                                        SemanticStatusBadge(
+                                                          kind:
+                                                              _paymentOrderBadgeKind(
+                                                                order.status,
+                                                              ),
+                                                          label: order
+                                                              .status
+                                                              .displayLabel,
+                                                        ),
+                                                        SemanticStatusBadge(
+                                                          kind: _verificationSourceBadgeKind(
+                                                            order
+                                                                .verificationSource,
                                                           ),
-                                                      label: order
-                                                          .status
-                                                          .displayLabel,
+                                                          label: order
+                                                              .verificationSource
+                                                              .displayLabelVi,
+                                                        ),
+                                                      ],
                                                     ),
                                                   ],
                                                 ),
@@ -1266,6 +1331,60 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                                 ],
                               ),
                               const SizedBox(height: 8),
+                              if (state.lastReconciliationResult != null &&
+                                  (state
+                                          .lastReconciliationResult!
+                                          .needsContinuation ||
+                                      state
+                                              .lastReconciliationResult!
+                                              .invalidCount >
+                                          0)) ...[
+                                Container(
+                                  key: const Key(
+                                    'bank_reconciliation_status_banner',
+                                  ),
+                                  width: double.infinity,
+                                  margin: const EdgeInsets.only(bottom: 10),
+                                  padding: const EdgeInsets.all(10),
+                                  decoration: BoxDecoration(
+                                    color: c.warningSubtle,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(
+                                      color: c.warning.withValues(alpha: 0.4),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Icon(
+                                        Icons.warning_amber_rounded,
+                                        size: 18,
+                                        color: c.warning,
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          state
+                                                  .lastReconciliationResult!
+                                                  .needsContinuation
+                                              ? 'Đã đồng bộ một phần (${state.lastReconciliationResult!.processedCount} GD mới${state.lastReconciliationResult!.invalidCount > 0 ? ', ${state.lastReconciliationResult!.invalidCount} bản ghi lỗi' : ''}; còn giao dịch chưa tải — bấm Tiếp tục đối soát để hoàn tất).'
+                                              : 'Đã đối soát ${state.lastReconciliationResult!.processedCount} GD mới (${state.lastReconciliationResult!.invalidCount} bản ghi lỗi bị bỏ qua).',
+                                          softWrap: true,
+                                          style: TextStyle(
+                                            fontSize: 12.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: c.warning,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                               if (state.bankConnections.isEmpty &&
                                   state.linkedBankAccounts.isEmpty)
                                 Text(
@@ -1399,24 +1518,65 @@ class _NotificationsPrivacyPageState extends State<NotificationsPrivacyPage>
                                       ] else if (conn.isVerifiedConnected)
                                         Align(
                                           alignment: Alignment.centerRight,
-                                          child: TextButton(
-                                            key: Key(
-                                              'disconnect_bank_conn_${conn.id}',
-                                            ),
-                                            style: TextButton.styleFrom(
-                                              minimumSize: const Size(48, 48),
-                                            ),
-                                            onPressed: () => context
-                                                .read<
-                                                  NotificationIngestionBloc
-                                                >()
-                                                .add(
-                                                  BankConnectionDisconnected(
-                                                    userId: user.id,
-                                                    connectionId: conn.id,
+                                          child: Wrap(
+                                            spacing: 8,
+                                            runSpacing: 4,
+                                            alignment: WrapAlignment.end,
+                                            children: [
+                                              OutlinedButton.icon(
+                                                key: Key(
+                                                  'reconcile_bank_conn_${conn.id}',
+                                                ),
+                                                style: OutlinedButton.styleFrom(
+                                                  minimumSize: const Size(
+                                                    48,
+                                                    48,
                                                   ),
                                                 ),
-                                            child: const Text('Ngắt kết nối'),
+                                                onPressed: () =>
+                                                    _showReconcileTokenDialog(
+                                                      context: context,
+                                                      userId: user.id,
+                                                      conn: conn,
+                                                    ),
+                                                icon: const Icon(
+                                                  Icons.sync_rounded,
+                                                  size: 17,
+                                                ),
+                                                label: Text(
+                                                  state
+                                                              .lastReconciliationResult
+                                                              ?.needsContinuation ==
+                                                          true
+                                                      ? 'Tiếp tục đối soát'
+                                                      : 'Đối soát bù',
+                                                ),
+                                              ),
+                                              TextButton(
+                                                key: Key(
+                                                  'disconnect_bank_conn_${conn.id}',
+                                                ),
+                                                style: TextButton.styleFrom(
+                                                  minimumSize: const Size(
+                                                    48,
+                                                    48,
+                                                  ),
+                                                ),
+                                                onPressed: () => context
+                                                    .read<
+                                                      NotificationIngestionBloc
+                                                    >()
+                                                    .add(
+                                                      BankConnectionDisconnected(
+                                                        userId: user.id,
+                                                        connectionId: conn.id,
+                                                      ),
+                                                    ),
+                                                child: const Text(
+                                                  'Ngắt kết nối',
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
                                     ],
@@ -2279,5 +2439,78 @@ extension on PaymentOrderEntity {
     final clean = accountNumber.trim();
     if (clean.length <= 4) return '••••';
     return '•••• ${clean.substring(clean.length - 4)}';
+  }
+}
+
+class _SePayReconcileTokenDialog extends StatefulWidget {
+  final String userId;
+  final BankConnectionEntity connection;
+  final NotificationIngestionBloc bloc;
+
+  const _SePayReconcileTokenDialog({
+    required this.userId,
+    required this.connection,
+    required this.bloc,
+  });
+
+  @override
+  State<_SePayReconcileTokenDialog> createState() =>
+      _SePayReconcileTokenDialogState();
+}
+
+class _SePayReconcileTokenDialogState
+    extends State<_SePayReconcileTokenDialog> {
+  final TextEditingController _tokenCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _tokenCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final conn = widget.connection;
+    return AlertDialog(
+      title: Text('Đối soát ${conn.bankName} ${conn.accountMasked}'),
+      content: TextField(
+        key: Key('reconcile_token_input_${conn.id}'),
+        controller: _tokenCtrl,
+        obscureText: true,
+        decoration: const InputDecoration(
+          labelText: 'Mã xác thực SePay API',
+          hintText: 'Nhập token SePay để tải giao dịch còn thiếu',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Hủy'),
+        ),
+        FilledButton(
+          key: Key('submit_reconcile_btn_${conn.id}'),
+          onPressed: () {
+            final token = _tokenCtrl.text.trim();
+            if (token.length < 16) {
+              LifeOsTopToast.show(
+                context,
+                'Mã xác thực SePay phải có ít nhất 16 ký tự.',
+                kind: LifeOsToastKind.warning,
+              );
+              return;
+            }
+            Navigator.of(context).pop();
+            widget.bloc.add(
+              BankConnectionReconcileRequested(
+                userId: widget.userId,
+                connectionId: conn.id,
+                sepayApiToken: token,
+              ),
+            );
+          },
+          child: const Text('Đối soát ngay'),
+        ),
+      ],
+    );
   }
 }
