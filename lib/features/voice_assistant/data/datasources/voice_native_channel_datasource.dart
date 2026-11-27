@@ -8,6 +8,7 @@ import '../../domain/entities/voice_engine_capability.dart';
 import '../../domain/entities/voice_event.dart';
 import '../../domain/entities/voice_session.dart';
 import '../../domain/services/monotonic_clock.dart';
+import '../../domain/services/voice_activity_detector.dart';
 
 /// Abstraction over platform channel calls so data source can be unit-tested cleanly.
 abstract interface class VoiceMethodChannelClient {
@@ -531,6 +532,16 @@ class VoiceNativeChannelDataSource {
 
     final speechRecognized =
         raw['speechRecognized'] == true || hasVerifiedTranscript;
+    final sampleRateHz =
+        (raw['sampleRateHz'] as num?)?.toInt() ??
+        PcmAudioFormatConfig.canonicalSampleRateHz;
+    final channels =
+        (raw['channels'] as num?)?.toInt() ??
+        PcmAudioFormatConfig.canonicalChannels;
+    final isPcmMono16kValid = Pcm16Normalizer.isValidMono16kHz(
+      sampleRateHz: sampleRateHz,
+      channels: channels,
+    );
     final passed = micOpened && hasSignal;
 
     final reason = !micOpened
@@ -550,6 +561,9 @@ class VoiceNativeChannelDataSource {
       'micOpened': micOpened,
       'hasSignal': hasSignal,
       'speechRecognized': speechRecognized,
+      'sampleRateHz': sampleRateHz,
+      'channels': channels,
+      'pcmMono16kValid': isPcmMono16kValid,
       'passed': passed,
       'success': passed,
       'reason': reason,
@@ -634,6 +648,13 @@ class VoiceNativeChannelDataSource {
         VoiceEngineId.tryFromWireValue(rawEngineId)?.wireValue ?? rawEngineId;
     final tsMs =
         (map['monotonicTimestampMs'] as num?)?.toInt() ?? monotonicTimestampMs;
+    final generationToken = (map['generationToken'] as num?)?.toInt();
+
+    double? sanitizeRms(Object? rawVal) {
+      if (rawVal is! num) return null;
+      final d = rawVal.toDouble();
+      return d.isFinite ? d : null;
+    }
 
     // 1. V2 structured `eventType` payload (falls through to legacy `type` when unrecognized)
     final rawEventType = map['eventType']?.toString();
@@ -662,7 +683,7 @@ class VoiceNativeChannelDataSource {
           eventType: parsedType,
           monotonicTimestampMs: tsMs,
           text: map['text']?.toString(),
-          rmsDb: (map['rmsDb'] as num? ?? map['rms'] as num?)?.toDouble(),
+          rmsDb: sanitizeRms(map['rmsDb'] ?? map['rms']),
           isRealPcmEnergy:
               map['isRealPcmEnergy'] == true ||
               parsedType == VoiceEnvelopeEventType.pcmEnergy,
@@ -673,6 +694,7 @@ class VoiceNativeChannelDataSource {
               map['message']?.toString() ??
               errKind?.friendlyMessageVi,
           audioRoute: map['audioRoute']?.toString(),
+          generationToken: generationToken,
         );
       }
     }
@@ -718,6 +740,7 @@ class VoiceNativeChannelDataSource {
           errorCode: errCode,
           errorMessageVi:
               map['errorMessageVi']?.toString() ?? map['message']?.toString(),
+          generationToken: generationToken,
         );
       case 'rms':
         return VoiceEnvelopeEvent(
@@ -728,8 +751,9 @@ class VoiceNativeChannelDataSource {
           engineId: engineId,
           eventType: VoiceEnvelopeEventType.rmsChanged,
           monotonicTimestampMs: tsMs,
-          rmsDb: (map['rms'] as num?)?.toDouble() ?? 0.0,
+          rmsDb: sanitizeRms(map['rms']) ?? 0.0,
           isRealPcmEnergy: false,
+          generationToken: generationToken,
         );
       case 'pcm_energy':
         return VoiceEnvelopeEvent(
@@ -740,9 +764,9 @@ class VoiceNativeChannelDataSource {
           engineId: engineId,
           eventType: VoiceEnvelopeEventType.pcmEnergy,
           monotonicTimestampMs: tsMs,
-          rmsDb:
-              (map['rmsDb'] as num? ?? map['rms'] as num?)?.toDouble() ?? -60.0,
+          rmsDb: sanitizeRms(map['rmsDb'] ?? map['rms']) ?? -60.0,
           isRealPcmEnergy: true,
+          generationToken: generationToken,
         );
       case 'partial':
         return VoiceEnvelopeEvent(
@@ -754,6 +778,7 @@ class VoiceNativeChannelDataSource {
           eventType: VoiceEnvelopeEventType.partialResult,
           monotonicTimestampMs: tsMs,
           text: (map['text'] ?? '').toString(),
+          generationToken: generationToken,
         );
       case 'final':
         return VoiceEnvelopeEvent(
@@ -765,6 +790,7 @@ class VoiceNativeChannelDataSource {
           eventType: VoiceEnvelopeEventType.finalResult,
           monotonicTimestampMs: tsMs,
           text: (map['text'] ?? '').toString(),
+          generationToken: generationToken,
         );
       case 'error':
         final errCode = map['code']?.toString();
@@ -784,6 +810,7 @@ class VoiceNativeChannelDataSource {
           errorCode: errCode,
           errorMessageVi:
               map['message']?.toString() ?? errKind.friendlyMessageVi,
+          generationToken: generationToken,
         );
       case 'engine_switched':
         final mode = (map['mode'] ?? 'system_dialog').toString();
@@ -797,6 +824,7 @@ class VoiceNativeChannelDataSource {
           engineId: resolvedEngine,
           eventType: VoiceEnvelopeEventType.engineSwitched,
           monotonicTimestampMs: tsMs,
+          generationToken: generationToken,
         );
       case 'audio_route':
         return VoiceEnvelopeEvent(
@@ -808,6 +836,7 @@ class VoiceNativeChannelDataSource {
           eventType: VoiceEnvelopeEventType.audioRouteChanged,
           monotonicTimestampMs: tsMs,
           audioRoute: map['audioRoute']?.toString(),
+          generationToken: generationToken,
         );
       case 'audio_focus_lost':
         return VoiceEnvelopeEvent(
@@ -820,6 +849,7 @@ class VoiceNativeChannelDataSource {
           monotonicTimestampMs: tsMs,
           errorKind: VoiceErrorKind.audioFocusLost,
           errorCode: 'AUDIO_FOCUS_LOST',
+          generationToken: generationToken,
         );
       default:
         return null;

@@ -54,8 +54,11 @@ class AndroidOnDeviceEngine implements SpeechEngineAdapter {
     final eligible = sdkInt >= 31 && onDeviceFlag;
     return EngineAvailabilityCheck(
       engineId: engineId,
-      isAvailable: eligible,
+      isAvailable: eligible && vnFlag,
       supportsVietnamese: eligible && vnFlag,
+      reason: !eligible
+          ? 'ANDROID_ON_DEVICE_UNSUPPORTED'
+          : (!vnFlag ? 'VIETNAMESE_OFFLINE_PACK_MISSING' : null),
       serviceVersion: (diag['activeEngineLabel'] ?? 'android_on_device')
           .toString(),
       checkedAtEpochMs: DateTime.now().millisecondsSinceEpoch,

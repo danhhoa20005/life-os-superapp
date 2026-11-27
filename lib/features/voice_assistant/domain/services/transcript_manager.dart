@@ -19,13 +19,14 @@ class _TranscriptToken {
 /// and user-edited text (`VOICE-009`).
 class TranscriptManager {
   static final RegExp _danglingConnectorRegex = RegExp(
-    r'(?:^|\s)(?:và|với|cùng|rồi|thêm|hoặc|chia|gồm|lúc|vào|hết|mất|giá|'
+    r'(?<![\p{L}\p{N}])(?:và|với|cùng|rồi|thêm|hoặc|chia|gồm|lúc|vào|hết|mất|giá|'
     r'khoảng|tầm|từ|sang|cho|ở|tại|nhắc|uống|mua|ăn|đổ|chuyển|nhận)$',
     caseSensitive: false,
     unicode: true,
   );
   static final RegExp _bareDigitsRegex = RegExp(r'(?:^|\s)\d+$');
   static final RegExp _whitespaceRun = RegExp(r'\s+');
+  static final RegExp _invisibleChars = RegExp(r'[\u200B-\u200D\uFEFF\u00AD]');
   static final RegExp _trailingSeparators = RegExp(r'[,;\s]+$');
   static final RegExp _duplicateTrailingPunctuation = RegExp(
     r'(?:[,.]\s*){2,}$',
@@ -37,15 +38,33 @@ class TranscriptManager {
   );
 
   VoiceTranscriptState _state;
+  bool _allowPersistTranscript;
 
-  TranscriptManager([VoiceTranscriptState initial = VoiceTranscriptState.empty])
-    : _state = initial;
+  TranscriptManager([
+    VoiceTranscriptState initial = VoiceTranscriptState.empty,
+    this._allowPersistTranscript = true,
+  ]) : _state = initial;
 
   VoiceTranscriptState get state => _state;
 
   String get currentPartial => _state.currentPartial;
 
   String get effectiveText => _state.effectiveText;
+
+  bool get allowPersistTranscript => _allowPersistTranscript;
+
+  /// Returns `null` when user disabled transcript/audio persistence consent.
+  String? get persistableText =>
+      _allowPersistTranscript && _state.effectiveText.trim().isNotEmpty
+      ? _state.effectiveText
+      : null;
+
+  void setPersistTranscriptConsent(bool allowed) {
+    _allowPersistTranscript = allowed;
+    if (!allowed) {
+      clear();
+    }
+  }
 
   /// Begins a new capture turn, binding session/attempt and promoting prior edits cleanly.
   VoiceTranscriptState beginTurn({
@@ -150,9 +169,9 @@ class TranscriptManager {
         ? sequenceNumber
         : _state.lastSequenceNumber;
 
-    var resolved = _cleanClause(text);
+    var resolved = _cleanClause(_collapseImmediateRepeat(text));
     if (resolved.isEmpty && rescuePartialOnEmptyFinal) {
-      resolved = _cleanClause(_state.currentPartial);
+      resolved = _cleanClause(_collapseImmediateRepeat(_state.currentPartial));
     }
 
     if (resolved.isEmpty) {
@@ -193,7 +212,9 @@ class TranscriptManager {
 
   /// Stores user-edited transcript cleanly and cancels partial overwrite while in review.
   VoiceTranscriptState onUserEdit(String editedText) {
-    final normalized = editedText.replaceAll('\u00A0', ' ');
+    final normalized = editedText
+        .replaceAll(_invisibleChars, '')
+        .replaceAll('\u00A0', ' ');
     _state = _state.copyWith(
       userEditedText: normalized,
       currentPartial: '',
@@ -270,6 +291,20 @@ class TranscriptManager {
 
     final incomingTokens = _tokenizeWithSpans(incoming);
     if (incomingTokens.isEmpty) return updated;
+
+    // 0. Check semantic/amount-canonical duplicate against last segment or full committed text
+    //    (e.g., "mua cà phê 35k" vs "mua cà phê 35 nghìn" or "mua cà phê 35.000").
+    final incomingSemanticSig = _canonicalAmountSignature(incoming);
+    if (incomingSemanticSig.isNotEmpty) {
+      final lastSemanticSig = _canonicalAmountSignature(updated.last);
+      if (incomingSemanticSig == lastSemanticSig) {
+        return updated;
+      }
+      final fullSemanticSig = _canonicalAmountSignature(updated.join(' '));
+      if (incomingSemanticSig == fullSemanticSig) {
+        return updated;
+      }
+    }
 
     // 1. Check cumulative full-transcript re-emit across all committed segments.
     final allCommittedTokens = <_TranscriptToken>[];
@@ -385,7 +420,12 @@ class TranscriptManager {
       final betweenEnd = (i + 1 < matches.length)
           ? matches[i + 1].start
           : input.length;
-      final afterSlice = input.substring(m.start + core.length, betweenEnd);
+      final coreIdxInRaw = core.isEmpty ? -1 : raw.indexOf(core);
+      final sliceStart = coreIdxInRaw >= 0
+          ? m.start + coreIdxInRaw + core.length
+          : m.end;
+      final safeStart = sliceStart <= betweenEnd ? sliceStart : m.end;
+      final afterSlice = input.substring(safeStart, betweenEnd);
       tokens.add(
         _TranscriptToken(
           normalized: norm,
@@ -398,8 +438,79 @@ class TranscriptManager {
     return tokens;
   }
 
+  /// Collapses an exact immediate double-emit produced by some OEM ASR recognizers
+  /// (e.g. "mua cà phê 35k mua cà phê 35k" -> "mua cà phê 35k").
+  static String _collapseImmediateRepeat(String raw) {
+    final cleaned = _cleanClause(raw);
+    if (cleaned.isEmpty) return '';
+    final tokens = _tokenizeWithSpans(cleaned);
+    if (tokens.length < 4 || tokens.length.isOdd) return cleaned;
+    final half = tokens.length ~/ 2;
+    for (var i = 0; i < half; i++) {
+      if (tokens[i].normalized != tokens[half + i].normalized) {
+        return cleaned;
+      }
+    }
+    final firstHalfEnd = tokens[half - 1].end;
+    return _cleanClause(cleaned.substring(0, firstHalfEnd));
+  }
+
+  /// Canonical token signature equating Vietnamese shorthand units (`35k` == `35 nghin` == `35000`).
+  static String _canonicalAmountSignature(String raw) {
+    final tokens = _tokenizeWithSpans(raw);
+    if (tokens.isEmpty) return '';
+    final out = <String>[];
+    for (var i = 0; i < tokens.length; i++) {
+      var tok = tokens[i].normalized;
+      final next = (i + 1 < tokens.length) ? tokens[i + 1].normalized : null;
+      // Merge "<digits> k|nghin|ngan|d|vnd|dong" or "<digits>.000"
+      final pureDigits = RegExp(r'^(\d+)$').firstMatch(tok);
+      if (pureDigits != null && next != null) {
+        final n = int.tryParse(pureDigits.group(1)!);
+        if (n != null &&
+            (next == 'k' ||
+                next == 'nghin' ||
+                next == 'ngan' ||
+                next == 'ng')) {
+          out.add('${n * 1000}');
+          i += 1;
+          continue;
+        }
+        if (n != null && (next == 'tr' || next == 'trieu' || next == 'cu')) {
+          out.add('${n * 1000000}');
+          i += 1;
+          continue;
+        }
+      }
+      final kMatch = RegExp(r'^(\d+)k$').firstMatch(tok);
+      if (kMatch != null) {
+        final n = int.tryParse(kMatch.group(1)!);
+        if (n != null) {
+          tok = '${n * 1000}';
+        }
+      } else {
+        final dottedThousands = RegExp(r'^(\d+)\.000$').firstMatch(tok);
+        if (dottedThousands != null) {
+          final n = int.tryParse(dottedThousands.group(1)!);
+          if (n != null) {
+            tok = '${n * 1000}';
+          }
+        }
+      }
+      if (tok == 'd' || tok == 'vnd' || tok == 'dong') {
+        continue;
+      }
+      out.add(tok);
+    }
+    return out.join(' ');
+  }
+
   static String _normalizeSpaces(String raw) {
-    return raw.replaceAll('\u00A0', ' ').replaceAll(_whitespaceRun, ' ').trim();
+    return raw
+        .replaceAll(_invisibleChars, '')
+        .replaceAll('\u00A0', ' ')
+        .replaceAll(_whitespaceRun, ' ')
+        .trim();
   }
 
   static String _cleanClause(String raw) {

@@ -41,6 +41,8 @@ final class VoiceAssistantState extends Equatable {
   VoiceRecognitionPreference get activePreference => snapshot.activePreference;
   VoiceEndpointMode get endpointMode => snapshot.endpointMode;
   bool get allowOnlineConsent => snapshot.allowOnlineConsent;
+  bool get allowPersistTranscript => snapshot.allowPersistTranscript;
+  String? get persistableTranscript => snapshot.persistableTranscript;
   String? get actionableHintVi => snapshot.actionableHintVi;
 
   bool get isListening => phase == VoiceSessionPhase.listening;

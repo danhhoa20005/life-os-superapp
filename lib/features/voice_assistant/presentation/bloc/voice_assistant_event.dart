@@ -24,6 +24,7 @@ final class VoiceStartRequested extends VoiceAssistantEvent {
   final bool clearTranscript;
   final bool? allowOnlineConsent;
   final String locale;
+  final String? userId;
 
   const VoiceStartRequested({
     required this.ownerId,
@@ -32,6 +33,7 @@ final class VoiceStartRequested extends VoiceAssistantEvent {
     this.clearTranscript = false,
     this.allowOnlineConsent,
     this.locale = 'vi-VN',
+    this.userId,
   });
 
   @override
@@ -42,6 +44,7 @@ final class VoiceStartRequested extends VoiceAssistantEvent {
     clearTranscript,
     allowOnlineConsent,
     locale,
+    userId,
   ];
 }
 
@@ -163,7 +166,39 @@ final class VoiceAppLifecycleChanged extends VoiceAssistantEvent {
 }
 
 final class VoiceAccountResetRequested extends VoiceAssistantEvent {
-  const VoiceAccountResetRequested();
+  final String? newUserId;
+
+  const VoiceAccountResetRequested({this.newUserId});
+
+  @override
+  List<Object?> get props => <Object?>[newUserId];
+}
+
+final class VoiceActiveUserChanged extends VoiceAssistantEvent {
+  final String? userId;
+
+  const VoiceActiveUserChanged(this.userId);
+
+  @override
+  List<Object?> get props => <Object?>[userId];
+}
+
+final class VoicePermissionRevoked extends VoiceAssistantEvent {
+  final bool permanentlyDenied;
+
+  const VoicePermissionRevoked({this.permanentlyDenied = false});
+
+  @override
+  List<Object?> get props => <Object?>[permanentlyDenied];
+}
+
+final class VoicePersistTranscriptConsentChanged extends VoiceAssistantEvent {
+  final bool allowed;
+
+  const VoicePersistTranscriptConsentChanged(this.allowed);
+
+  @override
+  List<Object?> get props => <Object?>[allowed];
 }
 
 final class VoiceSubmitStarted extends VoiceAssistantEvent {

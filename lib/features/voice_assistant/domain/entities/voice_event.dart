@@ -39,6 +39,7 @@ class VoiceEnvelopeEvent extends Equatable {
   final String? errorCode;
   final String? errorMessageVi;
   final String? audioRoute;
+  final int? generationToken;
 
   const VoiceEnvelopeEvent({
     required this.sessionId,
@@ -55,6 +56,7 @@ class VoiceEnvelopeEvent extends Equatable {
     this.errorCode,
     this.errorMessageVi,
     this.audioRoute,
+    this.generationToken,
   });
 
   VoiceEnvelopeEvent copyWith({
@@ -72,6 +74,7 @@ class VoiceEnvelopeEvent extends Equatable {
     String? errorCode,
     String? errorMessageVi,
     String? audioRoute,
+    int? generationToken,
   }) {
     return VoiceEnvelopeEvent(
       sessionId: sessionId ?? this.sessionId,
@@ -88,6 +91,7 @@ class VoiceEnvelopeEvent extends Equatable {
       errorCode: errorCode ?? this.errorCode,
       errorMessageVi: errorMessageVi ?? this.errorMessageVi,
       audioRoute: audioRoute ?? this.audioRoute,
+      generationToken: generationToken ?? this.generationToken,
     );
   }
 
@@ -107,5 +111,6 @@ class VoiceEnvelopeEvent extends Equatable {
     errorCode,
     errorMessageVi,
     audioRoute,
+    generationToken,
   ];
 }

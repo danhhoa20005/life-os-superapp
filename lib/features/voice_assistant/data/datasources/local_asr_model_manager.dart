@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart' show rootBundle;
@@ -61,11 +62,10 @@ class LocalAsrRuntimeUnavailableException extends LocalAsrModelException {
 
 /// Real filesystem + HTTP Range resume + SHA-256 verified + atomic rollback ASR model manager.
 class LocalAsrModelManager implements LocalAsrModelRepository {
+  static const int maxAllowedModelBytes = 256 * 1024 * 1024;
+  static const int minRealAsrModelBytes =
+      LocalAsrModelSpec.minRealisticAsrModelBytes;
   static final RegExp _sha256HexRegex = RegExp(r'^[a-fA-F0-9]{64}$');
-  static const Set<String> _rejectedTrivialSha256 = <String>{
-    // SHA-256 of empty string ""
-    'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
-  };
   static final Map<String, List<int>> _bundledAssetBytesCache =
       <String, List<int>>{};
 
@@ -75,6 +75,7 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
   final Future<int> Function(Directory dir)? _freeSpaceBytesProvider;
   final int _minFreeSpaceBufferBytes;
   final bool _autoPreloadBundled;
+  final int? _minAsrModelBytes;
 
   final Map<String, LocalAsrModelInstallState> _transientStates =
       <String, LocalAsrModelInstallState>{};
@@ -87,12 +88,14 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     Future<int> Function(Directory dir)? freeSpaceBytesProvider,
     int minFreeSpaceBufferBytes = 1024 * 1024,
     bool autoPreloadBundled = true,
+    int? minAsrModelBytes,
   }) : _rootDirectoryProvider = (() async => rootDirectory),
        _httpClient = httpClient ?? http.Client(),
        _catalog = catalog,
        _freeSpaceBytesProvider = freeSpaceBytesProvider,
        _minFreeSpaceBufferBytes = minFreeSpaceBufferBytes,
-       _autoPreloadBundled = autoPreloadBundled;
+       _autoPreloadBundled = autoPreloadBundled,
+       _minAsrModelBytes = minAsrModelBytes;
 
   LocalAsrModelManager.lazy({
     required Future<Directory> Function() rootDirectoryProvider,
@@ -101,12 +104,14 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     Future<int> Function(Directory dir)? freeSpaceBytesProvider,
     int minFreeSpaceBufferBytes = 1024 * 1024,
     bool autoPreloadBundled = true,
+    int? minAsrModelBytes,
   }) : _rootDirectoryProvider = rootDirectoryProvider,
        _httpClient = httpClient ?? http.Client(),
        _catalog = catalog,
        _freeSpaceBytesProvider = freeSpaceBytesProvider,
        _minFreeSpaceBufferBytes = minFreeSpaceBufferBytes,
-       _autoPreloadBundled = autoPreloadBundled;
+       _autoPreloadBundled = autoPreloadBundled,
+       _minAsrModelBytes = minAsrModelBytes;
 
   @override
   Future<List<LocalAsrModelInstallState>> listModels() async {
@@ -156,11 +161,8 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
   Future<bool> hasVerifiedInstalledAsrModel() async {
     final models = await listModels();
     for (final item in models) {
-      if (item.spec.runtimeName == 'silero-vad') continue;
-      if (item.spec.runtimeIntegrated &&
-          item.spec.verifiedInferenceCapable &&
-          item.status == LocalAsrModelStatus.installed &&
-          item.spec.commercialAllowed) {
+      if (!item.spec.isAcousticAsrModel) continue;
+      if (item.isUsableOffline) {
         final ok = await verifyModelIntegrity(
           item.spec.id,
           specOverride: item.spec,
@@ -169,6 +171,48 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
       }
     }
     return false;
+  }
+
+  /// Independent defense-in-depth file inspection used by [LocalAsrEngine].
+  static bool isInstalledFileValidSync(
+    LocalAsrModelInstallState state, {
+    int minAsrBytes = minRealAsrModelBytes,
+  }) {
+    if (!state.isUsableOffline || !state.spec.isAcousticAsrModel) {
+      return false;
+    }
+    final requiredMin = math.max(
+      state.spec.effectiveMinValidSizeBytes,
+      minAsrBytes,
+    );
+    if (state.downloadedBytes < requiredMin) return false;
+    final path = state.installedPath;
+    if (path == null || path.isEmpty) return false;
+    final primaryFile = File('$path/${state.spec.primaryFileName}');
+    if (!primaryFile.existsSync()) return false;
+    final length = primaryFile.lengthSync();
+    if (length < requiredMin) return false;
+    if (state.spec.sizeBytes > 0 && length != state.spec.sizeBytes) {
+      return false;
+    }
+    final headerBytes = _readFileHeaderSync(primaryFile, 128);
+    if (!LocalAsrModelCatalog.isValidPayloadHeader(
+      headerBytes,
+      expectedMagicHeader: state.spec.expectedMagicHeader,
+    )) {
+      return false;
+    }
+    return true;
+  }
+
+  static List<int> _readFileHeaderSync(File file, int maxBytes) {
+    final raf = file.openSync(mode: FileMode.read);
+    try {
+      final len = math.min(maxBytes, raf.lengthSync());
+      return raf.readSync(len);
+    } finally {
+      raf.closeSync();
+    }
   }
 
   @override
@@ -199,10 +243,35 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
       throw LocalAsrRuntimeUnavailableException(spec.id, spec.runtimeName);
     }
 
+    final expectedHash = spec.sha256Hex.trim().toLowerCase();
+    if (!_sha256HexRegex.hasMatch(expectedHash) ||
+        LocalAsrModelCatalog.isKnownPlaceholderHash(expectedHash)) {
+      _transientStates[spec.id] = LocalAsrModelInstallState(
+        spec: spec,
+        status: LocalAsrModelStatus.corrupted,
+        errorMessageVi:
+            'Gói mô hình ${spec.id} có mã SHA-256 không hợp lệ hoặc là tệp giữ chỗ.',
+      );
+      throw LocalAsrCorruptedModelException(spec.id);
+    }
+
+    final minRequiredBytes = _effectiveMinBytesFor(spec);
+    if (spec.sizeBytes <= 0 ||
+        spec.sizeBytes > maxAllowedModelBytes ||
+        (minRequiredBytes > 0 && spec.sizeBytes < minRequiredBytes)) {
+      _transientStates[spec.id] = LocalAsrModelInstallState(
+        spec: spec,
+        status: LocalAsrModelStatus.corrupted,
+        errorMessageVi:
+            'Dung lượng mô hình ${spec.id} (${spec.sizeBytes} bytes) không đạt chuẩn tối thiểu hoặc vượt giới hạn cho phép.',
+      );
+      throw LocalAsrCorruptedModelException(spec.id);
+    }
+
     _explicitlyDeletedIds.remove(spec.id);
 
-    // Fast path: if pre-bundled asset is packaged with the app and matches SHA-256,
-    // install directly without waiting for network download.
+    // Fast path: if pre-bundled asset is packaged with the app and passes ALL
+    // anti-placeholder, realistic size, and SHA-256 checks, install atomically.
     if (spec.bundledAssetPath != null) {
       final prebundledState = await _tryInstallFromBundledAsset(
         spec,
@@ -222,21 +291,20 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
       );
     }
 
-    final expectedHash = spec.sha256Hex.trim().toLowerCase();
-    if (!_sha256HexRegex.hasMatch(expectedHash) ||
-        _rejectedTrivialSha256.contains(expectedHash)) {
-      throw LocalAsrCorruptedModelException(spec.id);
-    }
-
     final root = await _rootDirectoryProvider();
     final modelRoot = _modelRootDir(root, spec.id);
     final stagingDir = Directory('${modelRoot.path}/staging');
-    if (!await stagingDir.exists()) {
-      await stagingDir.create(recursive: true);
-    }
+    await _cleanupTempArtifacts(modelRoot);
 
     final partFile = File('${stagingDir.path}/${spec.id}-${spec.version}.part');
-    final existingBytes = await partFile.exists() ? await partFile.length() : 0;
+    final tmpDownloadFile = File(
+      '${stagingDir.path}/${spec.id}-${spec.version}.tmp',
+    );
+    var existingBytes = await partFile.exists() ? await partFile.length() : 0;
+    if (existingBytes > spec.sizeBytes) {
+      await _safeDeleteFile(partFile);
+      existingBytes = 0;
+    }
 
     final remainingNeeded =
         (spec.sizeBytes > existingBytes ? spec.sizeBytes - existingBytes : 0) +
@@ -244,8 +312,15 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     if (_freeSpaceBytesProvider != null) {
       final freeBytes = await _freeSpaceBytesProvider(root);
       if (freeBytes < remainingNeeded) {
+        await _safeDeleteFile(tmpDownloadFile);
+        await _safeDeleteFile(partFile);
+        await _cleanupTempArtifacts(modelRoot);
         throw LocalAsrInsufficientStorageException(remainingNeeded, freeBytes);
       }
+    }
+
+    if (!await stagingDir.exists()) {
+      await stagingDir.create(recursive: true);
     }
 
     var downloadedBytes = existingBytes;
@@ -266,79 +341,126 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     http.StreamedResponse response;
     try {
       response = await _httpClient.send(req);
-    } catch (e) {
-      throw LocalAsrDownloadException(e.toString());
+    } on TimeoutException {
+      await _cleanupStagingAfterFailure(stagingDir, partFile, tmpDownloadFile);
+      throw const LocalAsrDownloadException('TIMEOUT');
+    } catch (_) {
+      await _cleanupStagingAfterFailure(stagingDir, partFile, tmpDownloadFile);
+      throw const LocalAsrDownloadException('NETWORK_ERROR');
     }
 
-    if (response.statusCode == 206) {
-      final sink = partFile.openWrite(mode: FileMode.append);
-      try {
-        await for (final chunk in response.stream) {
-          sink.add(chunk);
-          downloadedBytes += chunk.length;
-          onProgress?.call(
-            LocalAsrDownloadProgress(
-              modelId: spec.id,
-              downloadedBytes: downloadedBytes,
-              totalBytes: spec.sizeBytes,
-              status: LocalAsrModelStatus.downloading,
-            ),
-          );
+    final maxStreamAllowed = math.min(spec.sizeBytes, maxAllowedModelBytes);
+
+    try {
+      if (response.statusCode == 206) {
+        final sink = partFile.openWrite(mode: FileMode.append);
+        try {
+          await for (final chunk in response.stream) {
+            downloadedBytes += chunk.length;
+            if (downloadedBytes > maxStreamAllowed) {
+              throw LocalAsrCorruptedModelException(spec.id);
+            }
+            sink.add(chunk);
+            onProgress?.call(
+              LocalAsrDownloadProgress(
+                modelId: spec.id,
+                downloadedBytes: downloadedBytes,
+                totalBytes: spec.sizeBytes,
+                status: LocalAsrModelStatus.downloading,
+              ),
+            );
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
         }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
-    } else if (response.statusCode == 200) {
-      downloadedBytes = 0;
-      final sink = partFile.openWrite(mode: FileMode.write);
-      try {
-        await for (final chunk in response.stream) {
-          sink.add(chunk);
-          downloadedBytes += chunk.length;
-          onProgress?.call(
-            LocalAsrDownloadProgress(
-              modelId: spec.id,
-              downloadedBytes: downloadedBytes,
-              totalBytes: spec.sizeBytes,
-              status: LocalAsrModelStatus.downloading,
-            ),
-          );
+      } else if (response.statusCode == 200) {
+        final contentLength = response.contentLength;
+        if (contentLength != null && contentLength > maxStreamAllowed) {
+          throw LocalAsrCorruptedModelException(spec.id);
         }
-        await sink.flush();
-      } finally {
-        await sink.close();
+        await _safeDeleteFile(partFile);
+        downloadedBytes = 0;
+        final sink = tmpDownloadFile.openWrite(mode: FileMode.write);
+        try {
+          await for (final chunk in response.stream) {
+            downloadedBytes += chunk.length;
+            if (downloadedBytes > maxStreamAllowed) {
+              throw LocalAsrCorruptedModelException(spec.id);
+            }
+            sink.add(chunk);
+            onProgress?.call(
+              LocalAsrDownloadProgress(
+                modelId: spec.id,
+                downloadedBytes: downloadedBytes,
+                totalBytes: spec.sizeBytes,
+                status: LocalAsrModelStatus.downloading,
+              ),
+            );
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+        }
+        await tmpDownloadFile.rename(partFile.path);
+      } else if (response.statusCode == 416 && existingBytes > 0) {
+        // Partial file may already hold full payload; fall through to size + SHA-256 check.
+      } else {
+        throw LocalAsrDownloadException('HTTP_${response.statusCode}');
       }
-    } else if (response.statusCode == 416 && existingBytes > 0) {
-      // Partial file may already hold full payload; fall through to SHA-256 check.
-    } else {
-      throw LocalAsrDownloadException('HTTP ${response.statusCode}');
+    } on LocalAsrModelException {
+      await _cleanupStagingAfterFailure(stagingDir, partFile, tmpDownloadFile);
+      rethrow;
+    } catch (_) {
+      await _cleanupStagingAfterFailure(stagingDir, partFile, tmpDownloadFile);
+      throw const LocalAsrDownloadException('STREAM_INTERRUPTED');
     }
 
+    final actualLength = await partFile.exists() ? await partFile.length() : 0;
     onProgress?.call(
       LocalAsrDownloadProgress(
         modelId: spec.id,
-        downloadedBytes: await partFile.length(),
+        downloadedBytes: actualLength,
         totalBytes: spec.sizeBytes,
         status: LocalAsrModelStatus.verifying,
       ),
     );
 
-    final actualSha256 = await _computeFileSha256(partFile);
-    if (actualSha256 != expectedHash) {
-      if (await partFile.exists()) {
-        await partFile.delete();
-      }
+    final sizeValid =
+        actualLength == spec.sizeBytes &&
+        (minRequiredBytes == 0 || actualLength >= minRequiredBytes);
+    final headerBytes = await partFile.exists()
+        ? _readFileHeaderSync(partFile, 128)
+        : const <int>[];
+    final headerValid = LocalAsrModelCatalog.isValidPayloadHeader(
+      headerBytes,
+      expectedMagicHeader: spec.expectedMagicHeader,
+    );
+    final actualSha256 = await partFile.exists()
+        ? await _computeFileSha256(partFile)
+        : '';
+
+    if (!sizeValid || !headerValid || actualSha256 != expectedHash) {
+      await _cleanupStagingAfterFailure(stagingDir, partFile, tmpDownloadFile);
       _transientStates[spec.id] = LocalAsrModelInstallState(
         spec: spec,
         status: LocalAsrModelStatus.corrupted,
         errorMessageVi:
-            'Tệp mô hình ${spec.id} bị lỗi SHA-256 và đã tự động xóa.',
+            'Tệp mô hình ${spec.id} không đạt kiểm tra toàn vẹn SHA-256 hoặc chữ ký tệp và đã tự động xóa.',
       );
       throw LocalAsrCorruptedModelException(spec.id);
     }
 
     // Atomic staged install + rollback backup of prior version.
+    onProgress?.call(
+      LocalAsrDownloadProgress(
+        modelId: spec.id,
+        downloadedBytes: actualLength,
+        totalBytes: spec.sizeBytes,
+        status: LocalAsrModelStatus.installing,
+      ),
+    );
+
     final installStageDir = Directory(
       '${stagingDir.path}/install_${spec.version}_${DateTime.now().microsecondsSinceEpoch}',
     );
@@ -350,20 +472,20 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     await partFile.rename(stagedPayload.path);
 
     final payloadSize = await stagedPayload.length();
+    final manifestTmp = File('${installStageDir.path}/manifest.json.tmp');
     final manifestFile = File('${installStageDir.path}/manifest.json');
-    await manifestFile.writeAsString(
-      jsonEncode(<String, Object?>{
-        'id': spec.id,
-        'version': spec.version,
-        'sha256Hex': expectedHash,
-        'sizeBytes': payloadSize,
-        'primaryFileName': spec.primaryFileName,
-        'requiredFiles': spec.requiredFiles,
-        'commercialAllowed': spec.commercialAllowed,
-        'installedAtEpochMs': DateTime.now().millisecondsSinceEpoch,
-      }),
+    await manifestTmp.writeAsString(
+      jsonEncode(
+        _buildManifestPayload(
+          spec: spec,
+          sha256Hex: expectedHash,
+          sizeBytes: payloadSize,
+          prebundled: false,
+        ),
+      ),
       flush: true,
     );
+    await manifestTmp.rename(manifestFile.path);
 
     final currentDir = _currentDir(root, spec.id);
     final backupDir = _backupDir(root, spec.id);
@@ -377,12 +499,15 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
 
     try {
       await installStageDir.rename(currentDir.path);
-    } catch (e) {
+    } catch (_) {
       if (await backupDir.exists() && !await currentDir.exists()) {
         await backupDir.rename(currentDir.path);
       }
-      rethrow;
+      await _cleanupTempArtifacts(modelRoot);
+      throw const LocalAsrDownloadException('INSTALL_PROMOTE_FAILED');
     }
+
+    await _cleanupTempArtifacts(modelRoot);
 
     final installedState = LocalAsrModelInstallState(
       spec: spec,
@@ -415,8 +540,32 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
 
     final manifest = await _readManifest(currentDir);
     if (manifest == null) return false;
+    if (manifest['id']?.toString() != modelId) return false;
+    if (manifest['commercialAllowed'] == false) return false;
 
     final spec = specOverride ?? _findSpec(modelId);
+    if (spec != null &&
+        (!spec.runtimeIntegrated ||
+            !spec.verifiedInferenceCapable ||
+            !spec.commercialAllowed)) {
+      return false;
+    }
+
+    final manifestVersion = manifest['version']?.toString() ?? '';
+    final manifestHash = (manifest['sha256Hex']?.toString() ?? '')
+        .trim()
+        .toLowerCase();
+    final manifestSize = (manifest['sizeBytes'] as num?)?.toInt() ?? 0;
+
+    // If disk manifest lacks a valid manifestDigest, require version + hash to match catalog spec.
+    if (!_verifyManifestDigest(manifest)) {
+      if (spec == null ||
+          manifestVersion != spec.version ||
+          manifestHash != spec.sha256Hex.trim().toLowerCase()) {
+        return false;
+      }
+    }
+
     final requiredFiles =
         spec?.requiredFiles ??
         ((manifest['requiredFiles'] as List<dynamic>?)
@@ -426,7 +575,7 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
 
     for (final fileName in requiredFiles) {
       final f = File('${currentDir.path}/$fileName');
-      if (!f.existsSync()) {
+      if (!f.existsSync() || f.lengthSync() <= 0) {
         return false;
       }
     }
@@ -438,11 +587,51 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     final primaryFile = File('${currentDir.path}/$primaryName');
     if (!primaryFile.existsSync()) return false;
 
-    final expectedHash =
-        (specOverride?.sha256Hex ?? manifest['sha256Hex']?.toString() ?? '')
-            .trim()
-            .toLowerCase();
-    if (!_sha256HexRegex.hasMatch(expectedHash)) return false;
+    final actualSize = primaryFile.lengthSync();
+    final minRequiredBytes = spec != null
+        ? _effectiveMinBytesFor(spec)
+        : (_minAsrModelBytes ?? 0);
+    if (actualSize <= 0 ||
+        actualSize > maxAllowedModelBytes ||
+        (minRequiredBytes > 0 && actualSize < minRequiredBytes)) {
+      return false;
+    }
+    if (manifestSize > 0 && actualSize != manifestSize) {
+      return false;
+    }
+    if (specOverride != null &&
+        specOverride.sizeBytes > 0 &&
+        actualSize != specOverride.sizeBytes) {
+      return false;
+    }
+    if (spec != null &&
+        manifestVersion == spec.version &&
+        spec.sizeBytes > 0 &&
+        actualSize != spec.sizeBytes) {
+      return false;
+    }
+
+    final headerBytes = _readFileHeaderSync(primaryFile, 128);
+    if (!LocalAsrModelCatalog.isValidPayloadHeader(
+      headerBytes,
+      expectedMagicHeader: spec?.expectedMagicHeader,
+    )) {
+      return false;
+    }
+
+    final String expectedHash;
+    if (specOverride != null) {
+      expectedHash = specOverride.sha256Hex.trim().toLowerCase();
+    } else if (spec != null && manifestVersion == spec.version) {
+      expectedHash = spec.sha256Hex.trim().toLowerCase();
+    } else {
+      expectedHash = manifestHash;
+    }
+
+    if (!_sha256HexRegex.hasMatch(expectedHash) ||
+        LocalAsrModelCatalog.isKnownPlaceholderHash(expectedHash)) {
+      return false;
+    }
 
     final actualHash = await _computeFileSha256(primaryFile);
     final valid = actualHash == expectedHash;
@@ -450,6 +639,7 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
       _transientStates[modelId] = LocalAsrModelInstallState(
         spec: spec,
         status: LocalAsrModelStatus.corrupted,
+        downloadedBytes: actualSize,
         installedVersion: manifest['version']?.toString(),
         installedPath: currentDir.path,
         hasRollbackBackup: _backupDir(root, modelId).existsSync(),
@@ -468,6 +658,10 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
 
     final backupManifest = await _readManifest(backupDir);
     if (backupManifest == null) return false;
+    if (backupManifest['id']?.toString() != modelId ||
+        !_verifyManifestDigest(backupManifest)) {
+      return false;
+    }
 
     final primaryName =
         backupManifest['primaryFileName']?.toString() ?? 'model.bin';
@@ -475,7 +669,23 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     final expectedHash = (backupManifest['sha256Hex']?.toString() ?? '')
         .trim()
         .toLowerCase();
-    if (!primaryFile.existsSync() || !_sha256HexRegex.hasMatch(expectedHash)) {
+    if (!primaryFile.existsSync() ||
+        !_sha256HexRegex.hasMatch(expectedHash) ||
+        LocalAsrModelCatalog.isKnownPlaceholderHash(expectedHash)) {
+      return false;
+    }
+    final spec = _findSpec(modelId);
+    final minRequiredBytes = spec != null ? _effectiveMinBytesFor(spec) : 0;
+    final actualSize = primaryFile.lengthSync();
+    if (actualSize <= 0 ||
+        (minRequiredBytes > 0 && actualSize < minRequiredBytes)) {
+      return false;
+    }
+    final headerBytes = _readFileHeaderSync(primaryFile, 128);
+    if (!LocalAsrModelCatalog.isValidPayloadHeader(
+      headerBytes,
+      expectedMagicHeader: spec?.expectedMagicHeader,
+    )) {
       return false;
     }
     final actualHash = await _computeFileSha256(primaryFile);
@@ -557,7 +767,20 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     final bytes = await _loadBundledAssetBytes(assetPath);
     if (bytes == null || bytes.isEmpty) return null;
 
+    final minBytes = _effectiveMinBytesFor(spec);
+    if (bytes.length < minBytes ||
+        bytes.length > maxAllowedModelBytes ||
+        !LocalAsrModelCatalog.isValidPayloadHeader(
+          bytes,
+          expectedMagicHeader: spec.expectedMagicHeader,
+        )) {
+      return null;
+    }
+
     final expectedHash = spec.sha256Hex.trim().toLowerCase();
+    if (LocalAsrModelCatalog.isKnownPlaceholderHash(expectedHash)) {
+      return null;
+    }
     final actualHash = sha256.convert(bytes).toString().toLowerCase();
     if (actualHash != expectedHash) return null;
 
@@ -577,30 +800,39 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
         status: LocalAsrModelStatus.verifying,
       ),
     );
+    onProgress?.call(
+      LocalAsrDownloadProgress(
+        modelId: spec.id,
+        downloadedBytes: bytes.length,
+        totalBytes: bytes.length,
+        status: LocalAsrModelStatus.installing,
+      ),
+    );
 
     final root = await _rootDirectoryProvider();
     final currentDir = _currentDir(root, spec.id);
     if (!currentDir.existsSync()) {
       currentDir.createSync(recursive: true);
     }
+    final payloadTmp = File('${currentDir.path}/${spec.primaryFileName}.tmp');
     final payloadFile = File('${currentDir.path}/${spec.primaryFileName}');
-    payloadFile.writeAsBytesSync(bytes, flush: true);
+    payloadTmp.writeAsBytesSync(bytes, flush: true);
+    payloadTmp.renameSync(payloadFile.path);
 
+    final manifestTmp = File('${currentDir.path}/manifest.json.tmp');
     final manifestFile = File('${currentDir.path}/manifest.json');
-    manifestFile.writeAsStringSync(
-      jsonEncode(<String, Object?>{
-        'id': spec.id,
-        'version': spec.version,
-        'sha256Hex': expectedHash,
-        'sizeBytes': bytes.length,
-        'primaryFileName': spec.primaryFileName,
-        'requiredFiles': spec.requiredFiles,
-        'commercialAllowed': spec.commercialAllowed,
-        'prebundled': true,
-        'installedAtEpochMs': DateTime.now().millisecondsSinceEpoch,
-      }),
+    manifestTmp.writeAsStringSync(
+      jsonEncode(
+        _buildManifestPayload(
+          spec: spec,
+          sha256Hex: expectedHash,
+          sizeBytes: bytes.length,
+          prebundled: true,
+        ),
+      ),
       flush: true,
     );
+    manifestTmp.renameSync(manifestFile.path);
 
     final state = LocalAsrModelInstallState(
       spec: spec,
@@ -695,15 +927,21 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
     }
 
     final version = manifest['version']?.toString();
+    final manifestSize = (manifest['sizeBytes'] as num?)?.toInt();
     final primaryFile = File('${currentDir.path}/${spec.primaryFileName}');
     final fileBytes = primaryFile.existsSync() ? primaryFile.lengthSync() : 0;
 
+    final effectiveSpecForCheck = (version != null && version != spec.version)
+        ? spec.copyWithVersionHashAndSize(
+            version: version,
+            sha256Hex: manifest['sha256Hex']?.toString() ?? spec.sha256Hex,
+            sizeBytes: manifestSize ?? spec.sizeBytes,
+          )
+        : spec;
+
     final intact = await verifyModelIntegrity(
       spec.id,
-      specOverride: spec.copyWithVersionAndHashIfNeeded(
-        version: version ?? spec.version,
-        sha256Hex: manifest['sha256Hex']?.toString() ?? spec.sha256Hex,
-      ),
+      specOverride: effectiveSpecForCheck,
     );
     if (!intact) {
       return LocalAsrModelInstallState(
@@ -725,6 +963,130 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
       installedPath: currentDir.path,
       hasRollbackBackup: hasBackup,
     );
+  }
+
+  int _effectiveMinBytesFor(LocalAsrModelSpec spec) {
+    var minBytes = spec.effectiveMinValidSizeBytes;
+    if (_minAsrModelBytes != null && spec.isAcousticAsrModel) {
+      minBytes = math.max(minBytes, _minAsrModelBytes);
+    }
+    if (spec.bundledAssetPath != null) {
+      minBytes = math.max(minBytes, minRealAsrModelBytes);
+    }
+    return minBytes;
+  }
+
+  Map<String, Object?> _buildManifestPayload({
+    required LocalAsrModelSpec spec,
+    required String sha256Hex,
+    required int sizeBytes,
+    required bool prebundled,
+  }) {
+    final digest = _computeManifestDigest(
+      id: spec.id,
+      version: spec.version,
+      sha256Hex: sha256Hex,
+      sizeBytes: sizeBytes,
+      primaryFileName: spec.primaryFileName,
+      commercialAllowed: spec.commercialAllowed,
+    );
+    return <String, Object?>{
+      'id': spec.id,
+      'version': spec.version,
+      'sha256Hex': sha256Hex,
+      'sizeBytes': sizeBytes,
+      'primaryFileName': spec.primaryFileName,
+      'requiredFiles': spec.requiredFiles,
+      'commercialAllowed': spec.commercialAllowed,
+      'prebundled': prebundled,
+      'manifestDigest': digest,
+      'installedAtEpochMs': DateTime.now().millisecondsSinceEpoch,
+    };
+  }
+
+  static String _computeManifestDigest({
+    required String id,
+    required String version,
+    required String sha256Hex,
+    required int sizeBytes,
+    required String primaryFileName,
+    required bool commercialAllowed,
+  }) {
+    final payload =
+        'LifeOS_ModelManifest_v2|$id|$version|$sha256Hex|$sizeBytes|$primaryFileName|$commercialAllowed';
+    return sha256.convert(utf8.encode(payload)).toString().toLowerCase();
+  }
+
+  static bool _verifyManifestDigest(Map<String, dynamic> manifest) {
+    final actualDigest = (manifest['manifestDigest']?.toString() ?? '')
+        .trim()
+        .toLowerCase();
+    if (!_sha256HexRegex.hasMatch(actualDigest)) return false;
+    final id = manifest['id']?.toString() ?? '';
+    final version = manifest['version']?.toString() ?? '';
+    final shaHex = (manifest['sha256Hex']?.toString() ?? '')
+        .trim()
+        .toLowerCase();
+    final sizeBytes = (manifest['sizeBytes'] as num?)?.toInt() ?? 0;
+    final primaryFileName = manifest['primaryFileName']?.toString() ?? '';
+    final commercialAllowed = manifest['commercialAllowed'] == true;
+    final expected = _computeManifestDigest(
+      id: id,
+      version: version,
+      sha256Hex: shaHex,
+      sizeBytes: sizeBytes,
+      primaryFileName: primaryFileName,
+      commercialAllowed: commercialAllowed,
+    );
+    return actualDigest == expected;
+  }
+
+  Future<void> _cleanupStagingAfterFailure(
+    Directory stagingDir,
+    File partFile,
+    File tmpDownloadFile,
+  ) async {
+    await _safeDeleteFile(tmpDownloadFile);
+    await _safeDeleteFile(partFile);
+    await _cleanupTempArtifacts(stagingDir.parent);
+  }
+
+  Future<void> _cleanupTempArtifacts(Directory modelRoot) async {
+    if (!modelRoot.existsSync()) return;
+    try {
+      for (final entity in modelRoot.listSync(recursive: true)) {
+        if (entity is File) {
+          final lower = entity.path.toLowerCase();
+          if (lower.endsWith('.tmp')) {
+            await _safeDeleteFile(entity);
+          }
+        } else if (entity is Directory) {
+          final segments = entity.uri.pathSegments
+              .where((s) => s.isNotEmpty)
+              .toList(growable: false);
+          final name = segments.isEmpty ? '' : segments.last;
+          if (name.startsWith('install_') || name.startsWith('trash_')) {
+            try {
+              if (entity.existsSync()) {
+                await entity.delete(recursive: true);
+              }
+            } catch (_) {}
+          }
+        }
+      }
+      final stagingDir = Directory('${modelRoot.path}/staging');
+      if (stagingDir.existsSync() && stagingDir.listSync().isEmpty) {
+        await stagingDir.delete();
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _safeDeleteFile(File file) async {
+    try {
+      if (file.existsSync()) {
+        await file.delete();
+      }
+    } catch (_) {}
   }
 
   LocalAsrModelSpec? _findSpec(String modelId) {
@@ -763,9 +1125,10 @@ class LocalAsrModelManager implements LocalAsrModelRepository {
 }
 
 extension _LocalAsrModelSpecCopy on LocalAsrModelSpec {
-  LocalAsrModelSpec copyWithVersionAndHashIfNeeded({
+  LocalAsrModelSpec copyWithVersionHashAndSize({
     required String version,
     required String sha256Hex,
+    required int sizeBytes,
   }) {
     return LocalAsrModelSpec(
       id: id,
@@ -776,6 +1139,8 @@ extension _LocalAsrModelSpecCopy on LocalAsrModelSpec {
       commercialAllowed: commercialAllowed,
       version: version,
       sizeBytes: sizeBytes,
+      minValidSizeBytes: minValidSizeBytes,
+      expectedMagicHeader: expectedMagicHeader,
       sha256Hex: sha256Hex,
       downloadUrl: downloadUrl,
       sampleRateHz: sampleRateHz,

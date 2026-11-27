@@ -50,10 +50,12 @@ class InMemoryVoiceCapabilityStore implements VoiceCapabilityKeyValueStore {
 /// JSON-backed capability cache repository enforcing TTL & environment scoping (`VOICE-008`).
 class VoiceCapabilityRepositoryImpl implements VoiceCapabilityRepository {
   static const String storageKey = 'voice_v2_engine_capabilities_v1';
+  static const int maxStoredEntries = 32;
 
   final VoiceCapabilityKeyValueStore _store;
   final MonotonicClock _clock;
   final int _defaultTtlMs;
+  Future<void> _writeQueue = Future<void>.value();
 
   VoiceCapabilityRepositoryImpl({
     VoiceCapabilityKeyValueStore? store,
@@ -63,13 +65,19 @@ class VoiceCapabilityRepositoryImpl implements VoiceCapabilityRepository {
        _clock = clock ?? SystemMonotonicClock(),
        _defaultTtlMs = defaultTtlMs;
 
+  Future<T> _serialized<T>(Future<T> Function() op) {
+    final next = _writeQueue.then((_) => op(), onError: (_) => op());
+    _writeQueue = next.then((_) {}, onError: (_) {});
+    return next;
+  }
+
   @override
   Future<List<VoiceEngineCapabilityEntry>> loadEntries() async {
-    final raw = await _store.read(storageKey);
-    if (raw == null || raw.trim().isEmpty) {
-      return const <VoiceEngineCapabilityEntry>[];
-    }
     try {
+      final raw = await _store.read(storageKey);
+      if (raw == null || raw.trim().isEmpty) {
+        return const <VoiceEngineCapabilityEntry>[];
+      }
       final decoded = jsonDecode(raw);
       if (decoded is! List) return const <VoiceEngineCapabilityEntry>[];
       final entries = <VoiceEngineCapabilityEntry>[];
@@ -90,58 +98,66 @@ class VoiceCapabilityRepositoryImpl implements VoiceCapabilityRepository {
   }
 
   @override
-  Future<void> upsertEntry(VoiceEngineCapabilityEntry entry) async {
-    final entries = List<VoiceEngineCapabilityEntry>.from(await loadEntries());
-    final idx = entries.indexWhere(
-      (e) =>
-          e.engineId == entry.engineId &&
-          e.matchesEnvironment(
-            androidSdkInt: entry.androidSdkInt,
-            osBuildFingerprint: entry.osBuildFingerprint,
-            recognitionServiceVersion: entry.recognitionServiceVersion,
-            locale: entry.locale,
-            audioRoute: entry.audioRoute,
-          ),
-    );
-    if (idx >= 0) {
-      entries[idx] = entry;
-    } else {
-      entries.add(entry);
-    }
-    await _persist(entries);
+  Future<void> upsertEntry(VoiceEngineCapabilityEntry entry) {
+    return _serialized(() async {
+      final entries = List<VoiceEngineCapabilityEntry>.from(
+        await loadEntries(),
+      );
+      final idx = entries.indexWhere(
+        (e) =>
+            e.engineId == entry.engineId &&
+            e.matchesEnvironment(
+              androidSdkInt: entry.androidSdkInt,
+              osBuildFingerprint: entry.osBuildFingerprint,
+              recognitionServiceVersion: entry.recognitionServiceVersion,
+              locale: entry.locale,
+              audioRoute: entry.audioRoute,
+            ),
+      );
+      if (idx >= 0) {
+        entries[idx] = entry;
+      } else {
+        entries.add(entry);
+      }
+      await _persist(entries, nowMs: entry.checkedAtEpochMs);
+    });
   }
 
   @override
   Future<void> recordSuccess({
     required VoiceEngineId engineId,
     required VoiceEnvironmentSnapshot environment,
-  }) async {
-    final nowMs = _resolveEpochMs(environment);
-    final entries = List<VoiceEngineCapabilityEntry>.from(await loadEntries());
-    final idx = _findMatchingIndex(entries, engineId, environment);
-    if (idx >= 0 && !entries[idx].isExpired(nowMs)) {
-      entries[idx] = entries[idx].recordSuccess(nowEpochMs: nowMs);
-    } else {
-      final fresh = VoiceEngineCapabilityEntry(
-        engineId: engineId,
-        androidSdkInt: environment.androidSdkInt,
-        osBuildFingerprint: environment.osBuildFingerprint,
-        recognitionServiceVersion: environment.recognitionServiceVersion,
-        locale: environment.locale,
-        audioRoute: environment.audioRoute,
-        isAvailable: true,
-        supportsVietnamese: true,
-        checkedAtEpochMs: nowMs,
-        ttlMs: _defaultTtlMs,
-        recentSuccessCount: 1,
+  }) {
+    return _serialized(() async {
+      final nowMs = _resolveEpochMs(environment);
+      final entries = List<VoiceEngineCapabilityEntry>.from(
+        await loadEntries(),
       );
-      if (idx >= 0) {
-        entries[idx] = fresh;
+      final idx = _findMatchingIndex(entries, engineId, environment);
+      if (idx >= 0 && !entries[idx].isExpired(nowMs)) {
+        entries[idx] = entries[idx].recordSuccess(nowEpochMs: nowMs);
       } else {
-        entries.add(fresh);
+        final fresh = VoiceEngineCapabilityEntry(
+          engineId: engineId,
+          androidSdkInt: environment.androidSdkInt,
+          osBuildFingerprint: environment.osBuildFingerprint,
+          recognitionServiceVersion: environment.recognitionServiceVersion,
+          locale: environment.locale,
+          audioRoute: environment.audioRoute,
+          isAvailable: true,
+          supportsVietnamese: true,
+          checkedAtEpochMs: nowMs,
+          ttlMs: _defaultTtlMs,
+          recentSuccessCount: 1,
+        );
+        if (idx >= 0) {
+          entries[idx] = fresh;
+        } else {
+          entries.add(fresh);
+        }
       }
-    }
-    await _persist(entries);
+      await _persist(entries, nowMs: nowMs);
+    });
   }
 
   @override
@@ -151,44 +167,54 @@ class VoiceCapabilityRepositoryImpl implements VoiceCapabilityRepository {
     required String? errorCode,
     bool? stillAvailable,
     bool? stillSupportsVietnamese,
-  }) async {
-    final nowMs = _resolveEpochMs(environment);
-    final entries = List<VoiceEngineCapabilityEntry>.from(await loadEntries());
-    final idx = _findMatchingIndex(entries, engineId, environment);
-    if (idx >= 0 && !entries[idx].isExpired(nowMs)) {
-      entries[idx] = entries[idx].recordError(
-        nowEpochMs: nowMs,
-        errorCode: errorCode,
-        stillAvailable: stillAvailable,
-        stillSupportsVietnamese: stillSupportsVietnamese,
+  }) {
+    return _serialized(() async {
+      final nowMs = _resolveEpochMs(environment);
+      final entries = List<VoiceEngineCapabilityEntry>.from(
+        await loadEntries(),
       );
-    } else {
-      final fresh = VoiceEngineCapabilityEntry(
-        engineId: engineId,
-        androidSdkInt: environment.androidSdkInt,
-        osBuildFingerprint: environment.osBuildFingerprint,
-        recognitionServiceVersion: environment.recognitionServiceVersion,
-        locale: environment.locale,
-        audioRoute: environment.audioRoute,
-        isAvailable: stillAvailable ?? true,
-        supportsVietnamese: stillSupportsVietnamese ?? true,
-        checkedAtEpochMs: nowMs,
-        ttlMs: _defaultTtlMs,
-        recentErrorCount: 1,
-        consecutiveErrorCount: 1,
-        lastErrorCode: errorCode,
-      );
-      if (idx >= 0) {
-        entries[idx] = fresh;
+      final idx = _findMatchingIndex(entries, engineId, environment);
+      if (idx >= 0 && !entries[idx].isExpired(nowMs)) {
+        entries[idx] = entries[idx].recordError(
+          nowEpochMs: nowMs,
+          errorCode: errorCode,
+          stillAvailable: stillAvailable,
+          stillSupportsVietnamese: stillSupportsVietnamese,
+        );
       } else {
-        entries.add(fresh);
+        final fresh = VoiceEngineCapabilityEntry(
+          engineId: engineId,
+          androidSdkInt: environment.androidSdkInt,
+          osBuildFingerprint: environment.osBuildFingerprint,
+          recognitionServiceVersion: environment.recognitionServiceVersion,
+          locale: environment.locale,
+          audioRoute: environment.audioRoute,
+          isAvailable: stillAvailable ?? true,
+          supportsVietnamese: stillSupportsVietnamese ?? true,
+          checkedAtEpochMs: nowMs,
+          ttlMs: _defaultTtlMs,
+          recentErrorCount: 1,
+          consecutiveErrorCount: 1,
+          lastErrorCode: errorCode,
+        );
+        if (idx >= 0) {
+          entries[idx] = fresh;
+        } else {
+          entries.add(fresh);
+        }
       }
-    }
-    await _persist(entries);
+      await _persist(entries, nowMs: nowMs);
+    });
   }
 
   @override
-  Future<void> clearAll() => _store.delete(storageKey);
+  Future<void> clearAll() {
+    return _serialized(() async {
+      try {
+        await _store.delete(storageKey);
+      } catch (_) {}
+    });
+  }
 
   int _resolveEpochMs(VoiceEnvironmentSnapshot env) {
     return env.nowEpochMs > 0
@@ -214,10 +240,21 @@ class VoiceCapabilityRepositoryImpl implements VoiceCapabilityRepository {
     );
   }
 
-  Future<void> _persist(List<VoiceEngineCapabilityEntry> entries) {
+  Future<void> _persist(
+    List<VoiceEngineCapabilityEntry> entries, {
+    required int nowMs,
+  }) async {
+    final active = entries
+        .where((e) => !e.isExpired(nowMs))
+        .toList(growable: false);
+    final bounded = active.length > maxStoredEntries
+        ? active.sublist(active.length - maxStoredEntries)
+        : active;
     final encoded = jsonEncode(
-      entries.map((e) => e.toJson()).toList(growable: false),
+      bounded.map((e) => e.toJson()).toList(growable: false),
     );
-    return _store.write(storageKey, encoded);
+    try {
+      await _store.write(storageKey, encoded);
+    } catch (_) {}
   }
 }

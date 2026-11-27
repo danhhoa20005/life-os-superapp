@@ -95,20 +95,118 @@ class EngineSelectionResult extends Equatable {
   ];
 }
 
+/// Honest capability assessment across all 4 LifeOS voice input pathways (`M17.01`).
+class VoiceCapabilitySummary extends Equatable {
+  final bool systemOnlineAvailable;
+  final bool osOnDeviceAvailable;
+  final bool localRuntimeAvailable;
+  final bool manualFallbackAvailable;
+  final VoiceRecognitionPreference recommendedPreference;
+  final List<String> unavailableReasonsVi;
+
+  const VoiceCapabilitySummary({
+    required this.systemOnlineAvailable,
+    required this.osOnDeviceAvailable,
+    required this.localRuntimeAvailable,
+    this.manualFallbackAvailable = true,
+    required this.recommendedPreference,
+    this.unavailableReasonsVi = const <String>[],
+  });
+
+  bool get hasAnySpeechEngine =>
+      systemOnlineAvailable || osOnDeviceAvailable || localRuntimeAvailable;
+
+  @override
+  List<Object?> get props => <Object?>[
+    systemOnlineAvailable,
+    osOnDeviceAvailable,
+    localRuntimeAvailable,
+    manualFallbackAvailable,
+    recommendedPreference,
+    unavailableReasonsVi,
+  ];
+}
+
 /// Pure Dart engine selection policy enforcing `VOICE-007` (strict offline) & `VOICE-008` (TTL capability cache).
 class EngineSelectionPolicy {
   const EngineSelectionPolicy();
 
-  EngineSelectionResult selectEngines({
-    required VoiceRecognitionPreference preference,
+  /// Evaluates honest availability across the 4 modes:
+  /// 1) System Online (Google Speech / System Dialog)
+  /// 2) OS On-Device (Android 12+ offline recognizer)
+  /// 3) Local Runtime (Vosk / Sherpa-ONNX with verified >= 1 MB non-placeholder model)
+  /// 4) Manual Text Input (always available fallback)
+  VoiceCapabilitySummary assessCapabilities({
     required VoiceEnvironmentSnapshot environment,
     required List<VoiceEngineCapabilityEntry> capabilityEntries,
     required bool allowOnlineConsent,
     required bool localModelInstalled,
   }) {
-    final reasons = <String>[];
+    final activeCaps = _indexActiveCapabilities(environment, capabilityEntries);
 
-    // Index latest valid, non-expired capability entry matching current environment.
+    bool capHealthy(VoiceEngineId id) {
+      final cap = activeCaps[id];
+      return cap == null || (cap.isAvailable && cap.supportsVietnamese);
+    }
+
+    final systemOnline =
+        allowOnlineConsent &&
+        environment.isNetworkAvailable &&
+        ((environment.isGoogleSpeechAvailable &&
+                capHealthy(VoiceEngineId.androidSpeech)) ||
+            (environment.isSystemDialogAvailable &&
+                capHealthy(VoiceEngineId.systemDialog)));
+
+    final osOnDevice =
+        environment.androidSdkInt >= 31 &&
+        environment.isAndroidOnDeviceAvailable &&
+        capHealthy(VoiceEngineId.androidOnDevice);
+
+    final localRuntime =
+        localModelInstalled && capHealthy(VoiceEngineId.localAsr);
+
+    final reasons = <String>[];
+    if (!allowOnlineConsent) {
+      reasons.add('Đã tắt quyền nhận diện giọng nói trực tuyến.');
+    } else if (!environment.isNetworkAvailable) {
+      reasons.add('Không có kết nối mạng cho nhận diện trực tuyến.');
+    } else if (!environment.isGoogleSpeechAvailable &&
+        !environment.isSystemDialogAvailable) {
+      reasons.add('Thiết bị chưa có dịch vụ Google Speech / System Dialog.');
+    }
+    if (!osOnDevice) {
+      reasons.add(
+        environment.androidSdkInt < 31
+            ? 'Android On-Device yêu cầu Android 12 (API 31+).'
+            : 'Chưa bật gói tiếng Việt trên Android On-Device.',
+      );
+    }
+    if (!localRuntime) {
+      reasons.add(
+        'Chưa tích hợp bộ chạy offline nội bộ hoặc thiếu gói mô hình hợp lệ.',
+      );
+    }
+
+    final recommended = systemOnline
+        ? VoiceRecognitionPreference.hybridAuto
+        : (osOnDevice || localRuntime)
+        ? VoiceRecognitionPreference.offlineStrict
+        : VoiceRecognitionPreference.hybridAuto;
+
+    return VoiceCapabilitySummary(
+      systemOnlineAvailable: systemOnline,
+      osOnDeviceAvailable: osOnDevice,
+      localRuntimeAvailable: localRuntime,
+      manualFallbackAvailable: true,
+      recommendedPreference: recommended,
+      unavailableReasonsVi: List<String>.unmodifiable(reasons),
+    );
+  }
+
+  Map<VoiceEngineId, VoiceEngineCapabilityEntry> _indexActiveCapabilities(
+    VoiceEnvironmentSnapshot environment,
+    List<VoiceEngineCapabilityEntry> capabilityEntries,
+  ) {
     final activeCaps = <VoiceEngineId, VoiceEngineCapabilityEntry>{};
     for (final entry in capabilityEntries) {
       if (entry.isExpired(environment.nowEpochMs)) continue;
@@ -127,6 +225,20 @@ class EngineSelectionPolicy {
         activeCaps[entry.engineId] = entry;
       }
     }
+    return activeCaps;
+  }
+
+  EngineSelectionResult selectEngines({
+    required VoiceRecognitionPreference preference,
+    required VoiceEnvironmentSnapshot environment,
+    required List<VoiceEngineCapabilityEntry> capabilityEntries,
+    required bool allowOnlineConsent,
+    required bool localModelInstalled,
+  }) {
+    final reasons = <String>[];
+
+    // Index latest valid, non-expired capability entry matching current environment.
+    final activeCaps = _indexActiveCapabilities(environment, capabilityEntries);
 
     bool isEngineEligible(VoiceEngineId id) {
       final cap = activeCaps[id];
