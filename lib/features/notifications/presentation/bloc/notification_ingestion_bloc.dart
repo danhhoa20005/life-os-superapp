@@ -347,6 +347,32 @@ final class PushNotificationPermissionRequested
   List<Object?> get props => [userId];
 }
 
+final class ActivityTransactionCategoryUpdated
+    extends NotificationIngestionEvent {
+  final String userId;
+  final String transactionId;
+  final String categoryName;
+  final String? categoryId;
+  final String? rememberMerchantKeyword;
+
+  const ActivityTransactionCategoryUpdated({
+    required this.userId,
+    required this.transactionId,
+    required this.categoryName,
+    this.categoryId,
+    this.rememberMerchantKeyword,
+  });
+
+  @override
+  List<Object?> get props => [
+    userId,
+    transactionId,
+    categoryName,
+    categoryId,
+    rememberMerchantKeyword,
+  ];
+}
+
 final class _BankConnectionsUpdated extends NotificationIngestionEvent {
   final List<BankConnectionEntity> connections;
   const _BankConnectionsUpdated(this.connections);
@@ -410,6 +436,7 @@ final class NotificationIngestionState extends Equatable {
   final PaymentOrderEntity? latestCreatedOrder;
   final IngestionOutcome? lastOutcome;
   final BankReconciliationResult? lastReconciliationResult;
+  final String? lastCorrelationId;
   final String? infoMessage;
   final String? warningMessage;
   final String? exportedJson;
@@ -431,6 +458,7 @@ final class NotificationIngestionState extends Equatable {
     this.latestCreatedOrder,
     this.lastOutcome,
     this.lastReconciliationResult,
+    this.lastCorrelationId,
     this.infoMessage,
     this.warningMessage,
     this.exportedJson,
@@ -441,6 +469,24 @@ final class NotificationIngestionState extends Equatable {
   LinkedBankAccountEntity? get defaultBankAccount =>
       linkedBankAccounts.where((a) => a.isDefault).firstOrNull ??
       linkedBankAccounts.firstOrNull;
+
+  BankSyncDiagnosticsReport buildRedactedSyncDiagnostics({
+    String? correlationId,
+    DateTime? generatedAt,
+  }) {
+    return BankSyncDiagnosticsBuilder.build(
+      correlationId: correlationId ?? lastCorrelationId,
+      generatedAt: generatedAt,
+      listenerPermissionGranted: isNativePermissionGranted,
+      pushPermissionGranted: isPushPermissionGranted,
+      consentEnabled: consent?.enabled ?? false,
+      allowlistedPackagesCount: consent?.allowedPackages.length ?? 0,
+      connections: bankConnections,
+      notifications: financialNotifications,
+      lastReconciliation: lastReconciliationResult,
+      rawErrorMessage: failure?.message ?? warningMessage,
+    );
+  }
 
   NotificationIngestionState copyWith({
     bool? isLoading,
@@ -459,6 +505,8 @@ final class NotificationIngestionState extends Equatable {
     IngestionOutcome? lastOutcome,
     BankReconciliationResult? lastReconciliationResult,
     bool clearLastReconciliationResult = false,
+    String? lastCorrelationId,
+    bool clearLastCorrelationId = false,
     String? infoMessage,
     bool clearInfoMessage = false,
     String? warningMessage,
@@ -491,6 +539,9 @@ final class NotificationIngestionState extends Equatable {
       lastReconciliationResult: clearLastReconciliationResult
           ? null
           : (lastReconciliationResult ?? this.lastReconciliationResult),
+      lastCorrelationId: clearLastCorrelationId
+          ? null
+          : (lastCorrelationId ?? this.lastCorrelationId),
       infoMessage: clearInfoMessage ? null : (infoMessage ?? this.infoMessage),
       warningMessage: clearWarningMessage
           ? null
@@ -517,6 +568,7 @@ final class NotificationIngestionState extends Equatable {
     latestCreatedOrder,
     lastOutcome,
     lastReconciliationResult,
+    lastCorrelationId,
     infoMessage,
     warningMessage,
     exportedJson,
@@ -596,6 +648,10 @@ class NotificationIngestionBloc
     on<PushNotificationPermissionRequested>(
       _onPushPermissionRequested,
       transformer: droppable(),
+    );
+    on<ActivityTransactionCategoryUpdated>(
+      _onActivityCategoryUpdated,
+      transformer: sequential(),
     );
     on<PaymentOrderCreated>(_onPaymentOrderCreated, transformer: sequential());
     on<PaymentOrderStatusMarked>(
@@ -791,7 +847,19 @@ class NotificationIngestionBloc
     Emitter<NotificationIngestionState> emit,
   ) async {
     final granted = await _repository.isNativeNotificationAccessGranted();
-    emit(state.copyWith(isNativePermissionGranted: granted));
+    var pushGranted = state.isPushPermissionGranted;
+    if (NativePermissionsService.instance.isSupportedPlatform) {
+      try {
+        final permSnap = await NativePermissionsService.instance.checkAll();
+        pushGranted = permSnap.notifications;
+      } catch (_) {}
+    }
+    emit(
+      state.copyWith(
+        isNativePermissionGranted: granted,
+        isPushPermissionGranted: pushGranted,
+      ),
+    );
   }
 
   Future<void> _onOpenNativePermSettings(
@@ -809,15 +877,17 @@ class NotificationIngestionBloc
       userId: event.userId,
       enabled: event.enabled,
       allowedPackages: event.allowedPackages,
-      autoConfirmSignals: event.autoConfirmSignals,
-      voiceSoundboxEnabled: event.voiceSoundboxEnabled,
+      autoConfirmSignals: event.enabled ? event.autoConfirmSignals : false,
+      voiceSoundboxEnabled: event.enabled ? event.voiceSoundboxEnabled : false,
       syncObservedBalance: event.syncObservedBalance,
     );
     var pushGranted = state.isPushPermissionGranted;
     if (event.enabled && _fcmService != null) {
       pushGranted = await _fcmService.bindAuthenticatedUser(event.userId);
     }
-    if (event.voiceSoundboxEnabled != null) {
+    if (!event.enabled) {
+      _fcmService?.updateSoundboxPolicy(voiceSoundboxEnabled: false);
+    } else if (event.voiceSoundboxEnabled != null) {
       _fcmService?.updateSoundboxPolicy(
         voiceSoundboxEnabled: event.voiceSoundboxEnabled,
       );
@@ -1085,11 +1155,15 @@ class NotificationIngestionBloc
         ),
       ),
       (result) {
+        final corrId = (result.jobId != null && result.jobId!.trim().isNotEmpty)
+            ? result.jobId!.trim()
+            : state.lastCorrelationId;
         if (!result.ok) {
           emit(
             state.copyWith(
               isLoading: false,
               lastReconciliationResult: result,
+              lastCorrelationId: corrId,
               failure: ValidationFailure(
                 message: (result.reason != null && result.reason!.isNotEmpty)
                     ? result.reason!
@@ -1109,6 +1183,7 @@ class NotificationIngestionBloc
             state.copyWith(
               isLoading: false,
               lastReconciliationResult: result,
+              lastCorrelationId: corrId,
               warningMessage:
                   'Đã đồng bộ một phần (${result.processedCount} GD mới$invalidNote; còn giao dịch chưa tải — bấm Tiếp tục đối soát để hoàn tất).',
               clearInfoMessage: true,
@@ -1122,6 +1197,7 @@ class NotificationIngestionBloc
             state.copyWith(
               isLoading: false,
               lastReconciliationResult: result,
+              lastCorrelationId: corrId,
               warningMessage:
                   'Đã đối soát ${result.processedCount} GD mới, phát hiện ${result.invalidCount} bản ghi không hợp lệ bị bỏ qua.',
               clearInfoMessage: true,
@@ -1134,6 +1210,7 @@ class NotificationIngestionBloc
           state.copyWith(
             isLoading: false,
             lastReconciliationResult: result,
+            lastCorrelationId: corrId,
             infoMessage:
                 'Đã đối soát bù từ máy chủ SePay (${result.processedCount} giao dịch mới).',
             clearWarningMessage: true,
@@ -1199,6 +1276,37 @@ class NotificationIngestionBloc
         ),
       ),
     );
+  }
+
+  Future<void> _onActivityCategoryUpdated(
+    ActivityTransactionCategoryUpdated event,
+    Emitter<NotificationIngestionState> emit,
+  ) async {
+    final res = await _repository.reclassifyActivityTransactionCategory(
+      userId: event.userId,
+      transactionId: event.transactionId,
+      categoryName: event.categoryName,
+      categoryId: event.categoryId,
+    );
+    await res.fold<
+      Future<void>
+    >((f) async => emit(state.copyWith(failure: f)), (_) async {
+      final kw = event.rememberMerchantKeyword?.trim();
+      if (kw != null && kw.isNotEmpty) {
+        await _repository.saveMerchantCategoryRule(
+          userId: event.userId,
+          keyword: kw,
+          categoryName: event.categoryName,
+        );
+      }
+      emit(
+        state.copyWith(
+          infoMessage:
+              'Đã phân loại giao dịch thành "${event.categoryName}" (giữ nguyên chứng từ ngân hàng).',
+          clearFailure: true,
+        ),
+      );
+    });
   }
 
   Future<void> _onSessionClearedOnLogout(

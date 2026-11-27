@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
@@ -44,6 +45,10 @@ class _ActivityFeedMeta {
   final LifeOsAccentTone tone;
   final String targetRoute;
   final VoidCallback onTap;
+  final String? transactionId;
+  final String? currentCategoryName;
+  final String? merchantForRule;
+  final bool canReclassify;
 
   const _ActivityFeedMeta({
     required this.dedupKey,
@@ -60,6 +65,10 @@ class _ActivityFeedMeta {
     required this.tone,
     required this.targetRoute,
     required this.onTap,
+    this.transactionId,
+    this.currentCategoryName,
+    this.merchantForRule,
+    this.canReclassify = false,
   });
 }
 
@@ -296,7 +305,145 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
     );
   }
 
+  Future<void> _openReclassifyCategorySheet(_ActivityFeedMeta meta) async {
+    final txId = meta.transactionId?.trim();
+    final userId = context.read<AuthBloc>().state.user?.id;
+    if (txId == null || txId.isEmpty || userId == null || userId.isEmpty) {
+      return;
+    }
+    final bloc = context.read<NotificationIngestionBloc>();
+    final presets = <String>{
+      if (meta.currentCategoryName != null &&
+          meta.currentCategoryName!.trim().isNotEmpty)
+        meta.currentCategoryName!.trim(),
+      'Ăn uống',
+      'Di chuyển',
+      'Mua sắm',
+      'Hóa đơn',
+      'Y tế',
+      'Phí ngân hàng',
+      'Nhà cửa',
+      'Giải trí',
+      'Hoàn tiền',
+      'Thu nhập',
+      'Thu nhập khác',
+    }.toList(growable: false);
+
+    var selectedCat = meta.currentCategoryName?.trim().isNotEmpty == true
+        ? meta.currentCategoryName!.trim()
+        : (meta.category == 'credit' ? 'Thu nhập' : 'Ăn uống');
+    var rememberRule = false;
+    final cleanKeyword = (meta.merchantForRule ?? '').trim();
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) {
+            final c = TammySemanticColors.of(ctx);
+            return SafeArea(
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+                ),
+                child: SingleChildScrollView(
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    4,
+                    16,
+                    MediaQuery.viewInsetsOf(ctx).bottom + 20,
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Phân loại giao dịch',
+                        style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Chỉ cập nhật danh mục phân loại; nguồn ngân hàng, số tiền và trạng thái đối soát được giữ nguyên.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: c.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: presets.map((cat) {
+                          return ChoiceChip(
+                            key: Key('reclassify_chip_$cat'),
+                            label: Text(cat),
+                            selected: selectedCat == cat,
+                            onSelected: (_) =>
+                                setSheetState(() => selectedCat = cat),
+                          );
+                        }).toList(),
+                      ),
+                      if (cleanKeyword.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: Text(
+                            'Ghi nhớ tự động cho "$cleanKeyword"',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          value: rememberRule,
+                          onChanged: (v) =>
+                              setSheetState(() => rememberRule = v ?? false),
+                        ),
+                      ],
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          key: const Key('confirm_reclassify_tx_btn'),
+                          onPressed: () {
+                            bloc.add(
+                              ActivityTransactionCategoryUpdated(
+                                userId: userId,
+                                transactionId: txId,
+                                categoryName: selectedCat,
+                                rememberMerchantKeyword: rememberRule
+                                    ? cleanKeyword
+                                    : null,
+                              ),
+                            );
+                            Navigator.of(sheetCtx).pop();
+                            if (mounted) {
+                              LifeOsTopToast.show(
+                                context,
+                                'Đã phân loại thành "$selectedCat".',
+                                kind: LifeOsToastKind.success,
+                              );
+                            }
+                          },
+                          icon: const Icon(Icons.check_rounded, size: 18),
+                          label: const Text('Lưu phân loại'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
   Future<void> _openNotificationExperienceSheet() async {
+    final bloc = context.read<NotificationIngestionBloc>();
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -437,6 +584,78 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
                         icon: const Icon(Icons.security_rounded, size: 18),
                         label: const Text('Quyền đọc ngân hàng & Bảo mật'),
                       ),
+                      const SizedBox(height: 12),
+                      Builder(
+                        builder: (diagCtx) {
+                          final report = bloc.state
+                              .buildRedactedSyncDiagnostics();
+                          return LifeOsDetailsDiscloseSection(
+                            toggleKey: const Key(
+                              'activity_sync_diagnostics_toggle',
+                            ),
+                            label: 'Chẩn đoán đồng bộ (đã che PII)',
+                            expandedLabel: 'Ẩn chẩn đoán đồng bộ',
+                            child: LifeOsSoftCard(
+                              padding: const EdgeInsets.all(12),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Mã đối chiếu: ${report.correlationId}',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: c.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    'Kết nối: ${report.connectedCount}/${report.totalConnections} · '
+                                    'Chờ thu hồi: ${report.pendingRevocationCount} · '
+                                    'Tin ngân hàng: ${report.totalNotificationsCount} '
+                                    '(Tạm: ${report.provisionalCount}, Đối soát: ${report.needsReviewCount}) · '
+                                    'Lỗi: ${report.redactedErrorStatus ?? 'Không có'}',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: c.textSecondary,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  OutlinedButton.icon(
+                                    key: const Key(
+                                      'activity_copy_diagnostics_btn',
+                                    ),
+                                    onPressed: () async {
+                                      await Clipboard.setData(
+                                        ClipboardData(
+                                          text: report
+                                              .exportRedactedJsonString(),
+                                        ),
+                                      );
+                                      if (!diagCtx.mounted) return;
+                                      LifeOsTopToast.show(
+                                        diagCtx,
+                                        'Đã sao chép chẩn đoán đồng bộ đã che PII (${report.correlationId}).',
+                                        kind: LifeOsToastKind.success,
+                                      );
+                                    },
+                                    icon: const Icon(
+                                      Icons.content_copy_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text(
+                                      'Sao chép chẩn đoán đã che PII',
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
                     ],
                   );
                 },
@@ -462,6 +681,9 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
     final vehicles = context.select((VehicleBloc b) => b.state.vehicles);
     final now = DateTime.now();
 
+    final txById = <String, dynamic>{
+      for (final tx in allTransactions) tx.id: tx,
+    };
     final seenTxIds = <String>{};
     final items = <_ActivityFeedMeta>[];
 
@@ -474,6 +696,7 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
       if (hasTx) {
         seenTxIds.add(fn.transactionId);
       }
+      final linkedTx = hasTx ? txById[fn.transactionId] : null;
       final sign = fn.direction == 'credit' ? '+' : '-';
       final amountText =
           '$sign${VndAmount.format(fn.amountMinor)} · ${fn.bankName} ${fn.accountMasked}';
@@ -507,6 +730,10 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
           targetRoute: hasTx
               ? '/auto-tx-review?txId=${Uri.encodeQueryComponent(fn.transactionId)}'
               : '/notifications-privacy',
+          transactionId: hasTx ? fn.transactionId : null,
+          currentCategoryName: linkedTx?.categoryName as String?,
+          merchantForRule: (linkedTx?.merchant as String?) ?? fn.content,
+          canReclassify: hasTx && !(linkedTx?.isReversed == true),
           onTap: () {
             if (hasTx) {
               context.push(
@@ -559,6 +786,10 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
           icon: Icons.account_balance_wallet_outlined,
           tone: isCredit ? LifeOsAccentTone.emerald : LifeOsAccentTone.coral,
           targetRoute: '/auto-tx-review',
+          transactionId: tx.id,
+          currentCategoryName: tx.categoryName,
+          merchantForRule: tx.merchant,
+          canReclassify: !tx.isReversed,
           onTap: () => context.push('/auto-tx-review', extra: tx),
         ),
       );
@@ -804,6 +1035,29 @@ class _ActivityNotificationsPageState extends State<ActivityNotificationsPage> {
                           LifeOsStatusPill(
                             label: meta.metaBadge!,
                             tone: meta.tone,
+                          ),
+                        if (meta.canReclassify && meta.transactionId != null)
+                          TextButton.icon(
+                            key: Key('reclassify_tx_btn_${meta.transactionId}'),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(64, 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              tapTargetSize: MaterialTapTargetSize.padded,
+                            ),
+                            onPressed: () => _openReclassifyCategorySheet(meta),
+                            icon: const Icon(Icons.label_outline, size: 16),
+                            label: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                meta.currentCategoryName?.trim().isNotEmpty ==
+                                        true
+                                    ? meta.currentCategoryName!.trim()
+                                    : 'Phân loại',
+                              ),
+                            ),
                           ),
                         TextButton.icon(
                           key: Key('snooze_btn_$dk'),
@@ -1442,6 +1696,7 @@ class _SettingsHubPageState extends State<SettingsHubPage>
                 enabled: v,
                 allowedPackages: pkgs,
                 autoConfirmSignals: v,
+                voiceSoundboxEnabled: v ? null : false,
               ),
             );
           },

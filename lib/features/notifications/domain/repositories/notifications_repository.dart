@@ -97,6 +97,14 @@ abstract interface class NotificationsRepository {
     required String categoryName,
   });
 
+  /// Reclassifies a transaction from Activity without altering immutable bank provenance fields (`M04.08`).
+  Future<Result<void>> reclassifyActivityTransactionCategory({
+    required String userId,
+    required String transactionId,
+    required String categoryName,
+    String? categoryId,
+  });
+
   /// Watches the user's linked receiving bank accounts for native VietQR generation & routing.
   Stream<Result<List<LinkedBankAccountEntity>>> watchLinkedBankAccounts(
     String userId,

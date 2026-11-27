@@ -1,4 +1,8 @@
+import 'dart:convert';
+
 import 'package:equatable/equatable.dart';
+
+import '../../../../core/security/bank_notification_parser.dart';
 
 /// Pure Dart Domain Entities for Real-Time Banking Capabilities, Multi-User Bank Connections,
 /// Financial Push Notifications, Privacy Preferences & Explainable Rule Engines.
@@ -295,13 +299,174 @@ class BankIntegrationCapability extends Equatable {
       ],
       lastVerifiedAt: _verifiedEpoch,
     ),
+    BankIntegrationCapability(
+      bankCode: 'VIB',
+      bankName: 'VIB',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'HDB',
+      bankName: 'HDBank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'SHB',
+      bankName: 'SHB',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'EIB',
+      bankName: 'Eximbank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'LPB',
+      bankName: 'LPBank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'SEAB',
+      bankName: 'SeABank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'CAKE',
+      bankName: 'Cake by VPBank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'TIMO',
+      bankName: 'Timo Digital Bank',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động tiền vào & tiền ra qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'MOMO',
+      bankName: 'Ví MoMo',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động ví điện tử qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
+    BankIntegrationCapability(
+      bankCode: 'ZALOPAY',
+      bankName: 'ZaloPay',
+      supportsWebhookCredit: false,
+      supportsWebhookDebit: false,
+      supportsApiCredit: false,
+      supportsApiDebit: false,
+      supportsAndroidCredit: true,
+      supportsAndroidDebit: true,
+      supportsVerifiedBalance: true,
+      requiredIntegrationType: BankIntegrationRequirement.androidOnly,
+      limitations: const [
+        'Nhận diện biến động ví điện tử qua Thông báo Android khi người dùng cấp quyền.',
+      ],
+      lastVerifiedAt: _verifiedEpoch,
+    ),
   ];
 
   static BankIntegrationCapability forBankCode(
     String bankCode, {
     String? fallbackName,
   }) {
-    final upper = bankCode.trim().toUpperCase();
+    var upper = bankCode.trim().toUpperCase();
+    if (upper == 'VTB') upper = 'CTG';
     for (final item in catalog) {
       if (item.bankCode == upper) return item;
     }
@@ -750,5 +915,283 @@ abstract final class ExplainableBankingRuleEngine {
       return 'Gói dịch vụ đăng ký';
     }
     return null;
+  }
+}
+
+/// Sanitized per-connection summary entry for redacted observability (`M04.08`).
+class BankConnectionDiagnosticItem extends Equatable {
+  final String connectionId;
+  final String bankCode;
+  final String accountMasked;
+  final BankConnectionStatus status;
+  final String consentStatus;
+  final String? redactedLastError;
+
+  const BankConnectionDiagnosticItem({
+    required this.connectionId,
+    required this.bankCode,
+    required this.accountMasked,
+    required this.status,
+    required this.consentStatus,
+    this.redactedLastError,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'connectionId': connectionId,
+    'bankCode': bankCode,
+    'accountMasked': accountMasked,
+    'status': status.name,
+    'consentStatus': consentStatus,
+    if (redactedLastError != null && redactedLastError!.isNotEmpty)
+      'lastError': redactedLastError,
+  };
+
+  @override
+  List<Object?> get props => [
+    connectionId,
+    bankCode,
+    accountMasked,
+    status,
+    consentStatus,
+    redactedLastError,
+  ];
+}
+
+/// PII-redacted banking sync diagnostics snapshot (`M04.08`).
+/// Exposes correlationId, aggregate counts, and redacted error status while strictly
+/// excluding full account numbers, API tokens, OTPs, emails, or phone numbers.
+class BankSyncDiagnosticsReport extends Equatable {
+  final String correlationId;
+  final DateTime generatedAt;
+  final bool listenerPermissionGranted;
+  final bool pushPermissionGranted;
+  final bool consentEnabled;
+  final int allowlistedPackagesCount;
+  final int totalConnections;
+  final int connectedCount;
+  final int pendingRevocationCount;
+  final int errorConnectionCount;
+  final int disconnectedCount;
+  final int totalNotificationsCount;
+  final int provisionalCount;
+  final int needsReviewCount;
+  final int verifiedCount;
+  final String? lastReconcileStatus;
+  final int? lastReconcileProcessedCount;
+  final int? lastReconcileInvalidCount;
+  final bool? lastReconcileIncomplete;
+  final String? redactedErrorStatus;
+  final List<BankConnectionDiagnosticItem> connections;
+
+  const BankSyncDiagnosticsReport({
+    required this.correlationId,
+    required this.generatedAt,
+    required this.listenerPermissionGranted,
+    required this.pushPermissionGranted,
+    required this.consentEnabled,
+    required this.allowlistedPackagesCount,
+    required this.totalConnections,
+    required this.connectedCount,
+    required this.pendingRevocationCount,
+    required this.errorConnectionCount,
+    required this.disconnectedCount,
+    required this.totalNotificationsCount,
+    required this.provisionalCount,
+    required this.needsReviewCount,
+    required this.verifiedCount,
+    this.lastReconcileStatus,
+    this.lastReconcileProcessedCount,
+    this.lastReconcileInvalidCount,
+    this.lastReconcileIncomplete,
+    this.redactedErrorStatus,
+    this.connections = const <BankConnectionDiagnosticItem>[],
+  });
+
+  Map<String, dynamic> toRedactedJson() => <String, dynamic>{
+    'correlationId': correlationId,
+    'generatedAt': generatedAt.toUtc().toIso8601String(),
+    'permissions': <String, dynamic>{
+      'androidNotificationAccessGranted': listenerPermissionGranted,
+      'postNotificationsGranted': pushPermissionGranted,
+    },
+    'deviceListenerConsent': <String, dynamic>{
+      'enabled': consentEnabled,
+      'allowlistedPackagesCount': allowlistedPackagesCount,
+    },
+    'connectionCounts': <String, dynamic>{
+      'total': totalConnections,
+      'connected': connectedCount,
+      'pendingRevocation': pendingRevocationCount,
+      'error': errorConnectionCount,
+      'disconnected': disconnectedCount,
+    },
+    'notificationCounts': <String, dynamic>{
+      'total': totalNotificationsCount,
+      'provisional': provisionalCount,
+      'needsReview': needsReviewCount,
+      'verified': verifiedCount,
+    },
+    if (lastReconcileStatus != null)
+      'lastReconciliation': <String, dynamic>{
+        'status': lastReconcileStatus,
+        'processedCount': lastReconcileProcessedCount ?? 0,
+        'invalidCount': lastReconcileInvalidCount ?? 0,
+        'incomplete': lastReconcileIncomplete ?? false,
+      },
+    'errorStatus': (redactedErrorStatus == null || redactedErrorStatus!.isEmpty)
+        ? 'none'
+        : redactedErrorStatus,
+    'connections': connections.map((c) => c.toJson()).toList(growable: false),
+  };
+
+  String exportRedactedJsonString() =>
+      const JsonEncoder.withIndent('  ').convert(toRedactedJson());
+
+  @override
+  List<Object?> get props => [
+    correlationId,
+    generatedAt,
+    listenerPermissionGranted,
+    pushPermissionGranted,
+    consentEnabled,
+    allowlistedPackagesCount,
+    totalConnections,
+    connectedCount,
+    pendingRevocationCount,
+    errorConnectionCount,
+    disconnectedCount,
+    totalNotificationsCount,
+    provisionalCount,
+    needsReviewCount,
+    verifiedCount,
+    lastReconcileStatus,
+    lastReconcileProcessedCount,
+    lastReconcileInvalidCount,
+    lastReconcileIncomplete,
+    redactedErrorStatus,
+    connections,
+  ];
+}
+
+abstract final class BankSyncDiagnosticsBuilder {
+  static String _sanitizeAccountMask(String rawMask) {
+    final digits = rawMask.replaceAll(RegExp(r'[^0-9]'), '');
+    if (digits.length > 4) {
+      return OtpRedactor.maskAccountNumber(digits);
+    }
+    final clean = OtpRedactor.redactBankSummary(rawMask.trim());
+    return clean.isEmpty ? '••••' : clean;
+  }
+
+  static BankSyncDiagnosticsReport build({
+    String? correlationId,
+    DateTime? generatedAt,
+    required bool listenerPermissionGranted,
+    required bool pushPermissionGranted,
+    required bool consentEnabled,
+    required int allowlistedPackagesCount,
+    required List<BankConnectionEntity> connections,
+    required List<FinancialNotificationEntity> notifications,
+    BankReconciliationResult? lastReconciliation,
+    String? rawErrorMessage,
+  }) {
+    final now = (generatedAt ?? DateTime.now()).toUtc();
+    final rawCid = correlationId?.trim().isNotEmpty == true
+        ? correlationId!.trim()
+        : (lastReconciliation?.jobId?.trim().isNotEmpty == true
+              ? lastReconciliation!.jobId!.trim()
+              : 'diag_${now.millisecondsSinceEpoch}');
+    final safeCid = OtpRedactor.redactBankSummary(rawCid);
+
+    var connected = 0;
+    var pendingRevocation = 0;
+    var errorConn = 0;
+    var disconnected = 0;
+    final diagConnections = <BankConnectionDiagnosticItem>[];
+    String? firstConnError;
+
+    for (final conn in connections) {
+      switch (conn.status) {
+        case BankConnectionStatus.connected:
+          connected += 1;
+        case BankConnectionStatus.pendingRevocation:
+          pendingRevocation += 1;
+        case BankConnectionStatus.error:
+          errorConn += 1;
+        case BankConnectionStatus.disconnected:
+          disconnected += 1;
+        case BankConnectionStatus.pendingVerification:
+          break;
+      }
+      final safeConnErr =
+          conn.lastError != null && conn.lastError!.trim().isNotEmpty
+          ? OtpRedactor.redactBankSummary(conn.lastError!)
+          : null;
+      if (firstConnError == null &&
+          safeConnErr != null &&
+          safeConnErr.isNotEmpty) {
+        firstConnError = safeConnErr;
+      }
+      diagConnections.add(
+        BankConnectionDiagnosticItem(
+          connectionId: OtpRedactor.redactBankSummary(conn.id),
+          bankCode: conn.bankCode,
+          accountMasked: _sanitizeAccountMask(conn.accountMasked),
+          status: conn.status,
+          consentStatus: conn.consentStatus,
+          redactedLastError: safeConnErr,
+        ),
+      );
+    }
+
+    final realNotifs = notifications
+        .where((n) => !n.isTestNotification)
+        .toList(growable: false);
+    var provisional = 0;
+    var needsReview = 0;
+    var verified = 0;
+    for (final n in realNotifs) {
+      final upper = n.verificationStatus.trim().toUpperCase();
+      if (upper == 'VERIFIED') {
+        verified += 1;
+      } else if (upper == 'NEEDS_REVIEW') {
+        needsReview += 1;
+      } else if (upper == 'PROVISIONAL') {
+        provisional += 1;
+      }
+    }
+
+    final rawErr = rawErrorMessage?.trim().isNotEmpty == true
+        ? rawErrorMessage!
+        : (lastReconciliation != null && !lastReconciliation.ok
+              ? (lastReconciliation.reason ?? lastReconciliation.status)
+              : firstConnError);
+    final safeError = rawErr != null && rawErr.trim().isNotEmpty
+        ? OtpRedactor.redactBankSummary(rawErr)
+        : null;
+
+    return BankSyncDiagnosticsReport(
+      correlationId: safeCid,
+      generatedAt: now,
+      listenerPermissionGranted: listenerPermissionGranted,
+      pushPermissionGranted: pushPermissionGranted,
+      consentEnabled: consentEnabled,
+      allowlistedPackagesCount: allowlistedPackagesCount,
+      totalConnections: connections.length,
+      connectedCount: connected,
+      pendingRevocationCount: pendingRevocation,
+      errorConnectionCount: errorConn,
+      disconnectedCount: disconnected,
+      totalNotificationsCount: realNotifs.length,
+      provisionalCount: provisional,
+      needsReviewCount: needsReview,
+      verifiedCount: verified,
+      lastReconcileStatus: lastReconciliation?.status,
+      lastReconcileProcessedCount: lastReconciliation?.processedCount,
+      lastReconcileInvalidCount: lastReconciliation?.invalidCount,
+      lastReconcileIncomplete: lastReconciliation?.incomplete,
+      redactedErrorStatus: safeError,
+      connections: diagConnections,
+    );
   }
 }
