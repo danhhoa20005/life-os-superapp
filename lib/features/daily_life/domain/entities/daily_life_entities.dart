@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:equatable/equatable.dart';
+import '../../../../core/utils/vietnamese_search_matcher.dart';
 
 // =============================================================================
 // 1. HYDRATION & DAILY WATER REMINDER ENTITIES
@@ -237,9 +240,12 @@ class SmartGroceryItemEntity extends Equatable {
   final String ownerId;
   final String name;
   final String quantityLabel;
+  final double quantity;
   final GroceryAisle aisle;
   final int estimatedMinor;
   final bool isBought;
+  final bool isShared;
+  final String? familyId;
   final bool inFridgeStorage;
   final DateTime? expiryDate;
 
@@ -248,12 +254,35 @@ class SmartGroceryItemEntity extends Equatable {
     required this.ownerId,
     required this.name,
     required this.quantityLabel,
+    this.quantity = 1.0,
     required this.aisle,
     required this.estimatedMinor,
     this.isBought = false,
+    this.isShared = false,
+    this.familyId,
     this.inFridgeStorage = false,
     this.expiryDate,
   });
+
+  /// Validates and parses positive grocery quantity (`> 0`). Returns `null` if <= 0 or NaN/Infinity.
+  static double? parsePositiveQuantity(
+    String quantityLabel, {
+    double? explicitQuantity,
+  }) {
+    if (explicitQuantity != null) {
+      if (!explicitQuantity.isFinite || explicitQuantity <= 0) return null;
+      return explicitQuantity;
+    }
+    final trimmed = quantityLabel.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(r'^(-?\d+(?:[.,]\d+)?)').firstMatch(trimmed);
+    if (match != null) {
+      final parsed = double.tryParse(match.group(1)!.replaceAll(',', '.'));
+      if (parsed == null || !parsed.isFinite || parsed <= 0) return null;
+      return parsed;
+    }
+    return 1.0;
+  }
 
   int? daysFreshRemaining(DateTime now) {
     if (expiryDate == null) return null;
@@ -268,9 +297,12 @@ class SmartGroceryItemEntity extends Equatable {
     ownerId,
     name,
     quantityLabel,
+    quantity,
     aisle,
     estimatedMinor,
     isBought,
+    isShared,
+    familyId,
     inFridgeStorage,
     expiryDate,
   ];
@@ -581,12 +613,78 @@ class VietnamEvnUtilityEngine {
     (tier: 6, label: 'Bậc 6 (401+ kWh)', capKwh: 999999, priceVnd: 3302),
   ];
 
-  static UtilityBillCalculation calculate({
+  static int calculateTieredWaterVnd(int m3) {
+    if (m3 <= 0) return 0;
+    const tiers = <({int capM3, int priceVnd})>[
+      (capM3: 10, priceVnd: 6800),
+      (capM3: 10, priceVnd: 8000),
+      (capM3: 10, priceVnd: 10200),
+      (capM3: 999999, priceVnd: 16500),
+    ];
+    var remaining = m3;
+    var total = 0;
+    for (final t in tiers) {
+      if (remaining <= 0) break;
+      final used = remaining > t.capM3 ? t.capM3 : remaining;
+      total += used * t.priceVnd;
+      remaining -= used;
+    }
+    return total;
+  }
+
+  static ({int? usage, String? error}) _resolveMeterDelta({
+    required int prevReading,
+    required int currReading,
+    required bool resetConfirmed,
+    int? meterCapacity,
+    required int maxAllowedUsage,
+    required String label,
+  }) {
+    if (prevReading < 0 || currReading < 0) {
+      return (usage: null, error: 'Chỉ số $label không được là số âm.');
+    }
+    if (currReading >= prevReading) {
+      final delta = currReading - prevReading;
+      if (delta > maxAllowedUsage) {
+        return (
+          usage: null,
+          error: 'Sản lượng $label vượt ngưỡng hợp lệ ($maxAllowedUsage).',
+        );
+      }
+      return (usage: delta, error: null);
+    }
+    if (!resetConfirmed) {
+      return (
+        usage: null,
+        error:
+            'Chỉ số $label mới ($currReading) nhỏ hơn chỉ số cũ ($prevReading). Vui lòng xác nhận quay vòng công tơ hoặc thay đồng hồ.',
+      );
+    }
+    if (meterCapacity != null) {
+      if (meterCapacity <= prevReading) {
+        return (
+          usage: null,
+          error: 'Giới hạn đồng hồ $label phải lớn hơn chỉ số cũ.',
+        );
+      }
+      final rolled = (meterCapacity - prevReading) + currReading;
+      return (usage: rolled.clamp(0, maxAllowedUsage), error: null);
+    }
+    return (usage: currReading.clamp(0, maxAllowedUsage), error: null);
+  }
+
+  /// Strict validated calculation rejecting unconfirmed reverse meter readings and supporting rollover.
+  static ({UtilityBillCalculation? result, String? error}) calculateValidated({
     required int prevElectricKwh,
     required int currElectricKwh,
     required int prevWaterM3,
     required int currWaterM3,
+    bool electricMeterResetConfirmed = false,
+    int? electricMeterCapacity,
+    bool waterMeterResetConfirmed = false,
+    int? waterMeterCapacity,
     bool useEvnTieredTariff = true,
+    bool useWaterTieredTariff = false,
     EvnTariffPolicy policy = EvnTariffPolicy.qd2892Nov2026,
     int vatRatePercent = 8,
     int customFlatElectricVndPerKwh = 3800,
@@ -594,8 +692,117 @@ class VietnamEvnUtilityEngine {
     int internetAndManagementMinor = 220000,
     int splitMemberCount = 1,
   }) {
-    final kwh = (currElectricKwh - prevElectricKwh).clamp(0, 100000);
-    final m3 = (currWaterM3 - prevWaterM3).clamp(0, 10000);
+    if (internetAndManagementMinor < 0 ||
+        waterVndPerM3 < 0 ||
+        customFlatElectricVndPerKwh < 0) {
+      return (
+        result: null,
+        error: 'Đơn giá và phí dịch vụ không được là số âm.',
+      );
+    }
+    final elecRes = _resolveMeterDelta(
+      prevReading: prevElectricKwh,
+      currReading: currElectricKwh,
+      resetConfirmed: electricMeterResetConfirmed,
+      meterCapacity: electricMeterCapacity,
+      maxAllowedUsage: 100000,
+      label: 'điện (kWh)',
+    );
+    if (elecRes.error != null) {
+      return (result: null, error: elecRes.error);
+    }
+    final waterRes = _resolveMeterDelta(
+      prevReading: prevWaterM3,
+      currReading: currWaterM3,
+      resetConfirmed: waterMeterResetConfirmed,
+      meterCapacity: waterMeterCapacity,
+      maxAllowedUsage: 10000,
+      label: 'nước (m3)',
+    );
+    if (waterRes.error != null) {
+      return (result: null, error: waterRes.error);
+    }
+    return (
+      result: _calculateFromUsage(
+        kwh: elecRes.usage!,
+        m3: waterRes.usage!,
+        useEvnTieredTariff: useEvnTieredTariff,
+        useWaterTieredTariff: useWaterTieredTariff,
+        policy: policy,
+        vatRatePercent: vatRatePercent,
+        customFlatElectricVndPerKwh: customFlatElectricVndPerKwh,
+        waterVndPerM3: waterVndPerM3,
+        internetAndManagementMinor: internetAndManagementMinor,
+        splitMemberCount: splitMemberCount,
+      ),
+      error: null,
+    );
+  }
+
+  static UtilityBillCalculation calculate({
+    required int prevElectricKwh,
+    required int currElectricKwh,
+    required int prevWaterM3,
+    required int currWaterM3,
+    bool electricMeterResetConfirmed = false,
+    int? electricMeterCapacity,
+    bool waterMeterResetConfirmed = false,
+    int? waterMeterCapacity,
+    bool useEvnTieredTariff = true,
+    bool useWaterTieredTariff = false,
+    EvnTariffPolicy policy = EvnTariffPolicy.qd2892Nov2026,
+    int vatRatePercent = 8,
+    int customFlatElectricVndPerKwh = 3800,
+    int waterVndPerM3 = 15000,
+    int internetAndManagementMinor = 220000,
+    int splitMemberCount = 1,
+  }) {
+    final kwh = currElectricKwh >= prevElectricKwh
+        ? (currElectricKwh - prevElectricKwh).clamp(0, 100000)
+        : (electricMeterResetConfirmed
+              ? (electricMeterCapacity != null &&
+                        electricMeterCapacity > prevElectricKwh
+                    ? ((electricMeterCapacity - prevElectricKwh) +
+                              currElectricKwh)
+                          .clamp(0, 100000)
+                    : currElectricKwh.clamp(0, 100000))
+              : 0);
+    final m3 = currWaterM3 >= prevWaterM3
+        ? (currWaterM3 - prevWaterM3).clamp(0, 10000)
+        : (waterMeterResetConfirmed
+              ? (waterMeterCapacity != null && waterMeterCapacity > prevWaterM3
+                    ? ((waterMeterCapacity - prevWaterM3) + currWaterM3).clamp(
+                        0,
+                        10000,
+                      )
+                    : currWaterM3.clamp(0, 10000))
+              : 0);
+    return _calculateFromUsage(
+      kwh: kwh,
+      m3: m3,
+      useEvnTieredTariff: useEvnTieredTariff,
+      useWaterTieredTariff: useWaterTieredTariff,
+      policy: policy,
+      vatRatePercent: vatRatePercent,
+      customFlatElectricVndPerKwh: customFlatElectricVndPerKwh,
+      waterVndPerM3: waterVndPerM3,
+      internetAndManagementMinor: internetAndManagementMinor,
+      splitMemberCount: splitMemberCount,
+    );
+  }
+
+  static UtilityBillCalculation _calculateFromUsage({
+    required int kwh,
+    required int m3,
+    required bool useEvnTieredTariff,
+    required bool useWaterTieredTariff,
+    required EvnTariffPolicy policy,
+    required int vatRatePercent,
+    required int customFlatElectricVndPerKwh,
+    required int waterVndPerM3,
+    required int internetAndManagementMinor,
+    required int splitMemberCount,
+  }) {
     final safeMembers = splitMemberCount.clamp(1, 30);
     final safeVatPct = vatRatePercent.clamp(0, 20);
 
@@ -624,7 +831,8 @@ class VietnamEvnUtilityEngine {
         elecPreVat += sub;
         remaining -= usedInTier;
       }
-      elecVat = ((elecPreVat * safeVatPct) / 100).round();
+      // Exact half-up integer rounding in VND without binary float rounding drift
+      elecVat = (elecPreVat * safeVatPct + 50) ~/ 100;
     } else {
       elecPreVat = kwh * customFlatElectricVndPerKwh.clamp(0, 50000);
       slices.add(
@@ -640,10 +848,12 @@ class VietnamEvnUtilityEngine {
     }
 
     final elecTotal = elecPreVat + elecVat;
-    final waterTotal = m3 * waterVndPerM3.clamp(0, 200000);
+    final waterTotal = useWaterTieredTariff
+        ? calculateTieredWaterVnd(m3)
+        : m3 * waterVndPerM3.clamp(0, 200000);
     final fixed = internetAndManagementMinor.clamp(0, 50000000);
     final grand = elecTotal + waterTotal + fixed;
-    final share = (grand / safeMembers).ceil();
+    final share = (grand + safeMembers - 1) ~/ safeMembers;
 
     return UtilityBillCalculation(
       kwhConsumed: kwh,
@@ -672,6 +882,10 @@ class UtilityMeterReadingEntity extends Equatable {
   final int fixedServicesMinor;
   final int totalAmountMinor;
   final bool isPaid;
+  final bool electricMeterRolledOver;
+  final bool waterMeterRolledOver;
+  final int? actualKwhUsed;
+  final int? actualWaterM3Used;
   final DateTime recordedAt;
 
   const UtilityMeterReadingEntity({
@@ -686,11 +900,24 @@ class UtilityMeterReadingEntity extends Equatable {
     required this.fixedServicesMinor,
     required this.totalAmountMinor,
     this.isPaid = false,
+    this.electricMeterRolledOver = false,
+    this.waterMeterRolledOver = false,
+    this.actualKwhUsed,
+    this.actualWaterM3Used,
     required this.recordedAt,
   });
 
-  int get kwhUsed => (currElectricKwh - prevElectricKwh).clamp(0, 100000);
-  int get waterM3Used => (currWaterM3 - prevWaterM3).clamp(0, 10000);
+  int get kwhUsed =>
+      actualKwhUsed ??
+      (currElectricKwh >= prevElectricKwh
+          ? (currElectricKwh - prevElectricKwh).clamp(0, 100000)
+          : (electricMeterRolledOver ? currElectricKwh.clamp(0, 100000) : 0));
+
+  int get waterM3Used =>
+      actualWaterM3Used ??
+      (currWaterM3 >= prevWaterM3
+          ? (currWaterM3 - prevWaterM3).clamp(0, 10000)
+          : (waterMeterRolledOver ? currWaterM3.clamp(0, 10000) : 0));
 
   @override
   List<Object?> get props => [
@@ -705,6 +932,10 @@ class UtilityMeterReadingEntity extends Equatable {
     fixedServicesMinor,
     totalAmountMinor,
     isPaid,
+    electricMeterRolledOver,
+    waterMeterRolledOver,
+    actualKwhUsed,
+    actualWaterM3Used,
     recordedAt,
   ];
 }
@@ -716,6 +947,8 @@ class HomeContractMaintenanceEntity extends Equatable {
   final int monthlyRentMinor;
   final int depositMinor;
   final int paymentDayOfMonth;
+  final String currencyCode;
+  final bool isCurrentPeriodPaid;
   final DateTime leaseEndDate;
   final String wifiCredentials;
   final String nextApplianceMaintenanceNote;
@@ -727,11 +960,61 @@ class HomeContractMaintenanceEntity extends Equatable {
     required this.monthlyRentMinor,
     required this.depositMinor,
     required this.paymentDayOfMonth,
+    this.currencyCode = 'VND',
+    this.isCurrentPeriodPaid = false,
     required this.leaseEndDate,
     this.wifiCredentials = '',
     this.nextApplianceMaintenanceNote =
         'Vệ sinh điều hòa & thay lõi lọc nước RO sau 90 ngày',
   });
+
+  static String? validateContract({
+    required String homeName,
+    required int monthlyRentMinor,
+    required int depositMinor,
+    required int paymentDayOfMonth,
+    String currencyCode = 'VND',
+  }) {
+    if (homeName.trim().isEmpty) {
+      return 'Vui lòng nhập tên nhà / căn hộ.';
+    }
+    if (monthlyRentMinor < 0 || depositMinor < 0) {
+      return 'Tiền thuê và tiền cọc không được là số âm.';
+    }
+    if (paymentDayOfMonth < 1 || paymentDayOfMonth > 31) {
+      return 'Ngày đến hạn thanh toán phải từ 1 đến 31.';
+    }
+    if (currencyCode.trim().toUpperCase() != 'VND') {
+      return 'Hiện tại hợp đồng nhà hỗ trợ đơn vị tiền tệ VND.';
+    }
+    return null;
+  }
+
+  /// Resolves the upcoming payment due date clamping month-end days (e.g., day 31 in Feb -> 28/29).
+  DateTime nextDueDateFrom(DateTime now) {
+    final today = DateTime(now.year, now.month, now.day);
+    final safeDay = paymentDayOfMonth.clamp(1, 31);
+    final daysInThisMonth = DateTime(today.year, today.month + 1, 0).day;
+    final candidate = DateTime(
+      today.year,
+      today.month,
+      math.min(safeDay, daysInThisMonth),
+    );
+    if (!candidate.isBefore(today)) {
+      return candidate;
+    }
+    final nextMonthFirst = DateTime(today.year, today.month + 1, 1);
+    final daysInNextMonth = DateTime(
+      nextMonthFirst.year,
+      nextMonthFirst.month + 1,
+      0,
+    ).day;
+    return DateTime(
+      nextMonthFirst.year,
+      nextMonthFirst.month,
+      math.min(safeDay, daysInNextMonth),
+    );
+  }
 
   int daysUntilLeaseExpiry(DateTime now) {
     final today = DateTime(now.year, now.month, now.day);
@@ -751,6 +1034,8 @@ class HomeContractMaintenanceEntity extends Equatable {
     monthlyRentMinor,
     depositMinor,
     paymentDayOfMonth,
+    currencyCode,
+    isCurrentPeriodPaid,
     leaseEndDate,
     wifiCredentials,
     nextApplianceMaintenanceNote,
@@ -1150,6 +1435,145 @@ class VietnamGrossNetTaxEngine {
   }
 }
 
+/// Strict per-UID Smart Notes search & filter engine supporting Vietnamese accent/unaccented matching.
+abstract final class SmartNoteSearchEngine {
+  static List<SmartLifeNoteEntity> filterAndSort({
+    required List<SmartLifeNoteEntity> notes,
+    required String activeUserId,
+    String rawQuery = '',
+  }) {
+    final cleanUid = activeUserId.trim();
+    if (cleanUid.isEmpty) return const [];
+    final q = rawQuery.trim();
+    final filtered = notes
+        .where((note) {
+          if (note.ownerId != cleanUid) return false;
+          if (q.isEmpty) return true;
+          return VietnameseSearchMatcher.matchesAny(q, [
+            note.title,
+            note.content,
+            note.categoryTag,
+            note.mood?.label,
+          ]);
+        })
+        .toList(growable: false);
+    filtered.sort((a, b) {
+      if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return filtered;
+  }
+}
+
+enum SalaryPlanStatus {
+  plannedDraft('Lương dự kiến (Kế hoạch)'),
+  postedActual('Thu nhập thực tế (Đã ghi sổ)');
+
+  final String label;
+  const SalaryPlanStatus(this.label);
+}
+
+class SalaryBucketAllocation extends Equatable {
+  final String key;
+  final String label;
+  final int percent;
+  final int amountMinor;
+
+  const SalaryBucketAllocation({
+    required this.key,
+    required this.label,
+    required this.percent,
+    required this.amountMinor,
+  });
+
+  @override
+  List<Object?> get props => [key, label, percent, amountMinor];
+}
+
+class VietnamSalaryPlanResult extends Equatable {
+  final SalaryPlanStatus status;
+  final bool isPostedToLedger;
+  final VietnamSalaryTaxResult taxResult;
+  final List<SalaryBucketAllocation> allocations;
+  final int totalAllocatedMinor;
+
+  const VietnamSalaryPlanResult({
+    required this.status,
+    required this.isPostedToLedger,
+    required this.taxResult,
+    required this.allocations,
+    required this.totalAllocatedMinor,
+  });
+
+  bool get matchesNetSalaryExact =>
+      totalAllocatedMinor == taxResult.netSalaryMinor;
+
+  @override
+  List<Object?> get props => [
+    status,
+    isPostedToLedger,
+    taxResult,
+    allocations,
+    totalAllocatedMinor,
+  ];
+}
+
+/// Pure-domain Salary Planning engine guaranteeing Draft vs Posted separation
+/// and exact 1-VND fund allocation without creating phantom money or implicit ledger writes.
+abstract final class VietnamSalaryPlannerEngine {
+  static VietnamSalaryPlanResult buildAllocationPlan({
+    required VietnamSalaryTaxResult salaryResult,
+    SalaryPlanStatus status = SalaryPlanStatus.plannedDraft,
+    bool isPostedToLedger = false,
+    int needsPercent = 50,
+    int savingsPercent = 30,
+    int wantsPercent = 20,
+  }) {
+    if (needsPercent < 0 ||
+        savingsPercent < 0 ||
+        wantsPercent < 0 ||
+        needsPercent + savingsPercent + wantsPercent != 100) {
+      throw ArgumentError('Tổng tỷ lệ phân bổ các quỹ phải bằng đúng 100%.');
+    }
+    final net = math.max(0, salaryResult.netSalaryMinor);
+    final rawNeeds = (net * needsPercent) ~/ 100;
+    final rawSavings = (net * savingsPercent) ~/ 100;
+    final rawWants = (net * wantsPercent) ~/ 100;
+    final remainder = net - (rawNeeds + rawSavings + rawWants);
+    // Assign rounding remainder (0..2 VND) to Savings bucket first so sum == net exactly
+    final adjSavings = rawSavings + remainder;
+    final allocations = <SalaryBucketAllocation>[
+      SalaryBucketAllocation(
+        key: 'needs',
+        label: 'Chi tiêu thiết yếu',
+        percent: needsPercent,
+        amountMinor: rawNeeds,
+      ),
+      SalaryBucketAllocation(
+        key: 'savings',
+        label: 'Tiết kiệm & Quỹ dự phòng',
+        percent: savingsPercent,
+        amountMinor: adjSavings,
+      ),
+      SalaryBucketAllocation(
+        key: 'wants',
+        label: 'Linh hoạt & Hưởng thụ',
+        percent: wantsPercent,
+        amountMinor: rawWants,
+      ),
+    ];
+    final sum = allocations.fold<int>(0, (acc, b) => acc + b.amountMinor);
+    return VietnamSalaryPlanResult(
+      status: status,
+      isPostedToLedger:
+          isPostedToLedger && status == SalaryPlanStatus.postedActual,
+      taxResult: salaryResult,
+      allocations: allocations,
+      totalAllocatedMinor: sum,
+    );
+  }
+}
+
 // =============================================================================
 // 5. UNIFIED DAILY LIFE SNAPSHOT FOR REACTIVE STREAMING
 // =============================================================================
@@ -1172,6 +1596,12 @@ class DailyLifeSnapshot extends Equatable {
   });
 
   static const empty = DailyLifeSnapshot();
+
+  List<SmartGroceryItemEntity> get personalGroceries =>
+      groceryItems.where((g) => !g.isShared).toList(growable: false);
+
+  List<SmartGroceryItemEntity> get sharedGroceries =>
+      groceryItems.where((g) => g.isShared).toList(growable: false);
 
   int get pendingGroceriesCount =>
       groceryItems.where((g) => !g.inFridgeStorage && !g.isBought).length;

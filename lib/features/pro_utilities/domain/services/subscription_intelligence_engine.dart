@@ -34,6 +34,8 @@ class RecurringServiceInput extends Equatable {
   final List<PriceHistoryPoint> priceHistory;
   final DateTime? lastUsedOrMatchedTxAt;
   final String? linkedBankTransactionId;
+  final bool isActive;
+  final bool isCancelled;
 
   const RecurringServiceInput({
     required this.id,
@@ -46,6 +48,8 @@ class RecurringServiceInput extends Equatable {
     this.priceHistory = const <PriceHistoryPoint>[],
     this.lastUsedOrMatchedTxAt,
     this.linkedBankTransactionId,
+    this.isActive = true,
+    this.isCancelled = false,
   });
 
   @override
@@ -60,6 +64,8 @@ class RecurringServiceInput extends Equatable {
     priceHistory,
     lastUsedOrMatchedTxAt,
     linkedBankTransactionId,
+    isActive,
+    isCancelled,
   ];
 }
 
@@ -129,6 +135,7 @@ abstract final class SubscriptionIntelligenceEngine {
     final matchedTx = <String, String>{};
 
     for (final svc in services) {
+      if (!svc.isActive || svc.isCancelled) continue;
       monthlyTotal += normalizeToMonthlyMinor(
         svc.currentAmountMinor,
         svc.cycle,

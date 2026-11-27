@@ -26,19 +26,27 @@ class SubscriptionIntelligenceBanner extends StatelessWidget {
     if (subscriptions.isEmpty) return const SizedBox.shrink();
     final c = TammySemanticColors.of(context);
 
-    final inputs = subscriptions.map((s) {
-      final cycle = s.cycle == SubscriptionCycle.yearly
-          ? BillingRecurrenceCycle.yearly
-          : BillingRecurrenceCycle.monthly;
-      return RecurringServiceInput(
-        id: s.id,
-        name: s.title,
-        currentAmountMinor: s.amountMinor,
-        cycle: cycle,
-        nextBillingDate: s.nextBillingOrExpiryDate,
-        remindDaysBefore: 5,
-      );
-    }).toList();
+    final inputs = subscriptions
+        .where((s) => s.status == SubscriptionStatus.active)
+        .map((s) {
+          final cycle = s.cycle == SubscriptionCycle.yearly
+              ? BillingRecurrenceCycle.yearly
+              : BillingRecurrenceCycle.monthly;
+          final normalizedAmount = s.cycle == SubscriptionCycle.quarterly
+              ? s.monthlyEquivalentMinor
+              : s.amountMinor;
+          return RecurringServiceInput(
+            id: s.id,
+            name: s.title,
+            currentAmountMinor: normalizedAmount,
+            cycle: cycle,
+            nextBillingDate: s.nextBillingOrExpiryDate,
+            remindDaysBefore: s.remindDaysBefore,
+            isActive: s.status == SubscriptionStatus.active,
+            isCancelled: s.status == SubscriptionStatus.cancelled,
+          );
+        })
+        .toList();
 
     final bankTxs = recentTransactions
         .where((t) => !t.isReversed && t.kind == TransactionKind.expense)

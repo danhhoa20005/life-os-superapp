@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -24,12 +23,18 @@ class HabitsFocusPage extends StatefulWidget {
 class _HabitsFocusPageState extends State<HabitsFocusPage>
     with WidgetsBindingObserver {
   int _selectedPresetMinutes = 25;
-  int _remainingSeconds = 25 * 60;
-  DateTime? _focusEndAt;
-  bool _isRunning = false;
+  FocusTimerSession? _focusSession;
   String _habitCategoryFilter = 'all';
   Timer? _timer;
   String? _activeUserId;
+
+  bool get _isRunning => _focusSession != null && !_focusSession!.isPaused;
+
+  int get _remainingSeconds {
+    final s = _focusSession;
+    if (s == null) return _selectedPresetMinutes * 60;
+    return s.remainingAt(DateTime.now().toUtc()).inSeconds;
+  }
 
   @override
   void initState() {
@@ -54,32 +59,35 @@ class _HabitsFocusPageState extends State<HabitsFocusPage>
   void _selectPreset(int mins) {
     _timer?.cancel();
     setState(() {
-      _isRunning = false;
-      _focusEndAt = null;
+      _focusSession = null;
       _selectedPresetMinutes = mins;
-      _remainingSeconds = mins * 60;
     });
   }
 
   void _syncClock() {
-    final endAt = _focusEndAt;
-    if (!_isRunning || endAt == null) return;
-    final left = endAt.difference(DateTime.now()).inSeconds;
-    if (left <= 0) {
-      _completeFocusSession();
-    } else if (left != _remainingSeconds && mounted) {
-      setState(() => _remainingSeconds = left);
+    final session = _focusSession;
+    if (session == null || session.isPaused) return;
+    final nowUtc = DateTime.now().toUtc();
+    if (session.isCompletedAt(nowUtc)) {
+      if (!session.completionRecorded) {
+        _completeFocusSession();
+      }
+      return;
+    }
+    if (mounted) {
+      setState(() {});
     }
   }
 
   void _completeFocusSession() {
     _timer?.cancel();
+    final session = _focusSession;
+    if (session != null && session.completionRecorded) return;
     final uid = _activeUserId;
     final mins = _selectedPresetMinutes;
     setState(() {
-      _isRunning = false;
-      _focusEndAt = null;
-      _remainingSeconds = mins * 60;
+      _focusSession = session?.markCompletionRecorded();
+      _focusSession = null;
     });
     if (uid != null && mounted) {
       context.read<ProUtilitiesBloc>().add(
@@ -99,23 +107,23 @@ class _HabitsFocusPageState extends State<HabitsFocusPage>
 
   void _toggleTimer(String userId) {
     _activeUserId = userId;
-    if (_isRunning) {
+    final nowUtc = DateTime.now().toUtc();
+    final session = _focusSession;
+    if (session != null && !session.isPaused) {
       _timer?.cancel();
-      final endAt = _focusEndAt;
-      final remaining = endAt == null
-          ? _remainingSeconds
-          : math.max(1, endAt.difference(DateTime.now()).inSeconds);
       setState(() {
-        _isRunning = false;
-        _focusEndAt = null;
-        _remainingSeconds = remaining;
+        _focusSession = session.pause(nowUtc);
       });
       return;
     }
 
     setState(() {
-      _isRunning = true;
-      _focusEndAt = DateTime.now().add(Duration(seconds: _remainingSeconds));
+      _focusSession = session == null
+          ? FocusTimerSession.start(
+              nowUtc: nowUtc,
+              plannedDuration: Duration(minutes: _selectedPresetMinutes),
+            )
+          : session.resume(nowUtc);
     });
     _timer?.cancel();
     _timer = Timer.periodic(const Duration(seconds: 1), (t) {
@@ -557,10 +565,17 @@ class _HabitsFocusPageState extends State<HabitsFocusPage>
                                     child: LifeOsSoftCard(
                                       onTap: () =>
                                           context.read<ProUtilitiesBloc>().add(
-                                            HabitToggledToday(
-                                              userId: userId,
-                                              habit: h,
-                                            ),
+                                            doneToday
+                                                ? HabitUndoCheckInRequested(
+                                                    userId: userId,
+                                                    habitId: h.id,
+                                                    date: now,
+                                                  )
+                                                : HabitCheckInRequested(
+                                                    userId: userId,
+                                                    habitId: h.id,
+                                                    date: now,
+                                                  ),
                                           ),
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 14,

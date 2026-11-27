@@ -48,8 +48,11 @@ abstract interface class DailyLifeRepository {
     required String userId,
     required String name,
     required String quantityLabel,
+    double? quantity,
     required GroceryAisle aisle,
     required int estimatedMinor,
+    bool isShared = false,
+    String? familyId,
     bool inFridgeStorage = false,
     DateTime? expiryDate,
   });
@@ -63,6 +66,7 @@ abstract interface class DailyLifeRepository {
   Future<Result<void>> toggleGroceryBought({
     required String userId,
     required SmartGroceryItemEntity item,
+    bool? targetBought,
   });
 
   Future<Result<void>> moveGroceryToFridge({
@@ -90,6 +94,10 @@ abstract interface class DailyLifeRepository {
     required int fixedServicesMinor,
     required int totalAmountMinor,
     bool isPaid = false,
+    bool electricMeterResetConfirmed = false,
+    int? electricMeterCapacity,
+    bool waterMeterResetConfirmed = false,
+    int? waterMeterCapacity,
   });
 
   Future<Result<void>> markUtilityReadingPaid({
@@ -103,6 +111,8 @@ abstract interface class DailyLifeRepository {
     required int monthlyRentMinor,
     required int depositMinor,
     required int paymentDayOfMonth,
+    String currencyCode = 'VND',
+    bool isCurrentPeriodPaid = false,
     required DateTime leaseEndDate,
     required String wifiCredentials,
     required String nextApplianceMaintenanceNote,

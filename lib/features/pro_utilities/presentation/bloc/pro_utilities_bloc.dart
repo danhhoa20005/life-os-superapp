@@ -29,6 +29,9 @@ final class SubscriptionOrWarrantyAdded extends ProUtilitiesEvent {
   final int amountMinor;
   final DateTime nextBillingOrExpiryDate;
   final String serialOrNote;
+  final SubscriptionStatus status;
+  final bool autoRenew;
+  final bool isChargeConfirmed;
 
   const SubscriptionOrWarrantyAdded({
     required this.userId,
@@ -38,6 +41,9 @@ final class SubscriptionOrWarrantyAdded extends ProUtilitiesEvent {
     required this.amountMinor,
     required this.nextBillingOrExpiryDate,
     this.serialOrNote = '',
+    this.status = SubscriptionStatus.active,
+    this.autoRenew = true,
+    this.isChargeConfirmed = false,
   });
 
   @override
@@ -49,6 +55,9 @@ final class SubscriptionOrWarrantyAdded extends ProUtilitiesEvent {
     amountMinor,
     nextBillingOrExpiryDate,
     serialOrNote,
+    status,
+    autoRenew,
+    isChargeConfirmed,
   ];
 }
 
@@ -61,6 +70,9 @@ final class SubscriptionOrWarrantySaved extends ProUtilitiesEvent {
   final int amountMinor;
   final DateTime nextBillingOrExpiryDate;
   final String serialOrNote;
+  final SubscriptionStatus status;
+  final bool autoRenew;
+  final bool isChargeConfirmed;
 
   const SubscriptionOrWarrantySaved({
     required this.userId,
@@ -71,6 +83,9 @@ final class SubscriptionOrWarrantySaved extends ProUtilitiesEvent {
     required this.amountMinor,
     required this.nextBillingOrExpiryDate,
     this.serialOrNote = '',
+    this.status = SubscriptionStatus.active,
+    this.autoRenew = true,
+    this.isChargeConfirmed = false,
   });
 
   @override
@@ -83,6 +98,9 @@ final class SubscriptionOrWarrantySaved extends ProUtilitiesEvent {
     amountMinor,
     nextBillingOrExpiryDate,
     serialOrNote,
+    status,
+    autoRenew,
+    isChargeConfirmed,
   ];
 }
 
@@ -151,6 +169,36 @@ final class HabitToggledToday extends ProUtilitiesEvent {
   List<Object?> get props => [userId, habit];
 }
 
+final class HabitCheckInRequested extends ProUtilitiesEvent {
+  final String userId;
+  final String habitId;
+  final DateTime? date;
+
+  const HabitCheckInRequested({
+    required this.userId,
+    required this.habitId,
+    this.date,
+  });
+
+  @override
+  List<Object?> get props => [userId, habitId, date];
+}
+
+final class HabitUndoCheckInRequested extends ProUtilitiesEvent {
+  final String userId;
+  final String habitId;
+  final DateTime? date;
+
+  const HabitUndoCheckInRequested({
+    required this.userId,
+    required this.habitId,
+    this.date,
+  });
+
+  @override
+  List<Object?> get props => [userId, habitId, date];
+}
+
 final class WellnessMetricsIncremented extends ProUtilitiesEvent {
   final String userId;
   final int addWaterMl;
@@ -175,6 +223,7 @@ final class WellnessMetricsIncremented extends ProUtilitiesEvent {
 
 final class GiftLedgerEntrySubmitted extends ProUtilitiesEvent {
   final String userId;
+  final String personId;
   final String contactName;
   final String relationshipGroup;
   final GiftDirection direction;
@@ -182,9 +231,11 @@ final class GiftLedgerEntrySubmitted extends ProUtilitiesEvent {
   final int amountMinor;
   final DateTime? eventDate;
   final String note;
+  final bool isPrivate;
 
   const GiftLedgerEntrySubmitted({
     required this.userId,
+    this.personId = '',
     required this.contactName,
     required this.relationshipGroup,
     required this.direction,
@@ -192,11 +243,13 @@ final class GiftLedgerEntrySubmitted extends ProUtilitiesEvent {
     required this.amountMinor,
     this.eventDate,
     this.note = '',
+    this.isPrivate = true,
   });
 
   @override
   List<Object?> get props => [
     userId,
+    personId,
     contactName,
     relationshipGroup,
     direction,
@@ -204,12 +257,14 @@ final class GiftLedgerEntrySubmitted extends ProUtilitiesEvent {
     amountMinor,
     eventDate,
     note,
+    isPrivate,
   ];
 }
 
 final class GiftLedgerEntryUpdated extends ProUtilitiesEvent {
   final String userId;
   final String entryId;
+  final String personId;
   final String contactName;
   final String relationshipGroup;
   final GiftDirection direction;
@@ -217,10 +272,12 @@ final class GiftLedgerEntryUpdated extends ProUtilitiesEvent {
   final int amountMinor;
   final DateTime eventDate;
   final String note;
+  final bool isPrivate;
 
   const GiftLedgerEntryUpdated({
     required this.userId,
     required this.entryId,
+    this.personId = '',
     required this.contactName,
     required this.relationshipGroup,
     required this.direction,
@@ -228,12 +285,14 @@ final class GiftLedgerEntryUpdated extends ProUtilitiesEvent {
     required this.amountMinor,
     required this.eventDate,
     this.note = '',
+    this.isPrivate = true,
   });
 
   @override
   List<Object?> get props => [
     userId,
     entryId,
+    personId,
     contactName,
     relationshipGroup,
     direction,
@@ -241,6 +300,7 @@ final class GiftLedgerEntryUpdated extends ProUtilitiesEvent {
     amountMinor,
     eventDate,
     note,
+    isPrivate,
   ];
 }
 
@@ -258,30 +318,50 @@ final class PackingTemplateSeeded extends ProUtilitiesEvent {
   final String userId;
   final String tripName;
   final List<String> itemTitles;
+  final bool isShared;
+  final String? familyId;
 
   const PackingTemplateSeeded({
     required this.userId,
     required this.tripName,
     required this.itemTitles,
+    this.isShared = false,
+    this.familyId,
   });
 
   @override
-  List<Object?> get props => [userId, tripName, itemTitles];
+  List<Object?> get props => [userId, tripName, itemTitles, isShared, familyId];
 }
 
 final class PackingItemAdded extends ProUtilitiesEvent {
   final String userId;
   final String tripName;
   final String title;
+  final int quantity;
+  final int estimatedCostMinor;
+  final bool isShared;
+  final String? familyId;
 
   const PackingItemAdded({
     required this.userId,
     required this.tripName,
     required this.title,
+    this.quantity = 1,
+    this.estimatedCostMinor = 0,
+    this.isShared = false,
+    this.familyId,
   });
 
   @override
-  List<Object?> get props => [userId, tripName, title];
+  List<Object?> get props => [
+    userId,
+    tripName,
+    title,
+    quantity,
+    estimatedCostMinor,
+    isShared,
+    familyId,
+  ];
 }
 
 final class PackingItemDeleted extends ProUtilitiesEvent {
@@ -385,6 +465,7 @@ final class ProUtilitiesState extends Equatable {
 
 class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
   final ProUtilitiesRepository _repository;
+  String? _activeUserId;
 
   ProUtilitiesBloc({required ProUtilitiesRepository repository})
     : _repository = repository,
@@ -397,6 +478,8 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
     on<HabitUpdated>(_onHabitUpdated, transformer: sequential());
     on<HabitDeleted>(_onHabitDeleted, transformer: sequential());
     on<HabitToggledToday>(_onHabitToggled, transformer: sequential());
+    on<HabitCheckInRequested>(_onHabitCheckedIn, transformer: sequential());
+    on<HabitUndoCheckInRequested>(_onHabitUndone, transformer: sequential());
     on<WellnessMetricsIncremented>(
       _onWellnessIncremented,
       transformer: sequential(),
@@ -414,9 +497,15 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
     ProUtilitiesWatchStarted event,
     Emitter<ProUtilitiesState> emit,
   ) async {
-    emit(
-      state.copyWith(isLoading: true, clearFailure: true, clearMessage: true),
-    );
+    final userSwitched = _activeUserId != null && _activeUserId != event.userId;
+    _activeUserId = event.userId;
+    if (userSwitched) {
+      emit(const ProUtilitiesState(isLoading: true));
+    } else {
+      emit(
+        state.copyWith(isLoading: true, clearFailure: true, clearMessage: true),
+      );
+    }
     await emit.forEach<ProUtilitiesSnapshot>(
       _repository.watchAll(userId: event.userId),
       onData: (snap) => state.copyWith(
@@ -428,9 +517,12 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
         packingItems: snap.packingItems,
         clearFailure: true,
       ),
-      onError: (err, _) => state.copyWith(
+      onError: (_, __) => state.copyWith(
         isLoading: false,
-        failure: UnexpectedFailure(message: 'Lỗi đồng bộ Tiện ích Pro: $err'),
+        failure: const UnexpectedFailure(
+          message:
+              'Không thể đồng bộ Tiện ích Pro lúc này. Vui lòng kiểm tra kết nối và thử lại.',
+        ),
       ),
     );
   }
@@ -448,6 +540,9 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       amountMinor: event.amountMinor,
       nextBillingOrExpiryDate: event.nextBillingOrExpiryDate,
       serialOrNote: event.serialOrNote,
+      status: event.status,
+      autoRenew: event.autoRenew,
+      isChargeConfirmed: event.isChargeConfirmed,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -471,6 +566,9 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       amountMinor: event.amountMinor,
       nextBillingOrExpiryDate: event.nextBillingOrExpiryDate,
       serialOrNote: event.serialOrNote,
+      status: event.status,
+      autoRenew: event.autoRenew,
+      isChargeConfirmed: event.isChargeConfirmed,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -561,6 +659,30 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
     res.fold((f) => emit(state.copyWith(failure: f)), (_) {});
   }
 
+  Future<void> _onHabitCheckedIn(
+    HabitCheckInRequested event,
+    Emitter<ProUtilitiesState> emit,
+  ) async {
+    final res = await _repository.checkInHabit(
+      userId: event.userId,
+      habitId: event.habitId,
+      date: event.date ?? DateTime.now(),
+    );
+    res.fold((f) => emit(state.copyWith(failure: f)), (_) {});
+  }
+
+  Future<void> _onHabitUndone(
+    HabitUndoCheckInRequested event,
+    Emitter<ProUtilitiesState> emit,
+  ) async {
+    final res = await _repository.undoHabitCheckIn(
+      userId: event.userId,
+      habitId: event.habitId,
+      date: event.date ?? DateTime.now(),
+    );
+    res.fold((f) => emit(state.copyWith(failure: f)), (_) {});
+  }
+
   Future<void> _onWellnessIncremented(
     WellnessMetricsIncremented event,
     Emitter<ProUtilitiesState> emit,
@@ -583,6 +705,7 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
     emit(state.copyWith(clearFailure: true, clearMessage: true));
     final res = await _repository.addGiftEntry(
       userId: event.userId,
+      personId: event.personId,
       contactName: event.contactName,
       relationshipGroup: event.relationshipGroup,
       direction: event.direction,
@@ -590,6 +713,7 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       amountMinor: event.amountMinor,
       eventDate: event.eventDate,
       note: event.note,
+      isPrivate: event.isPrivate,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -607,6 +731,7 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
     final res = await _repository.updateGiftEntry(
       userId: event.userId,
       entryId: event.entryId,
+      personId: event.personId,
       contactName: event.contactName,
       relationshipGroup: event.relationshipGroup,
       direction: event.direction,
@@ -614,6 +739,7 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       amountMinor: event.amountMinor,
       eventDate: event.eventDate,
       note: event.note,
+      isPrivate: event.isPrivate,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -649,6 +775,8 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       userId: event.userId,
       tripName: event.tripName,
       itemTitles: event.itemTitles,
+      isShared: event.isShared,
+      familyId: event.familyId,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -667,6 +795,10 @@ class ProUtilitiesBloc extends Bloc<ProUtilitiesEvent, ProUtilitiesState> {
       userId: event.userId,
       tripName: event.tripName,
       title: event.title,
+      quantity: event.quantity,
+      estimatedCostMinor: event.estimatedCostMinor,
+      isShared: event.isShared,
+      familyId: event.familyId,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),

@@ -31,6 +31,8 @@ final class VehicleCreated extends VehicleEvent {
   final bool isFamilyShared;
   final String name;
   final String plateNumber;
+  final String? vin;
+  final int? year;
   final int currentOdometerKm;
   final int serviceIntervalKm;
   final int serviceIntervalDays;
@@ -45,6 +47,8 @@ final class VehicleCreated extends VehicleEvent {
     required this.isFamilyShared,
     required this.name,
     required this.plateNumber,
+    this.vin,
+    this.year,
     required this.currentOdometerKm,
     this.serviceIntervalKm = 2000,
     this.serviceIntervalDays = 90,
@@ -61,6 +65,8 @@ final class VehicleCreated extends VehicleEvent {
     isFamilyShared,
     name,
     plateNumber,
+    vin,
+    year,
     currentOdometerKm,
     serviceIntervalKm,
     serviceIntervalDays,
@@ -77,6 +83,10 @@ final class VehicleSpecProfileUpdated extends VehicleEvent {
   final String modelProfileKey;
   final String? updatedName;
   final String? updatedPlateNumber;
+  final String? updatedVin;
+  final int? updatedYear;
+  final int? serviceIntervalKm;
+  final int? serviceIntervalDays;
   final DateTime? insuranceExpiryDate;
   final DateTime? inspectionExpiryDate;
 
@@ -86,6 +96,10 @@ final class VehicleSpecProfileUpdated extends VehicleEvent {
     required this.modelProfileKey,
     this.updatedName,
     this.updatedPlateNumber,
+    this.updatedVin,
+    this.updatedYear,
+    this.serviceIntervalKm,
+    this.serviceIntervalDays,
     this.insuranceExpiryDate,
     this.inspectionExpiryDate,
   });
@@ -97,6 +111,10 @@ final class VehicleSpecProfileUpdated extends VehicleEvent {
     modelProfileKey,
     updatedName,
     updatedPlateNumber,
+    updatedVin,
+    updatedYear,
+    serviceIntervalKm,
+    serviceIntervalDays,
     insuranceExpiryDate,
     inspectionExpiryDate,
   ];
@@ -273,6 +291,7 @@ final class VehicleState extends Equatable {
 class VehicleBloc extends Bloc<VehicleEvent, VehicleState> {
   final VehicleRepository _repository;
   final UpdateOdometerUseCase _updateOdometer;
+  String? _activeUserId;
 
   VehicleBloc({
     required VehicleRepository repository,
@@ -323,7 +342,13 @@ class VehicleBloc extends Bloc<VehicleEvent, VehicleState> {
     VehiclesWatchStarted event,
     Emitter<VehicleState> emit,
   ) async {
-    emit(state.copyWith(isLoading: true, clearFailure: true));
+    final userSwitched = _activeUserId != null && _activeUserId != event.userId;
+    _activeUserId = event.userId;
+    if (userSwitched) {
+      emit(const VehicleState(isLoading: true));
+    } else {
+      emit(state.copyWith(isLoading: true, clearFailure: true));
+    }
     final stream =
         StreamCombiner.combine2<
           Result<List<VehicleEntity>>,
@@ -371,15 +396,27 @@ class VehicleBloc extends Bloc<VehicleEvent, VehicleState> {
       );
       return;
     }
+    final validationErr = VehicleInputValidator.validateVehicleFields(
+      name: event.name,
+      category: event.category,
+      year: event.year,
+      currentOdometerKm: event.currentOdometerKm,
+      serviceIntervalKm: event.serviceIntervalKm,
+      serviceIntervalDays: event.serviceIntervalDays,
+    );
+    if (validationErr != null) {
+      emit(state.copyWith(failure: ValidationFailure(message: validationErr)));
+      return;
+    }
     final res = await _repository.createVehicle(
       userId: event.userId,
       familyId: event.familyId,
       isFamilyShared: event.isFamilyShared,
       name: event.name.trim(),
       plateNumber: event.plateNumber.trim().toUpperCase(),
-      currentOdometerKm: event.currentOdometerKm < 0
-          ? 0
-          : event.currentOdometerKm,
+      vin: event.vin,
+      year: event.year,
+      currentOdometerKm: event.currentOdometerKm,
       serviceIntervalKm: event.serviceIntervalKm,
       serviceIntervalDays: event.serviceIntervalDays,
       category: event.category,
@@ -407,6 +444,10 @@ class VehicleBloc extends Bloc<VehicleEvent, VehicleState> {
       modelProfileKey: event.modelProfileKey,
       updatedName: event.updatedName,
       updatedPlateNumber: event.updatedPlateNumber,
+      updatedVin: event.updatedVin,
+      updatedYear: event.updatedYear,
+      serviceIntervalKm: event.serviceIntervalKm,
+      serviceIntervalDays: event.serviceIntervalDays,
       insuranceExpiryDate: event.insuranceExpiryDate,
       inspectionExpiryDate: event.inspectionExpiryDate,
     );
@@ -442,13 +483,23 @@ class VehicleBloc extends Bloc<VehicleEvent, VehicleState> {
     VehicleMaintenanceLogged event,
     Emitter<VehicleState> emit,
   ) async {
+    final effectiveTitle = event.serviceTitle.trim().isEmpty
+        ? 'Bảo dưỡng định kỳ'
+        : event.serviceTitle.trim();
+    final err = VehicleInputValidator.validateMaintenanceInput(
+      serviceTitle: effectiveTitle,
+      odometerKm: event.odometerKm,
+      costMinor: event.costMinor,
+    );
+    if (err != null) {
+      emit(state.copyWith(failure: ValidationFailure(message: err)));
+      return;
+    }
     final res = await _repository.recordMaintenance(
       vehicle: event.vehicle,
-      serviceTitle: event.serviceTitle.trim().isEmpty
-          ? 'Bảo dưỡng định kỳ'
-          : event.serviceTitle.trim(),
+      serviceTitle: effectiveTitle,
       odometerKm: event.odometerKm,
-      costMinor: event.costMinor < 0 ? 0 : event.costMinor,
+      costMinor: event.costMinor,
       componentKey: event.componentKey,
       walletIdForExpense: event.walletIdForExpense,
     );

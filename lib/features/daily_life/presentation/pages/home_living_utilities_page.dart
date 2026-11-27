@@ -46,6 +46,10 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
 
   bool _seededPrevFromReadings = false;
   bool _userEditedMeters = false;
+  bool _electricMeterResetConfirmed = false;
+  bool _waterMeterResetConfirmed = false;
+  final int _electricMeterCapacity = 10000;
+  final int _waterMeterCapacity = 10000;
   bool _revealWifiCredentials = false;
   String? _selectedWalletId;
   bool _isSubmittingUtilityPay = false;
@@ -137,11 +141,15 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
           _applyLatestReadingSuggestion(snap.utilityReadings.first);
         }
 
-        final calc = VietnamEvnUtilityEngine.calculate(
+        final validatedCalc = VietnamEvnUtilityEngine.calculateValidated(
           prevElectricKwh: _prevKwh,
           currElectricKwh: _currKwh,
           prevWaterM3: _prevWater,
           currWaterM3: _currWater,
+          electricMeterResetConfirmed: _electricMeterResetConfirmed,
+          electricMeterCapacity: _electricMeterCapacity,
+          waterMeterResetConfirmed: _waterMeterResetConfirmed,
+          waterMeterCapacity: _waterMeterCapacity,
           useEvnTieredTariff: _useEvnTiered,
           policy: _evnPolicy,
           vatRatePercent: _vatRatePercent,
@@ -150,6 +158,26 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
           internetAndManagementMinor: _fixedInternetTrashMinor,
           splitMemberCount: _splitMembers,
         );
+        final calcError = validatedCalc.error;
+        final calc =
+            validatedCalc.result ??
+            VietnamEvnUtilityEngine.calculate(
+              prevElectricKwh: _prevKwh,
+              currElectricKwh: _currKwh,
+              prevWaterM3: _prevWater,
+              currWaterM3: _currWater,
+              electricMeterResetConfirmed: _electricMeterResetConfirmed,
+              electricMeterCapacity: _electricMeterCapacity,
+              waterMeterResetConfirmed: _waterMeterResetConfirmed,
+              waterMeterCapacity: _waterMeterCapacity,
+              useEvnTieredTariff: _useEvnTiered,
+              policy: _evnPolicy,
+              vatRatePercent: _vatRatePercent,
+              customFlatElectricVndPerKwh: _flatRoomElectricRate,
+              waterVndPerM3: _waterRatePerM3,
+              internetAndManagementMinor: _fixedInternetTrashMinor,
+              splitMemberCount: _splitMembers,
+            );
         final contract = snap.homeContracts.isNotEmpty
             ? snap.homeContracts.first
             : null;
@@ -287,6 +315,7 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                                 resolvedWalletId,
                                 monthKey,
                                 calc,
+                                calcError,
                                 snap.utilityReadings,
                               )
                             else
@@ -521,6 +550,7 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
     String? resolvedWalletId,
     String monthKey,
     UtilityBillCalculation calc,
+    String? calcError,
     List<UtilityMeterReadingEntity> readings,
   ) {
     return Column(
@@ -761,6 +791,38 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                 ],
               ),
               const SizedBox(height: 6),
+              if (_currKwh < _prevKwh || _currWater < _prevWater) ...[
+                SwitchListTile.adaptive(
+                  key: const Key('utility_meter_reset_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Xác nhận quay vòng công tơ / thay đồng hồ mới',
+                    style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                  ),
+                  subtitle: Text(
+                    'Nếu đồng hồ quay qua 9999 hoặc vừa thay mới, bật để tính sản lượng hợp lệ.',
+                    softWrap: true,
+                    style: TextStyle(fontSize: 11.4, color: c.textSecondary),
+                  ),
+                  value:
+                      (_currKwh < _prevKwh
+                          ? _electricMeterResetConfirmed
+                          : true) &&
+                      (_currWater < _prevWater
+                          ? _waterMeterResetConfirmed
+                          : true),
+                  onChanged: (v) {
+                    setState(() {
+                      if (_currKwh < _prevKwh) {
+                        _electricMeterResetConfirmed = v;
+                      }
+                      if (_currWater < _prevWater) {
+                        _waterMeterResetConfirmed = v;
+                      }
+                    });
+                  },
+                ),
+              ],
               _MeterSliderControl(
                 title: 'Sản lượng Điện tiêu thụ trong tháng',
                 trailing: '$_prevKwh → $_currKwh (${calc.kwhConsumed} kWh)',
@@ -1026,6 +1088,14 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                       onPressed: userId.isEmpty
                           ? null
                           : () {
+                              if (calcError != null) {
+                                LifeOsTopToast.show(
+                                  context,
+                                  calcError,
+                                  kind: LifeOsToastKind.error,
+                                );
+                                return;
+                              }
                               context.read<DailyLifeBloc>().add(
                                 UtilityReadingSaved(
                                   userId: userId,
@@ -1037,6 +1107,12 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                                   useEvnTieredTariff: _useEvnTiered,
                                   fixedServicesMinor: _fixedInternetTrashMinor,
                                   totalAmountMinor: calc.grandTotalMinor,
+                                  electricMeterResetConfirmed:
+                                      _electricMeterResetConfirmed,
+                                  electricMeterCapacity: _electricMeterCapacity,
+                                  waterMeterResetConfirmed:
+                                      _waterMeterResetConfirmed,
+                                  waterMeterCapacity: _waterMeterCapacity,
                                 ),
                               );
                             },
@@ -1648,11 +1724,26 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                         final rentMinor =
                             VndAmount.tryParseInput(rentCtrl.text) ??
                             int.tryParse(rentCtrl.text.trim()) ??
-                            0;
+                            -1;
                         final depMinor =
                             VndAmount.tryParseInput(depCtrl.text) ??
                             int.tryParse(depCtrl.text.trim()) ??
-                            0;
+                            -1;
+                        final err =
+                            HomeContractMaintenanceEntity.validateContract(
+                              homeName: homeName,
+                              monthlyRentMinor: rentMinor,
+                              depositMinor: depMinor,
+                              paymentDayOfMonth: paymentDay,
+                            );
+                        if (err != null) {
+                          LifeOsTopToast.show(
+                            ctx,
+                            err,
+                            kind: LifeOsToastKind.warning,
+                          );
+                          return;
+                        }
                         bloc.add(
                           HomeContractSaved(
                             userId: userId,
@@ -1660,6 +1751,9 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
                             monthlyRentMinor: rentMinor.clamp(0, 1000000000),
                             depositMinor: depMinor.clamp(0, 5000000000),
                             paymentDayOfMonth: paymentDay,
+                            currencyCode: current?.currencyCode ?? 'VND',
+                            isCurrentPeriodPaid:
+                                current?.isCurrentPeriodPaid ?? false,
                             leaseEndDate: leaseEndDate,
                             wifiCredentials: wifiCtrl.text.trim(),
                             nextApplianceMaintenanceNote: maintCtrl.text.trim(),
@@ -1676,6 +1770,11 @@ class _HomeLivingUtilitiesPageState extends State<HomeLivingUtilitiesPage> {
         );
       },
     );
+    nameCtrl.dispose();
+    rentCtrl.dispose();
+    depCtrl.dispose();
+    wifiCtrl.dispose();
+    maintCtrl.dispose();
   }
 }
 

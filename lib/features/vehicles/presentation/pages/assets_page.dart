@@ -160,13 +160,24 @@ class AssetsPage extends StatelessWidget {
         : MotorcycleSpecCatalog.defaultMotorcycleProfile;
     var selectedCategory = initialProfile.category;
     var selectedProfile = initialProfile;
+    var useManualCustom = presetProfileKey == 'custom_manual';
+    var catalogQuery = '';
+    final catalogSearchCtrl = TextEditingController();
     final nameCtrl = TextEditingController(
-      text: presetProfileKey != null
+      text: presetProfileKey != null && presetProfileKey != 'custom_manual'
           ? initialProfile.modelLineTitle.split('(').first.trim()
           : '',
     );
     final plateCtrl = TextEditingController();
+    final vinCtrl = TextEditingController();
+    final yearCtrl = TextEditingController();
     final odoCtrl = TextEditingController();
+    final customKmCtrl = TextEditingController(
+      text: initialProfile.recommendedOilIntervalKm.toString(),
+    );
+    final customDaysCtrl = TextEditingController(
+      text: initialProfile.recommendedIntervalDays.toString(),
+    );
     DateTime? insuranceExpiry;
     DateTime? inspectionExpiry;
     var shared = false;
@@ -179,9 +190,26 @@ class AssetsPage extends StatelessWidget {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
           final c = TammySemanticColors.of(ctx);
-          final matchingProfiles = MotorcycleSpecCatalog.allProfiles
-              .where((p) => p.category == selectedCategory)
-              .toList(growable: false);
+          final matchingProfiles = MotorcycleSpecCatalog.searchProfiles(
+            catalogQuery,
+            categoryFilter: selectedCategory,
+          );
+          final activeCustomKm =
+              int.tryParse(customKmCtrl.text.replaceAll('.', '').trim()) ??
+              selectedProfile.recommendedOilIntervalKm;
+          final activeCustomDays =
+              int.tryParse(customDaysCtrl.text.trim()) ??
+              selectedProfile.recommendedIntervalDays;
+          final effectivePreviewProfile = useManualCustom
+              ? MotorcycleSpecCatalog.customManualProfile(
+                  category: selectedCategory,
+                  intervalKm: activeCustomKm > 0 ? activeCustomKm : 2000,
+                  intervalDays: activeCustomDays > 0 ? activeCustomDays : 90,
+                  customModelName: nameCtrl.text.trim().isEmpty
+                      ? 'Xe tùy chỉnh'
+                      : nameCtrl.text.trim(),
+                )
+              : selectedProfile;
 
           return Padding(
             padding: EdgeInsets.only(
@@ -239,12 +267,19 @@ class AssetsPage extends StatelessWidget {
                           selected: picked,
                           label: Text(cat.displayLabel),
                           onSelected: (_) {
-                            final firstForCat = MotorcycleSpecCatalog
-                                .allProfiles
-                                .firstWhere((p) => p.category == cat);
+                            final firstForCat = MotorcycleSpecCatalog.byKey(
+                              null,
+                              fallbackCategory: cat,
+                            );
                             setSheetState(() {
                               selectedCategory = cat;
                               selectedProfile = firstForCat;
+                              customKmCtrl.text = firstForCat
+                                  .recommendedOilIntervalKm
+                                  .toString();
+                              customDaysCtrl.text = firstForCat
+                                  .recommendedIntervalDays
+                                  .toString();
                               if (!cat.requiresPeriodicInspection) {
                                 inspectionExpiry = null;
                               }
@@ -263,35 +298,103 @@ class AssetsPage extends StatelessWidget {
                       ),
                     ),
                     const SizedBox(height: 8),
+                    TextField(
+                      key: const Key('vehicle_catalog_search_input'),
+                      controller: catalogSearchCtrl,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Tìm nhanh mẫu xe (VD: Vision, VF5, Wave)...',
+                        prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                        suffixIcon: catalogQuery.isNotEmpty
+                            ? IconButton(
+                                onPressed: () {
+                                  catalogSearchCtrl.clear();
+                                  setSheetState(() => catalogQuery = '');
+                                },
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              )
+                            : null,
+                      ),
+                      onChanged: (v) => setSheetState(() => catalogQuery = v),
+                    ),
+                    const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: matchingProfiles.map((p) {
-                        final picked =
-                            p.profileKey == selectedProfile.profileKey;
-                        return ChoiceChip(
-                          key: Key('select_profile_${p.profileKey}'),
-                          selected: picked,
-                          label: Text(p.modelLineTitle),
+                      children: [
+                        ...matchingProfiles.map((p) {
+                          final picked =
+                              !useManualCustom &&
+                              p.profileKey == selectedProfile.profileKey;
+                          return ChoiceChip(
+                            key: Key('select_profile_${p.profileKey}'),
+                            selected: picked,
+                            label: Text(p.modelLineTitle),
+                            onSelected: (_) {
+                              setSheetState(() {
+                                useManualCustom = false;
+                                selectedProfile = p;
+                                customKmCtrl.text = p.recommendedOilIntervalKm
+                                    .toString();
+                                customDaysCtrl.text = p.recommendedIntervalDays
+                                    .toString();
+                                if (nameCtrl.text.trim().isEmpty) {
+                                  nameCtrl.text = p.modelLineTitle
+                                      .split('(')
+                                      .first
+                                      .split('/')
+                                      .first
+                                      .trim();
+                                }
+                              });
+                            },
+                          );
+                        }),
+                        ChoiceChip(
+                          key: const Key('select_profile_custom_manual'),
+                          selected: useManualCustom,
+                          label: const Text('Nhập chu kỳ thủ công'),
                           onSelected: (_) {
-                            setSheetState(() {
-                              selectedProfile = p;
-                              if (nameCtrl.text.trim().isEmpty) {
-                                nameCtrl.text = p.modelLineTitle
-                                    .split('(')
-                                    .first
-                                    .split('/')
-                                    .first
-                                    .trim();
-                              }
-                            });
+                            setSheetState(() => useManualCustom = true);
                           },
-                        );
-                      }).toList(),
+                        ),
+                      ],
                     ),
+                    if (useManualCustom) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: TextField(
+                              key: const Key('vehicle_custom_km_input'),
+                              controller: customKmCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Chu kỳ km',
+                                hintText: 'VD: 2000',
+                              ),
+                              onChanged: (_) => setSheetState(() {}),
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              key: const Key('vehicle_custom_days_input'),
+                              controller: customDaysCtrl,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'Hoặc số ngày',
+                                hintText: 'VD: 90',
+                              ),
+                              onChanged: (_) => setSheetState(() {}),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 12),
                     _OemCompactPreviewBanner(
-                      profile: selectedProfile,
+                      profile: effectivePreviewProfile,
                       numFmt: AssetsPage._numFmt,
                     ),
                     const SizedBox(height: 14),
@@ -302,7 +405,7 @@ class AssetsPage extends StatelessWidget {
                         labelText: 'Tên gợi nhớ của xe',
                         hintText: selectedCategory.isMotorcycle
                             ? 'VD: Honda Air Blade 160 / Vision trắng'
-                            : 'VD: Mazda CX-5 Gia đình',
+                            : 'VD: VinFast VF 5 Gia đình',
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -328,6 +431,35 @@ class AssetsPage extends StatelessWidget {
                             decoration: const InputDecoration(
                               labelText: 'Số ODO hiện tại (km)',
                               hintText: 'VD: 8500',
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            key: const Key('vehicle_year_input'),
+                            controller: yearCtrl,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(
+                              labelText: 'Năm SX (tùy chọn)',
+                              hintText: 'VD: 2024',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: TextField(
+                            key: const Key('vehicle_vin_input'),
+                            controller: vinCtrl,
+                            textCapitalization: TextCapitalization.characters,
+                            decoration: const InputDecoration(
+                              labelText: 'Số khung / VIN (tùy chọn)',
+                              hintText: 'Tự động che mặc định',
                             ),
                           ),
                         ),
@@ -426,7 +558,7 @@ class AssetsPage extends StatelessWidget {
                           child: FilledButton.icon(
                             key: const Key('vehicle_submit_save_btn'),
                             onPressed: () {
-                              final fallbackName = selectedProfile
+                              final fallbackName = effectivePreviewProfile
                                   .modelLineTitle
                                   .split('(')
                                   .first
@@ -436,6 +568,54 @@ class AssetsPage extends StatelessWidget {
                               final effectiveName = nameCtrl.text.trim().isEmpty
                                   ? fallbackName
                                   : nameCtrl.text.trim();
+                              final rawOdo = odoCtrl.text
+                                  .replaceAll('.', '')
+                                  .trim();
+                              final parsedOdo = rawOdo.isEmpty
+                                  ? 0
+                                  : int.tryParse(rawOdo);
+                              final rawYear = yearCtrl.text.trim();
+                              final parsedYear = rawYear.isEmpty
+                                  ? null
+                                  : int.tryParse(rawYear);
+                              if (parsedOdo == null ||
+                                  (rawYear.isNotEmpty && parsedYear == null)) {
+                                LifeOsTopToast.show(
+                                  ctx,
+                                  'Vui lòng nhập ODO và năm sản xuất bằng số hợp lệ.',
+                                  kind: LifeOsToastKind.error,
+                                );
+                                return;
+                              }
+                              final intervalKm = useManualCustom
+                                  ? (int.tryParse(
+                                          customKmCtrl.text
+                                              .replaceAll('.', '')
+                                              .trim(),
+                                        ) ??
+                                        0)
+                                  : selectedProfile.recommendedOilIntervalKm;
+                              final intervalDays = useManualCustom
+                                  ? (int.tryParse(customDaysCtrl.text.trim()) ??
+                                        0)
+                                  : selectedProfile.recommendedIntervalDays;
+                              final validationErr =
+                                  VehicleInputValidator.validateVehicleFields(
+                                    name: effectiveName,
+                                    category: selectedCategory,
+                                    year: parsedYear,
+                                    currentOdometerKm: parsedOdo,
+                                    serviceIntervalKm: intervalKm,
+                                    serviceIntervalDays: intervalDays,
+                                  );
+                              if (validationErr != null) {
+                                LifeOsTopToast.show(
+                                  ctx,
+                                  validationErr,
+                                  kind: LifeOsToastKind.error,
+                                );
+                                return;
+                              }
                               bloc.add(
                                 VehicleCreated(
                                   userId: userId,
@@ -443,17 +623,17 @@ class AssetsPage extends StatelessWidget {
                                   isFamilyShared: shared,
                                   name: effectiveName,
                                   plateNumber: plateCtrl.text,
-                                  currentOdometerKm:
-                                      int.tryParse(
-                                        odoCtrl.text.replaceAll('.', ''),
-                                      ) ??
-                                      0,
-                                  serviceIntervalKm:
-                                      selectedProfile.recommendedOilIntervalKm,
-                                  serviceIntervalDays:
-                                      selectedProfile.recommendedIntervalDays,
+                                  vin: vinCtrl.text.trim().isEmpty
+                                      ? null
+                                      : vinCtrl.text.trim(),
+                                  year: parsedYear,
+                                  currentOdometerKm: parsedOdo,
+                                  serviceIntervalKm: intervalKm,
+                                  serviceIntervalDays: intervalDays,
                                   category: selectedCategory,
-                                  modelProfileKey: selectedProfile.profileKey,
+                                  modelProfileKey: useManualCustom
+                                      ? 'custom_manual'
+                                      : selectedProfile.profileKey,
                                   insuranceExpiryDate: insuranceExpiry,
                                   inspectionExpiryDate: inspectionExpiry,
                                 ),
@@ -477,6 +657,14 @@ class AssetsPage extends StatelessWidget {
         },
       ),
     );
+    catalogSearchCtrl.dispose();
+    nameCtrl.dispose();
+    plateCtrl.dispose();
+    vinCtrl.dispose();
+    yearCtrl.dispose();
+    odoCtrl.dispose();
+    customKmCtrl.dispose();
+    customDaysCtrl.dispose();
   }
 
   static Future<void> _showSpecEncyclopediaSheet(BuildContext context) async {
@@ -626,6 +814,9 @@ class AssetsPage extends StatelessWidget {
         },
       ),
     );
+    titleCtrl.dispose();
+    providerCtrl.dispose();
+    amountCtrl.dispose();
   }
 }
 
@@ -735,6 +926,17 @@ class _UnifiedVehiclesTab extends StatefulWidget {
 class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
   int _selectedIdx = 0;
   String? _watchedHistoryVehicleId;
+  final Set<String> _revealedPlateVehicleIds = <String>{};
+
+  @override
+  void didUpdateWidget(covariant _UnifiedVehiclesTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.userId != widget.userId) {
+      _revealedPlateVehicleIds.clear();
+      _selectedIdx = 0;
+      _watchedHistoryVehicleId = null;
+    }
+  }
 
   void _ensureWatchingHistory(VehicleEntity? active) {
     if (active == null) return;
@@ -997,24 +1199,86 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
                                         crossAxisAlignment:
                                             WrapCrossAlignment.center,
                                         children: [
-                                          FittedBox(
-                                            fit: BoxFit.scaleDown,
-                                            alignment: Alignment.centerLeft,
-                                            child: Text(
-                                              activeVehicle
+                                          Builder(
+                                            builder: (_) {
+                                              final isRevealed =
+                                                  _revealedPlateVehicleIds
+                                                      .contains(
+                                                        activeVehicle.id,
+                                                      );
+                                              final rawPlate = activeVehicle
                                                   .displayPlateForViewer(
                                                     widget.userId,
+                                                  );
+                                              final shownPlate = isRevealed
+                                                  ? rawPlate
+                                                  : activeVehicle
+                                                        .maskedPlateDisplay;
+                                              return Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Flexible(
+                                                    child: FittedBox(
+                                                      fit: BoxFit.scaleDown,
+                                                      alignment:
+                                                          Alignment.centerLeft,
+                                                      child: Text(
+                                                        shownPlate.isEmpty
+                                                            ? 'Chưa rõ biển'
+                                                            : shownPlate,
+                                                        softWrap: false,
+                                                        style: TextStyle(
+                                                          fontSize: 20,
+                                                          fontWeight:
+                                                              FontWeight.w800,
+                                                          letterSpacing: -0.3,
+                                                          color: c.textPrimary,
+                                                          fontFeatures: const [
+                                                            FontFeature.tabularFigures(),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ),
                                                   ),
-                                              style: TextStyle(
-                                                fontSize: 20,
-                                                fontWeight: FontWeight.w800,
-                                                letterSpacing: -0.3,
-                                                color: c.textPrimary,
-                                                fontFeatures: const [
-                                                  FontFeature.tabularFigures(),
+                                                  IconButton(
+                                                    key: const Key(
+                                                      'vehicle_plate_reveal_btn',
+                                                    ),
+                                                    visualDensity:
+                                                        VisualDensity.compact,
+                                                    tooltip: isRevealed
+                                                        ? 'Ẩn biển số'
+                                                        : 'Hiện biển số',
+                                                    onPressed: () {
+                                                      setState(() {
+                                                        if (isRevealed) {
+                                                          _revealedPlateVehicleIds
+                                                              .remove(
+                                                                activeVehicle
+                                                                    .id,
+                                                              );
+                                                        } else {
+                                                          _revealedPlateVehicleIds
+                                                              .add(
+                                                                activeVehicle
+                                                                    .id,
+                                                              );
+                                                        }
+                                                      });
+                                                    },
+                                                    icon: Icon(
+                                                      isRevealed
+                                                          ? Icons
+                                                                .visibility_off_outlined
+                                                          : Icons
+                                                                .visibility_outlined,
+                                                      size: 18,
+                                                      color: c.textSecondary,
+                                                    ),
+                                                  ),
                                                 ],
-                                              ),
-                                            ),
+                                              );
+                                            },
                                           ),
                                           LifeOsStatusPill(
                                             icon: pillIcon,
@@ -1025,7 +1289,9 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
                                       ),
                                       const SizedBox(height: 4),
                                       Text(
-                                        activeVehicle.name,
+                                        activeVehicle.year != null
+                                            ? '${activeVehicle.name} (${activeVehicle.year})'
+                                            : activeVehicle.name,
                                         softWrap: true,
                                         style: TextStyle(
                                           fontSize: 14.5,
@@ -1042,6 +1308,21 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
                                           color: c.textSecondary,
                                         ),
                                       ),
+                                      if (activeVehicle.maskedVinDisplay !=
+                                          null) ...[
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          'VIN: ${_revealedPlateVehicleIds.contains(activeVehicle.id) ? activeVehicle.vin! : activeVehicle.maskedVinDisplay!}',
+                                          softWrap: true,
+                                          style: TextStyle(
+                                            fontSize: 11.4,
+                                            color: c.textSecondary,
+                                            fontFeatures: const [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -1707,14 +1988,21 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
                         flex: 2,
                         child: FilledButton(
                           onPressed: () {
+                            final parsedOdo = int.tryParse(
+                              ctrl.text.replaceAll('.', '').trim(),
+                            );
+                            if (parsedOdo == null || parsedOdo < 0) {
+                              LifeOsTopToast.show(
+                                ctx,
+                                'Chỉ số ODO phải là số nguyên >= 0 km.',
+                                kind: LifeOsToastKind.error,
+                              );
+                              return;
+                            }
                             bloc.add(
                               VehicleOdometerLogged(
                                 vehicle: vehicle,
-                                newOdometerKm:
-                                    int.tryParse(
-                                      ctrl.text.replaceAll('.', ''),
-                                    ) ??
-                                    vehicle.currentOdometerKm,
+                                newOdometerKm: parsedOdo,
                               ),
                             );
                             Navigator.of(ctx).pop();
@@ -1964,7 +2252,9 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
     final bloc = context.read<VehicleBloc>();
     final plateText = vehicle.plateNumber.trim().isEmpty
         ? 'chưa cập nhật biển số'
-        : vehicle.displayPlateForViewer(widget.userId);
+        : (_revealedPlateVehicleIds.contains(vehicle.id)
+              ? vehicle.displayPlateForViewer(widget.userId)
+              : vehicle.maskedPlateDisplay);
 
     final confirmed = await showDialog<bool>(
       context: context,
@@ -2155,16 +2445,33 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
                             key: const Key('maint_confirm_save_btn'),
                             onPressed: () {
                               final cost =
-                                  VndAmount.tryParseInput(costCtrl.text) ?? 0;
+                                  VndAmount.tryParseInput(costCtrl.text) ?? -1;
                               final odo =
                                   int.tryParse(
-                                    odoCtrl.text.replaceAll('.', ''),
+                                    odoCtrl.text.replaceAll('.', '').trim(),
                                   ) ??
-                                  vehicle.currentOdometerKm;
+                                  -1;
+                              final title = titleCtrl.text.trim().isEmpty
+                                  ? 'Bảo dưỡng định kỳ'
+                                  : titleCtrl.text.trim();
+                              final err =
+                                  VehicleInputValidator.validateMaintenanceInput(
+                                    serviceTitle: title,
+                                    odometerKm: odo,
+                                    costMinor: cost,
+                                  );
+                              if (err != null) {
+                                LifeOsTopToast.show(
+                                  ctx,
+                                  err,
+                                  kind: LifeOsToastKind.error,
+                                );
+                                return;
+                              }
                               bloc.add(
                                 VehicleMaintenanceLogged(
                                   vehicle: vehicle,
-                                  serviceTitle: titleCtrl.text,
+                                  serviceTitle: title,
                                   odometerKm: odo,
                                   costMinor: cost,
                                   componentKey: selectedSpec?.key,
@@ -2189,6 +2496,9 @@ class _UnifiedVehiclesTabState extends State<_UnifiedVehiclesTab> {
         },
       ),
     );
+    titleCtrl.dispose();
+    odoCtrl.dispose();
+    costCtrl.dispose();
   }
 }
 

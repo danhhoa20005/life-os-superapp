@@ -123,8 +123,11 @@ final class GroceryItemAdded extends DailyLifeEvent {
   final String userId;
   final String name;
   final String quantityLabel;
+  final double? quantity;
   final GroceryAisle aisle;
   final int estimatedMinor;
+  final bool isShared;
+  final String? familyId;
   final bool inFridgeStorage;
   final DateTime? expiryDate;
 
@@ -132,8 +135,11 @@ final class GroceryItemAdded extends DailyLifeEvent {
     required this.userId,
     required this.name,
     required this.quantityLabel,
+    this.quantity,
     required this.aisle,
     required this.estimatedMinor,
+    this.isShared = false,
+    this.familyId,
     this.inFridgeStorage = false,
     this.expiryDate,
   });
@@ -143,8 +149,11 @@ final class GroceryItemAdded extends DailyLifeEvent {
     userId,
     name,
     quantityLabel,
+    quantity,
     aisle,
     estimatedMinor,
+    isShared,
+    familyId,
     inFridgeStorage,
     expiryDate,
   ];
@@ -166,11 +175,16 @@ final class MealComboAppliedToGroceries extends DailyLifeEvent {
 final class GroceryItemBoughtToggled extends DailyLifeEvent {
   final String userId;
   final SmartGroceryItemEntity item;
+  final bool? targetBought;
 
-  const GroceryItemBoughtToggled({required this.userId, required this.item});
+  const GroceryItemBoughtToggled({
+    required this.userId,
+    required this.item,
+    this.targetBought,
+  });
 
   @override
-  List<Object?> get props => [userId, item];
+  List<Object?> get props => [userId, item, targetBought];
 }
 
 final class GroceryMovedToFridge extends DailyLifeEvent {
@@ -222,6 +236,10 @@ final class UtilityReadingSaved extends DailyLifeEvent {
   final int totalAmountMinor;
   final bool isPaid;
   final bool suppressSuccessBanner;
+  final bool electricMeterResetConfirmed;
+  final int? electricMeterCapacity;
+  final bool waterMeterResetConfirmed;
+  final int? waterMeterCapacity;
 
   const UtilityReadingSaved({
     required this.userId,
@@ -235,6 +253,10 @@ final class UtilityReadingSaved extends DailyLifeEvent {
     required this.totalAmountMinor,
     this.isPaid = false,
     this.suppressSuccessBanner = false,
+    this.electricMeterResetConfirmed = false,
+    this.electricMeterCapacity,
+    this.waterMeterResetConfirmed = false,
+    this.waterMeterCapacity,
   });
 
   @override
@@ -250,6 +272,10 @@ final class UtilityReadingSaved extends DailyLifeEvent {
     totalAmountMinor,
     isPaid,
     suppressSuccessBanner,
+    electricMeterResetConfirmed,
+    electricMeterCapacity,
+    waterMeterResetConfirmed,
+    waterMeterCapacity,
   ];
 }
 
@@ -272,6 +298,8 @@ final class HomeContractSaved extends DailyLifeEvent {
   final int monthlyRentMinor;
   final int depositMinor;
   final int paymentDayOfMonth;
+  final String currencyCode;
+  final bool isCurrentPeriodPaid;
   final DateTime leaseEndDate;
   final String wifiCredentials;
   final String nextApplianceMaintenanceNote;
@@ -282,6 +310,8 @@ final class HomeContractSaved extends DailyLifeEvent {
     required this.monthlyRentMinor,
     required this.depositMinor,
     required this.paymentDayOfMonth,
+    this.currencyCode = 'VND',
+    this.isCurrentPeriodPaid = false,
     required this.leaseEndDate,
     required this.wifiCredentials,
     required this.nextApplianceMaintenanceNote,
@@ -294,6 +324,8 @@ final class HomeContractSaved extends DailyLifeEvent {
     monthlyRentMinor,
     depositMinor,
     paymentDayOfMonth,
+    currencyCode,
+    isCurrentPeriodPaid,
     leaseEndDate,
     wifiCredentials,
     nextApplianceMaintenanceNote,
@@ -353,12 +385,14 @@ final class SmartNoteDeleted extends DailyLifeEvent {
 
 class DailyLifeState extends Equatable {
   final bool isLoading;
+  final String activeUserId;
   final DailyLifeSnapshot snapshot;
   final Failure? failure;
   final String? successBanner;
 
   const DailyLifeState({
     this.isLoading = true,
+    this.activeUserId = '',
     this.snapshot = DailyLifeSnapshot.empty,
     this.failure,
     this.successBanner,
@@ -366,6 +400,7 @@ class DailyLifeState extends Equatable {
 
   DailyLifeState copyWith({
     bool? isLoading,
+    String? activeUserId,
     DailyLifeSnapshot? snapshot,
     Failure? failure,
     bool clearFailure = false,
@@ -374,6 +409,7 @@ class DailyLifeState extends Equatable {
   }) {
     return DailyLifeState(
       isLoading: isLoading ?? this.isLoading,
+      activeUserId: activeUserId ?? this.activeUserId,
       snapshot: snapshot ?? this.snapshot,
       failure: clearFailure ? null : (failure ?? this.failure),
       successBanner: clearSuccess
@@ -383,11 +419,18 @@ class DailyLifeState extends Equatable {
   }
 
   @override
-  List<Object?> get props => [isLoading, snapshot, failure, successBanner];
+  List<Object?> get props => [
+    isLoading,
+    activeUserId,
+    snapshot,
+    failure,
+    successBanner,
+  ];
 }
 
 class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
   final DailyLifeRepository _repository;
+  String? _activeUserId;
 
   DailyLifeBloc(this._repository) : super(const DailyLifeState()) {
     on<DailyLifeWatchStarted>(_onWatchStarted, transformer: restartable());
@@ -442,11 +485,30 @@ class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
     DailyLifeWatchStarted event,
     Emitter<DailyLifeState> emit,
   ) async {
-    emit(state.copyWith(isLoading: true, clearFailure: true));
+    final userSwitched = _activeUserId != null && _activeUserId != event.userId;
+    _activeUserId = event.userId;
+    if (userSwitched) {
+      emit(
+        DailyLifeState(
+          isLoading: true,
+          activeUserId: event.userId,
+          snapshot: DailyLifeSnapshot.empty,
+        ),
+      );
+    } else {
+      emit(
+        state.copyWith(
+          isLoading: true,
+          activeUserId: event.userId,
+          clearFailure: true,
+        ),
+      );
+    }
     await emit.forEach<DailyLifeSnapshot>(
       _repository.watchAll(userId: event.userId),
       onData: (data) => state.copyWith(
         isLoading: false,
+        activeUserId: event.userId,
         snapshot: data,
         clearFailure: true,
         clearSuccess: true,
@@ -596,8 +658,11 @@ class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
       userId: e.userId,
       name: e.name,
       quantityLabel: e.quantityLabel,
+      quantity: e.quantity,
       aisle: e.aisle,
       estimatedMinor: e.estimatedMinor,
+      isShared: e.isShared,
+      familyId: e.familyId,
       inFridgeStorage: e.inFridgeStorage,
       expiryDate: e.expiryDate,
     );
@@ -642,6 +707,7 @@ class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
     final res = await _repository.toggleGroceryBought(
       userId: e.userId,
       item: e.item,
+      targetBought: e.targetBought,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -717,6 +783,10 @@ class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
       fixedServicesMinor: e.fixedServicesMinor,
       totalAmountMinor: e.totalAmountMinor,
       isPaid: e.isPaid,
+      electricMeterResetConfirmed: e.electricMeterResetConfirmed,
+      electricMeterCapacity: e.electricMeterCapacity,
+      waterMeterResetConfirmed: e.waterMeterResetConfirmed,
+      waterMeterCapacity: e.waterMeterCapacity,
     );
     res.fold(
       (f) => emit(state.copyWith(failure: f)),
@@ -757,6 +827,8 @@ class DailyLifeBloc extends Bloc<DailyLifeEvent, DailyLifeState> {
       monthlyRentMinor: e.monthlyRentMinor,
       depositMinor: e.depositMinor,
       paymentDayOfMonth: e.paymentDayOfMonth,
+      currencyCode: e.currencyCode,
+      isCurrentPeriodPaid: e.isCurrentPeriodPaid,
       leaseEndDate: e.leaseEndDate,
       wifiCredentials: e.wifiCredentials,
       nextApplianceMaintenanceNote: e.nextApplianceMaintenanceNote,

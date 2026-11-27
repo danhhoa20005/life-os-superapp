@@ -31,7 +31,11 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
 
   List<FuelOrChargeLog> _logs = const <FuelOrChargeLog>[];
 
-  String get _vaultKey => 'fuel_logs_v1_${widget.vehicle.id}';
+  String get _vaultKey => widget.vehicle.ownerId.isNotEmpty
+      ? 'fuel_logs_v1_${widget.vehicle.ownerId}_${widget.vehicle.id}'
+      : 'fuel_logs_v1_${widget.vehicle.id}';
+
+  String get _legacyVaultKey => 'fuel_logs_v1_${widget.vehicle.id}';
 
   @override
   void initState() {
@@ -42,13 +46,17 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
   @override
   void didUpdateWidget(covariant VehicleFuelAndTcoCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.vehicle.id != widget.vehicle.id) {
+    if (oldWidget.vehicle.id != widget.vehicle.id ||
+        oldWidget.vehicle.ownerId != widget.vehicle.ownerId) {
       _loadLogs();
     }
   }
 
   Future<void> _loadLogs() async {
-    final raw = await NativeSecureVaultBridge.instance.readSecret(_vaultKey);
+    var raw = await NativeSecureVaultBridge.instance.readSecret(_vaultKey);
+    if ((raw == null || raw.isEmpty) && _vaultKey != _legacyVaultKey) {
+      raw = await NativeSecureVaultBridge.instance.readSecret(_legacyVaultKey);
+    }
     if (!mounted) return;
     if (raw == null || raw.isEmpty) {
       setState(() => _logs = const <FuelOrChargeLog>[]);
@@ -65,6 +73,7 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
               odometerKm: (map['odometerKm'] as num?)?.toInt() ?? 0,
               litersOrKwh: (map['litersOrKwh'] as num?)?.toDouble() ?? 0.0,
               costMinor: (map['costMinor'] as num?)?.toInt() ?? 0,
+              isFullTank: (map['isFullTank'] as bool?) ?? true,
               loggedAt:
                   DateTime.tryParse((map['loggedAt'] ?? '').toString()) ??
                   DateTime.now(),
@@ -87,6 +96,7 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
               'odometerKm': e.odometerKm,
               'litersOrKwh': e.litersOrKwh,
               'costMinor': e.costMinor,
+              'isFullTank': e.isFullTank,
               'loggedAt': e.loggedAt.toUtc().toIso8601String(),
             },
           )
@@ -106,80 +116,134 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
     final costCtrl = TextEditingController(
       text: isElectric ? '45000' : '90000',
     );
+    var isFullTank = true;
+    String? errorMessage;
 
     final added = await showDialog<FuelOrChargeLog>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(isElectric ? 'Ghi nhận Sạc điện' : 'Ghi nhận Đổ xăng'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                key: const Key('fuel_log_odo_input'),
-                controller: odoCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Số ODO hiện tại (km)',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(isElectric ? 'Ghi nhận Sạc điện' : 'Ghi nhận Đổ xăng'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  key: const Key('fuel_log_odo_input'),
+                  controller: odoCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Số ODO hiện tại (km)',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const Key('fuel_log_volume_input'),
-                controller: volCtrl,
-                keyboardType: const TextInputType.numberWithOptions(
-                  decimal: true,
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('fuel_log_volume_input'),
+                  controller: volCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: isElectric
+                        ? 'Điện năng sạc (kWh)'
+                        : 'Số lít xăng (L)',
+                  ),
                 ),
-                decoration: InputDecoration(
-                  labelText: isElectric
-                      ? 'Điện năng sạc (kWh)'
-                      : 'Số lít xăng (L)',
+                const SizedBox(height: 8),
+                TextField(
+                  key: const Key('fuel_log_cost_input'),
+                  controller: costCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Chi phí (VND)',
+                    suffixText: 'VND',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const Key('fuel_log_cost_input'),
-                controller: costCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(
-                  labelText: 'Chi phí (VND)',
-                  suffixText: 'VND',
+                const SizedBox(height: 6),
+                SwitchListTile.adaptive(
+                  key: const Key('fuel_log_full_tank_switch'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    isElectric
+                        ? 'Sạc đầy pin (Full charge)'
+                        : 'Đổ đầy bình (Full tank)',
+                    style: const TextStyle(fontSize: 13),
+                  ),
+                  subtitle: const Text(
+                    'Chỉ tính tiêu hao khi có 2 lần đầy bình/pin hợp lệ',
+                    style: TextStyle(fontSize: 11.2),
+                  ),
+                  value: isFullTank,
+                  onChanged: (v) => setDialogState(() => isFullTank = v),
                 ),
-              ),
-            ],
+                if (errorMessage != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errorMessage!,
+                    softWrap: true,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Hủy'),
-          ),
-          FilledButton(
-            key: const Key('fuel_log_submit_btn'),
-            onPressed: () {
-              final odo =
-                  int.tryParse(odoCtrl.text.replaceAll('.', '').trim()) ?? 0;
-              final vol =
-                  double.tryParse(volCtrl.text.replaceAll(',', '.').trim()) ??
-                  0.0;
-              final cost = VndAmount.tryParseInput(costCtrl.text) ?? 0;
-              if (odo <= 0 || vol <= 0 || cost <= 0) return;
-              Navigator.of(ctx).pop(
-                FuelOrChargeLog(
-                  id: 'fuel_${DateTime.now().millisecondsSinceEpoch}',
-                  vehicleId: widget.vehicle.id,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              key: const Key('fuel_log_submit_btn'),
+              onPressed: () {
+                final odo = int.tryParse(
+                  odoCtrl.text.replaceAll('.', '').trim(),
+                );
+                final vol = double.tryParse(
+                  volCtrl.text.replaceAll(',', '.').trim(),
+                );
+                final cost = VndAmount.tryParseInput(costCtrl.text);
+                if (odo == null || vol == null || cost == null) {
+                  setDialogState(
+                    () => errorMessage =
+                        'Vui lòng nhập đầy đủ ODO, lượng nạp và chi phí hợp lệ.',
+                  );
+                  return;
+                }
+                final err = VehicleInputValidator.validateFuelLogInput(
                   odometerKm: odo,
                   litersOrKwh: vol,
                   costMinor: cost,
-                  loggedAt: DateTime.now(),
-                ),
-              );
-            },
-            child: const Text('Lưu nhật ký'),
-          ),
-        ],
+                );
+                if (err != null) {
+                  setDialogState(() => errorMessage = err);
+                  return;
+                }
+                Navigator.of(ctx).pop(
+                  FuelOrChargeLog(
+                    id: 'fuel_${DateTime.now().millisecondsSinceEpoch}',
+                    vehicleId: widget.vehicle.id,
+                    odometerKm: odo,
+                    litersOrKwh: vol,
+                    costMinor: cost,
+                    isFullTank: isFullTank,
+                    loggedAt: DateTime.now(),
+                  ),
+                );
+              },
+              child: const Text('Lưu nhật ký'),
+            ),
+          ],
+        ),
       ),
     );
+    odoCtrl.dispose();
+    volCtrl.dispose();
+    costCtrl.dispose();
 
     if (added != null && context.mounted) {
       await _saveLogs(<FuelOrChargeLog>[..._logs, added]);
@@ -197,7 +261,7 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
   Widget build(BuildContext context) {
     final c = TammySemanticColors.of(context);
     final profile = widget.vehicle.maintenanceProfile;
-    final isElectric = profile.profileKey.contains('ev');
+    final isElectric = widget.vehicle.isElectric;
     final verifiedSpec = VehicleIntelligenceEngine.lookupVerifiedSpec(
       brand: profile.brandName,
       modelName: widget.vehicle.name,
@@ -209,6 +273,7 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
       insuranceAndInspectionMinor: 0,
       nextOilDueOdoKm: isElectric ? null : widget.vehicle.nextDueKm,
       referenceNow: DateTime.now(),
+      isElectric: isElectric,
     );
 
     return LifeOsSoftCard(
@@ -281,8 +346,8 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
                         alignment: Alignment.centerLeft,
                         child: Text(
                           analytics.consumptionPer100Km != null
-                              ? '${analytics.consumptionPer100Km!.toStringAsFixed(2)} ${isElectric ? "kWh" : "L"}/100km'
-                              : 'Cần >= 2 lần ghi',
+                              ? '${analytics.consumptionPer100Km!.toStringAsFixed(2)} ${analytics.consumptionUnit}'
+                              : 'Cần >= 2 lần đầy bình',
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w800,
@@ -330,6 +395,18 @@ class _VehicleFuelAndTcoCardState extends State<VehicleFuelAndTcoCard> {
               ],
             ),
           ),
+          if (analytics.hasOdometerAnomaly) ...[
+            const SizedBox(height: 8),
+            Text(
+              'Lưu ý: Một số lần ghi có ODO trùng hoặc nhập ngược, đã bỏ qua khỏi phép tính tiêu hao để tránh sai số.',
+              softWrap: true,
+              style: TextStyle(
+                fontSize: 11.4,
+                fontWeight: FontWeight.w600,
+                color: c.warning,
+              ),
+            ),
+          ],
           if (analytics.predictedNextOilDueDate != null) ...[
             const SizedBox(height: 8),
             Text(
