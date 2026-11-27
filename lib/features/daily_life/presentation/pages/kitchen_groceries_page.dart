@@ -593,7 +593,11 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
                   vertical: 10,
                 ),
                 onTap: () => context.read<DailyLifeBloc>().add(
-                  GroceryItemBoughtToggled(userId: userId, item: item),
+                  GroceryItemBoughtToggled(
+                    userId: userId,
+                    item: item,
+                    targetBought: !item.isBought,
+                  ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -606,6 +610,7 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
                             GroceryItemBoughtToggled(
                               userId: userId,
                               item: item,
+                              targetBought: !item.isBought,
                             ),
                           ),
                         ),
@@ -1016,6 +1021,7 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
     final priceCtrl = TextEditingController(text: '55000');
     var aisle = GroceryAisle.produce;
     var freshDays = 4;
+    var isShared = false;
 
     await showModalBottomSheet<void>(
       context: context,
@@ -1057,7 +1063,7 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
                       child: TextField(
                         controller: qtyCtrl,
                         decoration: const InputDecoration(
-                          labelText: 'Định lượng',
+                          labelText: 'Định lượng (> 0)',
                         ),
                       ),
                     ),
@@ -1089,6 +1095,20 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
                     if (v != null) setModal(() => aisle = v);
                   },
                 ),
+                if (!inFridge)
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                      'Chia sẻ chung với gia đình',
+                      style: TextStyle(fontSize: 13.5),
+                    ),
+                    subtitle: const Text(
+                      'Tách biệt với danh sách mua sắm cá nhân',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                    value: isShared,
+                    onChanged: (v) => setModal(() => isShared = v),
+                  ),
                 if (inFridge) ...[
                   const SizedBox(height: 10),
                   DropdownButtonFormField<int>(
@@ -1116,15 +1136,47 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
                   icon: Icons.check_rounded,
                   onPressed: () {
                     final name = nameCtrl.text.trim();
-                    if (name.isEmpty) return;
+                    final qtyText = qtyCtrl.text.trim();
+                    final parsedQty =
+                        SmartGroceryItemEntity.parsePositiveQuantity(qtyText);
+                    final parsedCost =
+                        int.tryParse(
+                          priceCtrl.text.replaceAll('.', '').trim(),
+                        ) ??
+                        -1;
+                    if (name.isEmpty) {
+                      LifeOsTopToast.show(
+                        ctx,
+                        'Vui lòng nhập tên thực phẩm hoặc vật dụng.',
+                        kind: LifeOsToastKind.warning,
+                      );
+                      return;
+                    }
+                    if (parsedQty == null || parsedQty <= 0) {
+                      LifeOsTopToast.show(
+                        ctx,
+                        'Số lượng cần mua phải lớn hơn 0.',
+                        kind: LifeOsToastKind.warning,
+                      );
+                      return;
+                    }
+                    if (parsedCost < 0) {
+                      LifeOsTopToast.show(
+                        ctx,
+                        'Giá dự kiến phải lớn hơn hoặc bằng 0 ₫.',
+                        kind: LifeOsToastKind.warning,
+                      );
+                      return;
+                    }
                     context.read<DailyLifeBloc>().add(
                       GroceryItemAdded(
                         userId: userId,
                         name: name,
-                        quantityLabel: qtyCtrl.text.trim(),
+                        quantityLabel: qtyText,
+                        quantity: parsedQty,
                         aisle: aisle,
-                        estimatedMinor:
-                            int.tryParse(priceCtrl.text.trim()) ?? 0,
+                        estimatedMinor: parsedCost,
+                        isShared: !inFridge && isShared,
                         inFridgeStorage: inFridge,
                         expiryDate: inFridge
                             ? DateTime.now().add(Duration(days: freshDays))
@@ -1140,6 +1192,9 @@ class _KitchenGroceriesPageState extends State<KitchenGroceriesPage> {
         );
       },
     );
+    nameCtrl.dispose();
+    qtyCtrl.dispose();
+    priceCtrl.dispose();
   }
 }
 

@@ -105,22 +105,31 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
           .limit(100)
           .snapshots()
           .listen((snap) {
-            groceries = snap.docs.map((doc) {
-              final d = doc.data();
-              return SmartGroceryItemEntity(
-                id: doc.id,
-                ownerId: userId,
-                name: (d['name'] ?? 'Thực phẩm') as String,
-                quantityLabel: (d['quantityLabel'] ?? '1 phần') as String,
-                aisle: GroceryAisle.fromName(d['aisle'] as String?),
-                estimatedMinor: (d['estimatedMinor'] as num?)?.toInt() ?? 0,
-                isBought: d['isBought'] == true,
-                inFridgeStorage: d['inFridgeStorage'] == true,
-                expiryDate: d['expiryDate'] != null
-                    ? DateTime.tryParse(d['expiryDate'].toString())
-                    : null,
-              );
-            }).toList();
+            groceries = snap.docs
+                .where((doc) {
+                  final owner = doc.data()['ownerId'] as String?;
+                  return owner == null || owner.isEmpty || owner == userId;
+                })
+                .map((doc) {
+                  final d = doc.data();
+                  return SmartGroceryItemEntity(
+                    id: doc.id,
+                    ownerId: (d['ownerId'] as String?) ?? userId,
+                    name: (d['name'] ?? 'Thực phẩm') as String,
+                    quantityLabel: (d['quantityLabel'] ?? '1 phần') as String,
+                    quantity: (d['quantity'] as num?)?.toDouble() ?? 1.0,
+                    aisle: GroceryAisle.fromName(d['aisle'] as String?),
+                    estimatedMinor: (d['estimatedMinor'] as num?)?.toInt() ?? 0,
+                    isBought: d['isBought'] == true,
+                    isShared: d['isShared'] == true,
+                    familyId: d['familyId'] as String?,
+                    inFridgeStorage: d['inFridgeStorage'] == true,
+                    expiryDate: d['expiryDate'] != null
+                        ? DateTime.tryParse(d['expiryDate'].toString())
+                        : null,
+                  );
+                })
+                .toList();
             emitNow();
           });
 
@@ -165,6 +174,10 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
                     (d['fixedServicesMinor'] as num?)?.toInt() ?? 0,
                 totalAmountMinor: (d['totalAmountMinor'] as num?)?.toInt() ?? 0,
                 isPaid: d['isPaid'] == true,
+                electricMeterRolledOver: d['electricMeterRolledOver'] == true,
+                waterMeterRolledOver: d['waterMeterRolledOver'] == true,
+                actualKwhUsed: (d['actualKwhUsed'] as num?)?.toInt(),
+                actualWaterM3Used: (d['actualWaterM3Used'] as num?)?.toInt(),
                 recordedAt:
                     DateTime.tryParse((d['recordedAt'] ?? '') as String) ??
                     DateTime.now(),
@@ -187,6 +200,8 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
                 depositMinor: (d['depositMinor'] as num?)?.toInt() ?? 0,
                 paymentDayOfMonth:
                     (d['paymentDayOfMonth'] as num?)?.toInt() ?? 5,
+                currencyCode: (d['currencyCode'] ?? 'VND') as String,
+                isCurrentPeriodPaid: d['isCurrentPeriodPaid'] == true,
                 leaseEndDate:
                     DateTime.tryParse((d['leaseEndDate'] ?? '') as String) ??
                     DateTime.now().add(const Duration(days: 365)),
@@ -204,27 +219,36 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
           .snapshots()
           .listen((snap) {
             notes =
-                snap.docs.map((doc) {
-                  final d = doc.data();
-                  return SmartLifeNoteEntity(
-                    id: doc.id,
-                    ownerId: userId,
-                    title: (d['title'] ?? 'Ghi chú') as String,
-                    content: (d['content'] ?? '') as String,
-                    categoryTag:
-                        (d['categoryTag'] ?? 'Ghi chú nhanh') as String,
-                    mood: d['mood'] != null
-                        ? LifeMoodLevel.fromName(d['mood'] as String?)
-                        : null,
-                    isPinned: d['isPinned'] == true,
-                    updatedAt:
-                        DateTime.tryParse((d['updatedAt'] ?? '') as String) ??
-                        DateTime.now(),
-                  );
-                }).toList()..sort((a, b) {
-                  if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
-                  return b.updatedAt.compareTo(a.updatedAt);
-                });
+                snap.docs
+                    .where((doc) {
+                      final owner = doc.data()['ownerId'] as String?;
+                      return owner == null || owner.isEmpty || owner == userId;
+                    })
+                    .map((doc) {
+                      final d = doc.data();
+                      return SmartLifeNoteEntity(
+                        id: doc.id,
+                        ownerId: (d['ownerId'] as String?) ?? userId,
+                        title: (d['title'] ?? 'Ghi chú') as String,
+                        content: (d['content'] ?? '') as String,
+                        categoryTag:
+                            (d['categoryTag'] ?? 'Ghi chú nhanh') as String,
+                        mood: d['mood'] != null
+                            ? LifeMoodLevel.fromName(d['mood'] as String?)
+                            : null,
+                        isPinned: d['isPinned'] == true,
+                        updatedAt:
+                            DateTime.tryParse(
+                              (d['updatedAt'] ?? '') as String,
+                            ) ??
+                            DateTime.now(),
+                      );
+                    })
+                    .toList()
+                  ..sort((a, b) {
+                    if (a.isPinned != b.isPinned) return a.isPinned ? -1 : 1;
+                    return b.updatedAt.compareTo(a.updatedAt);
+                  });
             emitNow();
           });
 
@@ -643,21 +667,52 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
     required String userId,
     required String name,
     required String quantityLabel,
+    double? quantity,
     required GroceryAisle aisle,
     required int estimatedMinor,
+    bool isShared = false,
+    String? familyId,
     bool inFridgeStorage = false,
     DateTime? expiryDate,
   }) async {
+    final cleanName = name.trim();
+    if (cleanName.isEmpty) {
+      return const Err(
+        ValidationFailure(
+          message: 'Vui lòng nhập tên thực phẩm hoặc vật dụng.',
+        ),
+      );
+    }
+    final parsedQty = SmartGroceryItemEntity.parsePositiveQuantity(
+      quantityLabel,
+      explicitQuantity: quantity,
+    );
+    if (parsedQty == null || parsedQty <= 0) {
+      return const Err(
+        ValidationFailure(
+          message: 'Số lượng cần mua phải lớn hơn 0 và không được âm.',
+        ),
+      );
+    }
+    if (estimatedMinor < 0) {
+      return const Err(
+        ValidationFailure(message: 'Giá dự kiến không được là số âm.'),
+      );
+    }
     try {
       final id = 'groc_${_uuid.v4().substring(0, 8)}';
       await _userRef(userId).collection('grocery_items').doc(id).set({
         'id': id,
         'ownerId': userId,
-        'name': name.trim(),
+        'name': cleanName,
         'quantityLabel': quantityLabel.trim(),
+        'quantity': parsedQty,
         'aisle': aisle.name,
         'estimatedMinor': estimatedMinor,
         'isBought': false,
+        'isShared': isShared,
+        if (isShared && familyId != null && familyId.isNotEmpty)
+          'familyId': familyId,
         'inFridgeStorage': inFridgeStorage,
         'expiryDate': expiryDate?.toIso8601String(),
       });
@@ -679,6 +734,18 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
     required String dayKey,
   }) async {
     try {
+      final grocCol = _userRef(userId).collection('grocery_items');
+      // Dedup against existing unbought shopping list items to avoid duplicate rows on repeated taps.
+      final existingSnap = await grocCol
+          .where('inFridgeStorage', isEqualTo: false)
+          .get();
+      final existingKeys = existingSnap.docs
+          .where((doc) => doc.data()['isBought'] != true)
+          .map(
+            (doc) => (doc.data()['name'] ?? '').toString().trim().toLowerCase(),
+          )
+          .toSet();
+
       final batch = _firestore.batch();
       final mealRef = _userRef(userId).collection('meal_plans').doc(dayKey);
       batch.set(mealRef, {
@@ -691,17 +758,22 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
         'estimatedKcal': combo.estimatedKcal,
       });
 
-      final grocCol = _userRef(userId).collection('grocery_items');
       for (final ing in combo.ingredients) {
+        final normName = ing.name.trim().toLowerCase();
+        if (existingKeys.contains(normName)) continue;
+        existingKeys.add(normName);
         final id = 'groc_${_uuid.v4().substring(0, 8)}';
         batch.set(grocCol.doc(id), {
           'id': id,
           'ownerId': userId,
           'name': ing.name,
           'quantityLabel': ing.qty,
+          'quantity':
+              SmartGroceryItemEntity.parsePositiveQuantity(ing.qty) ?? 1.0,
           'aisle': ing.aisle.name,
-          'estimatedMinor': ing.priceMinor,
+          'estimatedMinor': ing.priceMinor < 0 ? 0 : ing.priceMinor,
           'isBought': false,
+          'isShared': false,
           'inFridgeStorage': false,
           'expiryDate': null,
         });
@@ -722,10 +794,17 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
   Future<Result<void>> toggleGroceryBought({
     required String userId,
     required SmartGroceryItemEntity item,
+    bool? targetBought,
   }) async {
     try {
-      await _userRef(userId).collection('grocery_items').doc(item.id).update({
-        'isBought': !item.isBought,
+      final docRef = _userRef(userId).collection('grocery_items').doc(item.id);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(docRef);
+        if (!snap.exists) return;
+        final current = snap.data()?['isBought'] == true;
+        final desired = targetBought ?? !item.isBought;
+        if (current == desired) return;
+        tx.update(docRef, {'isBought': desired});
       });
       return const Success(null);
     } catch (_) {
@@ -825,7 +904,39 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
     required int fixedServicesMinor,
     required int totalAmountMinor,
     bool isPaid = false,
+    bool electricMeterResetConfirmed = false,
+    int? electricMeterCapacity,
+    bool waterMeterResetConfirmed = false,
+    int? waterMeterCapacity,
   }) async {
+    if (monthKey.trim().isEmpty ||
+        totalAmountMinor < 0 ||
+        fixedServicesMinor < 0) {
+      return const Err(
+        ValidationFailure(
+          message: 'Kỳ ghi, phí dịch vụ và tổng tiền điện nước không được âm.',
+        ),
+      );
+    }
+    final validated = VietnamEvnUtilityEngine.calculateValidated(
+      prevElectricKwh: prevElectricKwh,
+      currElectricKwh: currElectricKwh,
+      prevWaterM3: prevWaterM3,
+      currWaterM3: currWaterM3,
+      electricMeterResetConfirmed: electricMeterResetConfirmed,
+      electricMeterCapacity: electricMeterCapacity,
+      waterMeterResetConfirmed: waterMeterResetConfirmed,
+      waterMeterCapacity: waterMeterCapacity,
+      useEvnTieredTariff: useEvnTieredTariff,
+      internetAndManagementMinor: fixedServicesMinor,
+    );
+    if (validated.error != null || validated.result == null) {
+      return Err(
+        ValidationFailure(
+          message: validated.error ?? 'Chỉ số công tơ điện nước không hợp lệ.',
+        ),
+      );
+    }
     try {
       final id = 'util_${monthKey}_${_uuid.v4().substring(0, 6)}';
       await _userRef(userId).collection('utility_readings').doc(id).set({
@@ -840,6 +951,12 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
         'fixedServicesMinor': fixedServicesMinor,
         'totalAmountMinor': totalAmountMinor,
         'isPaid': isPaid,
+        'electricMeterRolledOver':
+            electricMeterResetConfirmed && currElectricKwh < prevElectricKwh,
+        'waterMeterRolledOver':
+            waterMeterResetConfirmed && currWaterM3 < prevWaterM3,
+        'actualKwhUsed': validated.result!.kwhConsumed,
+        'actualWaterM3Used': validated.result!.waterM3Consumed,
         'recordedAt': DateTime.now().toIso8601String(),
       });
       return const Success(null);
@@ -880,10 +997,22 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
     required int monthlyRentMinor,
     required int depositMinor,
     required int paymentDayOfMonth,
+    String currencyCode = 'VND',
+    bool isCurrentPeriodPaid = false,
     required DateTime leaseEndDate,
     required String wifiCredentials,
     required String nextApplianceMaintenanceNote,
   }) async {
+    final err = HomeContractMaintenanceEntity.validateContract(
+      homeName: homeName,
+      monthlyRentMinor: monthlyRentMinor,
+      depositMinor: depositMinor,
+      paymentDayOfMonth: paymentDayOfMonth,
+      currencyCode: currencyCode,
+    );
+    if (err != null) {
+      return Err(ValidationFailure(message: err));
+    }
     try {
       const id = 'primary_home';
       await _userRef(userId).collection('home_contracts').doc(id).set({
@@ -893,6 +1022,8 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
         'monthlyRentMinor': monthlyRentMinor,
         'depositMinor': depositMinor,
         'paymentDayOfMonth': paymentDayOfMonth,
+        'currencyCode': currencyCode.trim().toUpperCase(),
+        'isCurrentPeriodPaid': isCurrentPeriodPaid,
         'leaseEndDate': leaseEndDate.toIso8601String(),
         'wifiCredentials': wifiCredentials.trim(),
         'nextApplianceMaintenanceNote': nextApplianceMaintenanceNote.trim(),
@@ -918,6 +1049,13 @@ class DailyLifeRepositoryImpl implements DailyLifeRepository {
     LifeMoodLevel? mood,
     bool isPinned = false,
   }) async {
+    if (title.trim().isEmpty && content.trim().isEmpty) {
+      return const Err(
+        ValidationFailure(
+          message: 'Vui lòng nhập tiêu đề hoặc nội dung ghi chú.',
+        ),
+      );
+    }
     try {
       final id = existingId ?? 'note_${_uuid.v4().substring(0, 8)}';
       await _userRef(userId).collection('life_notes').doc(id).set({

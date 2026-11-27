@@ -52,6 +52,15 @@ class SuperAppDirectoryPage extends StatefulWidget {
 
   const SuperAppDirectoryPage({super.key, this.isEmbeddedShellTab = false});
 
+  /// Testable Vietnamese synonym & domain filter over the verified SuperApp catalog.
+  static List<SuperAppServiceEntry> filterCatalog(
+    String rawQuery, {
+    String domainFilter = 'all',
+  }) => _SuperAppDirectoryPageState.filterCatalog(
+    rawQuery,
+    domainFilter: domainFilter,
+  );
+
   @override
   State<SuperAppDirectoryPage> createState() => _SuperAppDirectoryPageState();
 }
@@ -167,7 +176,8 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
       domainKey: 'health_food',
       domainTitle: 'Bếp · Tiện ích & Đời sống',
       shortLabel: 'Bếp & Đi chợ',
-      keywords: 'hôm nay ăn gì thực đơn giỏ chợ tủ lạnh',
+      keywords:
+          'hôm nay ăn gì thực đơn giỏ chợ tủ lạnh mua sắm siêu thị bữa cơm nấu ăn nguyên liệu',
       icon: Icons.shopping_basket_outlined,
       tone: LifeOsAccentTone.emerald,
       route: '/kitchen-groceries',
@@ -176,7 +186,8 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
       domainKey: 'health_food',
       domainTitle: 'Bếp · Tiện ích & Đời sống',
       shortLabel: 'Đồng hồ & Nước',
-      keywords: 'thói quen tập trung uống nước 2000ml pomodoro',
+      keywords:
+          'thói quen tập trung uống nước 2000ml pomodoro streak đồng hồ đếm ngược',
       icon: Icons.local_fire_department_outlined,
       tone: LifeOsAccentTone.amber,
       route: '/habits-focus',
@@ -185,7 +196,7 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
       domainKey: 'health_food',
       domainTitle: 'Bếp · Tiện ích & Đời sống',
       shortLabel: 'Ghi chú nhanh',
-      keywords: 'sổ tay ghi chú ghim mã số checklist',
+      keywords: 'sổ tay ghi chú ghim mã số checklist nhật ký tâm trạng',
       icon: Icons.sticky_note_2_outlined,
       tone: LifeOsAccentTone.purple,
       route: '/smart-notes-hub?tab=notes',
@@ -196,7 +207,8 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
       domainKey: 'home_assets',
       domainTitle: 'Nhà cửa · Điện EVN · Xe cộ & Giấy tờ',
       shortLabel: 'Điện nước EVN',
-      keywords: '5 bậc thang công tơ phòng trọ hợp đồng thuê nhà',
+      keywords:
+          '5 bậc thang công tơ phòng trọ hợp đồng thuê nhà tiền điện tiền nước quay vòng',
       icon: Icons.electric_bolt_rounded,
       tone: LifeOsAccentTone.amber,
       route: '/home-living',
@@ -205,7 +217,8 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
       domainKey: 'home_assets',
       domainTitle: 'Nhà cửa · Điện EVN · Xe cộ & Giấy tờ',
       shortLabel: 'Xe & Bảo dưỡng',
-      keywords: 'odometer thay dầu đăng kiểm bảo hiểm xe',
+      keywords:
+          'odometer thay dầu nhớt đăng kiểm bảo hiểm xe máy ô tô xăng điện tco',
       icon: Icons.directions_car_outlined,
       tone: LifeOsAccentTone.blue,
       route: '/assets',
@@ -298,24 +311,36 @@ class _SuperAppDirectoryPageState extends State<SuperAppDirectoryPage> {
     ),
   ];
 
+  static List<SuperAppServiceEntry> filterCatalog(
+    String rawQuery, {
+    String domainFilter = 'all',
+  }) {
+    final q = rawQuery.trim();
+    return _catalog
+        .where((e) {
+          if (domainFilter != 'all' && e.domainKey != domainFilter) {
+            return false;
+          }
+          // Hide developer / diagnostic showcase (`Motion Studio`) from everyday browsing
+          // unless explicitly searched by keyword!
+          if (q.isEmpty && e.route == '/motion-gallery') return false;
+          if (q.isEmpty) return true;
+          return VietnameseSearchMatcher.matchesAny(q, [
+            e.shortLabel,
+            e.keywords,
+            e.domainTitle,
+          ]);
+        })
+        .toList(growable: false);
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = TammySemanticColors.of(context);
 
     final q = _query.trim();
     final hasActiveFilters = _domainFilter != 'all' || q.isNotEmpty;
-    final filtered = _catalog.where((e) {
-      if (_domainFilter != 'all' && e.domainKey != _domainFilter) return false;
-      // Hide developer / diagnostic showcase (`Motion Studio`) from everyday browsing
-      // unless explicitly searched by keyword!
-      if (q.isEmpty && e.route == '/motion-gallery') return false;
-      if (q.isEmpty) return true;
-      return VietnameseSearchMatcher.matchesAny(q, [
-        e.shortLabel,
-        e.keywords,
-        e.domainTitle,
-      ]);
-    }).toList();
+    final filtered = filterCatalog(q, domainFilter: _domainFilter);
 
     final grouped = <String, List<SuperAppServiceEntry>>{};
     for (final item in filtered) {

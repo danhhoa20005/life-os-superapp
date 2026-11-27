@@ -1,7 +1,90 @@
+import 'dart:math' as math;
+
 import 'package:equatable/equatable.dart';
 import '../../../../core/security/bank_notification_parser.dart';
+import '../../../../core/utils/privacy_mask_formatter.dart';
+import '../../../../core/utils/vietnamese_search_matcher.dart';
 
 enum VehicleDueState { healthy, dueSoon, overdue }
+
+/// Pure-domain validation rules for M11 vehicle creation, ODO, maintenance, and fuel logs.
+abstract final class VehicleInputValidator {
+  static const int minManufactureYear = 1950;
+
+  static int maxManufactureYear([DateTime? referenceNow]) =>
+      (referenceNow ?? DateTime.now()).year + 1;
+
+  static String? validateVehicleFields({
+    required String name,
+    required VehicleCategory category,
+    int? year,
+    required num currentOdometerKm,
+    num? lastServiceOdometerKm,
+    int serviceIntervalKm = 2000,
+    int serviceIntervalDays = 90,
+    DateTime? referenceNow,
+  }) {
+    if (name.trim().isEmpty) {
+      return 'Vui lòng nhập tên xe.';
+    }
+    if (year != null) {
+      final maxYear = maxManufactureYear(referenceNow);
+      if (year < minManufactureYear || year > maxYear) {
+        return 'Năm sản xuất phải nằm trong khoảng $minManufactureYear–$maxYear.';
+      }
+    }
+    final odoErr = validateOdometerReading(currentOdometerKm);
+    if (odoErr != null) return odoErr;
+    if (lastServiceOdometerKm != null) {
+      if (!lastServiceOdometerKm.isFinite || lastServiceOdometerKm < 0) {
+        return 'ODO bảo dưỡng gần nhất phải là số >= 0 km.';
+      }
+    }
+    if (serviceIntervalKm <= 0 || serviceIntervalDays <= 0) {
+      return 'Chu kỳ bảo dưỡng (km và số ngày) phải lớn hơn 0.';
+    }
+    return null;
+  }
+
+  static String? validateOdometerReading(num odometerKm) {
+    if (!odometerKm.isFinite || odometerKm < 0) {
+      return 'Chỉ số ODO phải là số hợp lệ >= 0 km.';
+    }
+    return null;
+  }
+
+  static String? validateMaintenanceInput({
+    required String serviceTitle,
+    required num odometerKm,
+    required num costMinor,
+  }) {
+    if (serviceTitle.trim().isEmpty) {
+      return 'Vui lòng nhập hạng mục bảo dưỡng.';
+    }
+    final odoErr = validateOdometerReading(odometerKm);
+    if (odoErr != null) return odoErr;
+    if (!costMinor.isFinite || costMinor < 0) {
+      return 'Chi phí bảo dưỡng không được âm hoặc không hợp lệ.';
+    }
+    return null;
+  }
+
+  static String? validateFuelLogInput({
+    required num odometerKm,
+    required num litersOrKwh,
+    required num costMinor,
+  }) {
+    final odoErr = validateOdometerReading(odometerKm);
+    if (odoErr != null) return odoErr;
+    if (!litersOrKwh.isFinite || litersOrKwh <= 0) {
+      return 'Lượng nhiên liệu / điện nạp phải lớn hơn 0.';
+    }
+    if (!costMinor.isFinite || costMinor < 0) {
+      return 'Chi phí nạp không được âm hoặc không hợp lệ.';
+    }
+    return null;
+  }
+}
 
 /// Primary vehicle types in Vietnam — Motorcycle (`scooter`) is the default.
 enum VehicleCategory {
@@ -1058,10 +1141,69 @@ abstract final class MotorcycleSpecCatalog {
     ),
   ];
 
+  static const EngineMaintenanceProfile
+  vinfastEvCarProfile = EngineMaintenanceProfile(
+    profileKey: 'vinfast_ev_car',
+    brandName: 'VinFast (Ô tô điện)',
+    modelLineTitle: 'VinFast VF 3 / VF 5 / VF e34 / VF 6 / VF 7 / VF 8 / VF 9',
+    engineTechSummary:
+        'Động cơ điện thuần (BEV) · Pin LFP/NCM · Không dùng dầu nhớt động cơ đốt trong',
+    category: VehicleCategory.car,
+    oilGradeSpec: 'Không dùng dầu nhớt động cơ xăng',
+    engineOilCapacity: '0 ml (Ô tô điện không thay dầu máy)',
+    coolingSystem: 'Làm mát Pin & biến tần bằng dung dịch chuyên dụng',
+    recommendedOilIntervalKm: 12000,
+    recommendedIntervalDays: 365,
+    firstBreakInNote:
+        'Bảo dưỡng định kỳ ô tô điện mỗi 12.000 km hoặc 12 tháng: kiểm tra SOH Pin, phần mềm BMS, phanh tái sinh & lọc gió cabin.',
+    components: [
+      MaintenanceComponentSpec(
+        key: 'ev_battery',
+        kind: MaintenanceComponentKind.evBatteryAndMotor,
+        title: 'Kiểm tra Pin cao áp, cổng sạc & cập nhật BMS',
+        intervalKm: 12000,
+        warnBeforeKm: 800,
+        specDetail:
+            'Đọc SOH Pin HV, kiểm tra hệ thống làm mát pin & giắc cao áp',
+        technicianTip:
+            'Không dùng dung dịch rửa khoang máy áp suất cao vào cụm điện tử HV.',
+        referenceCostMinor: 450000,
+      ),
+      MaintenanceComponentSpec(
+        key: 'brakes_tires',
+        kind: MaintenanceComponentKind.brakesAndTires,
+        title: 'Đảo lốp, kiểm tra má phanh & dầu phanh DOT4',
+        intervalKm: 12000,
+        warnBeforeKm: 800,
+        specDetail:
+            'Đảo lốp mỗi 10.000 – 12.000 km · Thay dầu phanh mỗi 24.000 km',
+        technicianTip:
+            'Xe điện nặng hơn xe xăng cùng hạng nên cần giữ đúng áp suất lốp tiêu chuẩn.',
+        referenceCostMinor: 500000,
+      ),
+      MaintenanceComponentSpec(
+        key: 'air_filter',
+        kind: MaintenanceComponentKind.airFilter,
+        title: 'Thay lọc gió điều hòa cabin (PM2.5)',
+        intervalKm: 12000,
+        warnBeforeKm: 800,
+        specDetail: 'Thay mới mỗi 12.000 km hoặc 12 tháng',
+        technicianTip: 'Giúp luồng gió lạnh sâu và không mùi ẩm mùa mưa.',
+        referenceCostMinor: 380000,
+      ),
+    ],
+  );
+
   static EngineMaintenanceProfile get defaultMotorcycleProfile =>
       allProfiles[1]; // Honda Air Blade / Lead / Vario / SH 125i–160i
 
-  static EngineMaintenanceProfile byKey(String? key) {
+  static EngineMaintenanceProfile byKey(
+    String? key, {
+    VehicleCategory? fallbackCategory,
+  }) {
+    if (key == vinfastEvCarProfile.profileKey) {
+      return vinfastEvCarProfile;
+    }
     if (key != null && key.isNotEmpty) {
       for (final p in allProfiles) {
         if (p.profileKey == key) {
@@ -1069,7 +1211,122 @@ abstract final class MotorcycleSpecCatalog {
         }
       }
     }
+    if (fallbackCategory != null) {
+      return switch (fallbackCategory) {
+        VehicleCategory.underbone => allProfiles.firstWhere(
+          (p) => p.profileKey == 'honda_wave_future',
+          orElse: () => defaultMotorcycleProfile,
+        ),
+        VehicleCategory.manualClutch => allProfiles.firstWhere(
+          (p) => p.profileKey == 'yamaha_exciter_155',
+          orElse: () => defaultMotorcycleProfile,
+        ),
+        VehicleCategory.electricMoto => allProfiles.firstWhere(
+          (p) => p.profileKey == 'vinfast_ev_scooter',
+          orElse: () => defaultMotorcycleProfile,
+        ),
+        VehicleCategory.car => allProfiles.firstWhere(
+          (p) => p.profileKey == 'family_car_standard',
+          orElse: () => defaultMotorcycleProfile,
+        ),
+        VehicleCategory.scooter => defaultMotorcycleProfile,
+      };
+    }
     return defaultMotorcycleProfile;
+  }
+
+  /// Manual fallback profile when the user enters a custom/unlisted vehicle model.
+  static EngineMaintenanceProfile customManualProfile({
+    required VehicleCategory category,
+    required int intervalKm,
+    required int intervalDays,
+    String customModelName = 'Mẫu xe tùy chỉnh',
+  }) {
+    final safeKm = math.max(500, intervalKm);
+    final safeDays = math.max(30, intervalDays);
+    if (category == VehicleCategory.electricMoto) {
+      return EngineMaintenanceProfile(
+        profileKey: 'custom_manual_ev',
+        brandName: 'Tùy chỉnh thủ công',
+        modelLineTitle: customModelName,
+        engineTechSummary: 'Cấu hình thủ công xe điện · Không dùng dầu nhớt',
+        category: category,
+        oilGradeSpec: 'Không dùng dầu nhớt động cơ xăng',
+        engineOilCapacity: '0 ml (Động cơ điện)',
+        coolingSystem: 'Kiểm tra hệ thống pin & tản nhiệt định kỳ',
+        recommendedOilIntervalKm: safeKm,
+        recommendedIntervalDays: safeDays,
+        firstBreakInNote:
+            'Áp dụng chu kỳ tùy chỉnh $safeKm km hoặc $safeDays ngày (điều kiện nào đến trước).',
+        components: [
+          MaintenanceComponentSpec(
+            key: 'ev_battery',
+            kind: MaintenanceComponentKind.evBatteryAndMotor,
+            title: 'Kiểm tra Pin & hệ thống truyền động điện',
+            intervalKm: safeKm,
+            warnBeforeKm: math.min(500, math.max(100, safeKm ~/ 10)),
+            specDetail: 'Chu kỳ tùy chỉnh $safeKm km',
+            technicianTip: 'Giữ giắc sạc khô ráo và kiểm tra phanh định kỳ.',
+            referenceCostMinor: 120000,
+          ),
+        ],
+      );
+    }
+    return EngineMaintenanceProfile(
+      profileKey: 'custom_manual_${category.name}',
+      brandName: 'Tùy chỉnh thủ công',
+      modelLineTitle: customModelName,
+      engineTechSummary: 'Cấu hình bảo dưỡng thủ công theo chủ xe',
+      category: category,
+      oilGradeSpec: 'Theo khuyến cáo nhà sản xuất',
+      engineOilCapacity: category == VehicleCategory.car
+          ? '4,0 lít'
+          : '0,8 lít',
+      coolingSystem: 'Theo chuẩn xe',
+      recommendedOilIntervalKm: safeKm,
+      recommendedIntervalDays: safeDays,
+      firstBreakInNote:
+          'Áp dụng chu kỳ tùy chỉnh $safeKm km hoặc $safeDays ngày (điều kiện nào đến trước).',
+      components: [
+        MaintenanceComponentSpec(
+          key: 'engine_oil',
+          kind: MaintenanceComponentKind.engineOil,
+          title: 'Bảo dưỡng / thay dầu động cơ định kỳ',
+          intervalKm: safeKm,
+          warnBeforeKm: math.min(500, math.max(100, safeKm ~/ 10)),
+          specDetail: 'Chu kỳ tùy chỉnh $safeKm km · $safeDays ngày',
+          technicianTip: 'Theo dõi cả số km và số ngày giữa hai lần bảo dưỡng.',
+          referenceCostMinor: category == VehicleCategory.car ? 900000 : 150000,
+        ),
+      ],
+    );
+  }
+
+  /// Vietnamese diacritic-insensitive search across all OEM vehicle profiles.
+  static List<EngineMaintenanceProfile> searchProfiles(
+    String rawQuery, {
+    VehicleCategory? categoryFilter,
+  }) {
+    final trimmed = rawQuery.trim();
+    final searchable = <EngineMaintenanceProfile>[
+      ...allProfiles,
+      vinfastEvCarProfile,
+    ];
+    return searchable
+        .where((profile) {
+          if (categoryFilter != null && profile.category != categoryFilter) {
+            return false;
+          }
+          if (trimmed.isEmpty) return true;
+          return VietnameseSearchMatcher.matchesAny(trimmed, [
+            profile.brandName,
+            profile.modelLineTitle,
+            profile.engineTechSummary,
+            profile.profileKey,
+            profile.category.displayLabel,
+          ]);
+        })
+        .toList(growable: false);
   }
 
   /// Resolves the exact OEM profile from either explicit `modelProfileKey` or intelligent Vietnamese model name matching.
@@ -1077,7 +1334,22 @@ abstract final class MotorcycleSpecCatalog {
     String? modelProfileKey,
     VehicleCategory? category,
     required String vehicleName,
+    int? customIntervalKm,
+    int? customIntervalDays,
   }) {
+    if (modelProfileKey == 'custom_manual') {
+      return customManualProfile(
+        category: category ?? VehicleCategory.scooter,
+        intervalKm: customIntervalKm ?? 2000,
+        intervalDays: customIntervalDays ?? 90,
+        customModelName: vehicleName.trim().isEmpty
+            ? 'Mẫu xe tùy chỉnh'
+            : vehicleName.trim(),
+      );
+    }
+    if (modelProfileKey == vinfastEvCarProfile.profileKey) {
+      return vinfastEvCarProfile;
+    }
     if (modelProfileKey != null && modelProfileKey.isNotEmpty) {
       final exact = allProfiles
           .where((p) => p.profileKey == modelProfileKey)
@@ -1085,9 +1357,13 @@ abstract final class MotorcycleSpecCatalog {
       if (exact != null) {
         return exact;
       }
+      // Graceful fallback if template key is unknown/missing instead of crashing
+      if (category != null) {
+        return byKey(null, fallbackCategory: category);
+      }
     }
 
-    final lower = vehicleName.toLowerCase();
+    final lower = VietnameseSearchMatcher.fold(vehicleName);
     if (lower.contains('vision') || lower.contains('scoopy')) {
       return byKey('honda_esp_vision_110');
     }
@@ -1142,6 +1418,29 @@ abstract final class MotorcycleSpecCatalog {
         lower.contains('piaggio')) {
       return byKey('piaggio_vespa_iget');
     }
+    if (lower.contains('vf 3') ||
+        lower.contains('vf3') ||
+        lower.contains('vf 5') ||
+        lower.contains('vf5') ||
+        lower.contains('vf 6') ||
+        lower.contains('vf6') ||
+        lower.contains('vf 7') ||
+        lower.contains('vf7') ||
+        lower.contains('vf 8') ||
+        lower.contains('vf8') ||
+        lower.contains('vf 9') ||
+        lower.contains('vf9') ||
+        lower.contains('vf e34') ||
+        lower.contains('vfe34') ||
+        (category == VehicleCategory.car &&
+            (lower.contains('o to dien') ||
+                lower.contains('xe dien') ||
+                lower.contains('ev ') ||
+                lower.contains('byd') ||
+                lower.contains('tesla') ||
+                lower.contains('wuling')))) {
+      return byKey('vinfast_ev_car');
+    }
     if (lower.contains('evo') ||
         lower.contains('feliz') ||
         lower.contains('klara') ||
@@ -1149,14 +1448,7 @@ abstract final class MotorcycleSpecCatalog {
         lower.contains('theon') ||
         lower.contains('dat bike') ||
         lower.contains('yadea') ||
-        (lower.contains('vinfast') &&
-            !lower.contains('vf ') &&
-            !lower.contains('vf3') &&
-            !lower.contains('vf5') &&
-            !lower.contains('vf6') &&
-            !lower.contains('vf7') &&
-            !lower.contains('vf8') &&
-            !lower.contains('vf9'))) {
+        (lower.contains('vinfast') && category != VehicleCategory.car)) {
       return byKey('vinfast_ev_scooter');
     }
     if (category == VehicleCategory.car ||
@@ -1177,13 +1469,7 @@ abstract final class MotorcycleSpecCatalog {
       return byKey('family_car_standard');
     }
 
-    return switch (category) {
-      VehicleCategory.underbone => byKey('honda_wave_future'),
-      VehicleCategory.manualClutch => byKey('yamaha_exciter_155'),
-      VehicleCategory.electricMoto => byKey('vinfast_ev_scooter'),
-      VehicleCategory.car => byKey('family_car_standard'),
-      _ => defaultMotorcycleProfile,
-    };
+    return byKey(null, fallbackCategory: category);
   }
 }
 
@@ -1225,6 +1511,8 @@ class VehicleEntity extends Equatable {
   final bool isFamilyShared;
   final String name;
   final String plateNumber;
+  final String? vin;
+  final int? year;
   final VehicleCategory category;
   final String? modelProfileKey;
   final bool maskPlateWhenShared;
@@ -1244,6 +1532,8 @@ class VehicleEntity extends Equatable {
     required this.isFamilyShared,
     required this.name,
     required this.plateNumber,
+    this.vin,
+    this.year,
     this.category = VehicleCategory.scooter,
     this.modelProfileKey,
     this.maskPlateWhenShared = true,
@@ -1257,14 +1547,36 @@ class VehicleEntity extends Equatable {
     this.inspectionExpiryDate,
   });
 
+  int get safeServiceIntervalKm => math.max(1, serviceIntervalKm);
+
+  int get safeServiceIntervalDays => math.max(1, serviceIntervalDays);
+
   EngineMaintenanceProfile get maintenanceProfile =>
       MotorcycleSpecCatalog.resolveForVehicle(
         modelProfileKey: modelProfileKey,
         category: category,
         vehicleName: name,
+        customIntervalKm: safeServiceIntervalKm,
+        customIntervalDays: safeServiceIntervalDays,
       );
 
+  bool get isElectric =>
+      maintenanceProfile.category == VehicleCategory.electricMoto ||
+      maintenanceProfile.profileKey == 'vinfast_ev_car' ||
+      maintenanceProfile.profileKey == 'custom_manual_ev';
+
   bool get isMotorcycle => maintenanceProfile.category.isMotorcycle;
+
+  /// Masks plate number by default on UI screens using [PrivacyMaskFormatter].
+  String get maskedPlateDisplay =>
+      PrivacyMaskFormatter.maskCode(plateNumber, visibleTail: 4);
+
+  /// Masks chassis / VIN code by default on UI screens using [PrivacyMaskFormatter].
+  String? get maskedVinDisplay {
+    final clean = vin?.trim();
+    if (clean == null || clean.isEmpty) return null;
+    return PrivacyMaskFormatter.maskCode(clean, visibleTail: 4);
+  }
 
   String displayPlateForViewer(String viewerUserId) {
     if (!isFamilyShared || viewerUserId == ownerId || !maskPlateWhenShared) {
@@ -1273,14 +1585,44 @@ class VehicleEntity extends Equatable {
     return OtpRedactor.maskLicensePlate(plateNumber);
   }
 
-  int get nextDueKm => lastServiceOdometerKm + serviceIntervalKm;
+  int get nextDueKm => lastServiceOdometerKm + safeServiceIntervalKm;
 
-  DateTime get nextDueDate =>
-      lastServiceDate.add(Duration(days: serviceIntervalDays));
+  DateTime get nextDueDate {
+    final days = safeServiceIntervalDays;
+    if (lastServiceDate.isUtc) {
+      return DateTime.utc(
+        lastServiceDate.year,
+        lastServiceDate.month,
+        lastServiceDate.day + days,
+        lastServiceDate.hour,
+        lastServiceDate.minute,
+        lastServiceDate.second,
+      );
+    }
+    return DateTime(
+      lastServiceDate.year,
+      lastServiceDate.month,
+      lastServiceDate.day + days,
+      lastServiceDate.hour,
+      lastServiceDate.minute,
+      lastServiceDate.second,
+    );
+  }
 
   int get remainingKm => nextDueKm - currentOdometerKm;
 
-  int remainingDaysFrom(DateTime now) => nextDueDate.difference(now).inDays;
+  int remainingDaysFrom(DateTime now) {
+    final sameUtcFlag = lastServiceDate.isUtc && now.isUtc;
+    final lastRef = sameUtcFlag ? lastServiceDate : lastServiceDate.toLocal();
+    final nowRef = sameUtcFlag ? now : now.toLocal();
+    final dueCal = DateTime.utc(
+      lastRef.year,
+      lastRef.month,
+      lastRef.day + safeServiceIntervalDays,
+    );
+    final todayCal = DateTime.utc(nowRef.year, nowRef.month, nowRef.day);
+    return dueCal.difference(todayCal).inDays;
+  }
 
   /// Evaluates real per-component ODO status across every OEM checklist item for this engine line.
   List<VehicleComponentStatus> evaluateComponentChecklist() {
@@ -1338,6 +1680,8 @@ class VehicleEntity extends Equatable {
     isFamilyShared,
     name,
     plateNumber,
+    vin,
+    year,
     category,
     modelProfileKey,
     maskPlateWhenShared,

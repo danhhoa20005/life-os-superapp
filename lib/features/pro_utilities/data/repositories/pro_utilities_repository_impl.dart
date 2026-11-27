@@ -60,6 +60,9 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
                         ) ??
                         DateTime.now().add(const Duration(days: 30)),
                     serialOrNote: (d['serialOrNote'] ?? '') as String,
+                    autoRenew: d['autoRenew'] != false,
+                    status: SubscriptionStatus.fromKey(d['status'] as String?),
+                    isChargeConfirmed: d['isChargeConfirmed'] == true,
                   );
                 }).toList()..sort(
                   (a, b) => a.nextBillingOrExpiryDate.compareTo(
@@ -107,24 +110,35 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
       final s4 = _userRef(userId).collection('gift_ledger').snapshots().listen((
         snap,
       ) {
-        gifts = snap.docs.map((doc) {
-          final d = doc.data();
-          return GiftLedgerEntryEntity(
-            id: doc.id,
-            ownerId: userId,
-            contactName: (d['contactName'] ?? '') as String,
-            relationshipGroup: (d['relationshipGroup'] ?? 'Bạn bè') as String,
-            direction: d['direction'] == 'received'
-                ? GiftDirection.received
-                : GiftDirection.gave,
-            occasion: GiftOccasionX.fromKey(d['occasion'] as String?),
-            amountMinor: (d['amountMinor'] as num?)?.toInt() ?? 0,
-            note: (d['note'] ?? '') as String,
-            eventDate:
-                DateTime.tryParse((d['eventDate'] ?? '') as String) ??
-                DateTime.now(),
-          );
-        }).toList()..sort((a, b) => b.eventDate.compareTo(a.eventDate));
+        gifts =
+            snap.docs
+                .where((doc) {
+                  final owner = doc.data()['ownerId'] as String?;
+                  return owner == null || owner.isEmpty || owner == userId;
+                })
+                .map((doc) {
+                  final d = doc.data();
+                  return GiftLedgerEntryEntity(
+                    id: doc.id,
+                    ownerId: (d['ownerId'] as String?) ?? userId,
+                    personId: (d['personId'] ?? '') as String,
+                    contactName: (d['contactName'] ?? '') as String,
+                    relationshipGroup:
+                        (d['relationshipGroup'] ?? 'Bạn bè') as String,
+                    direction: d['direction'] == 'received'
+                        ? GiftDirection.received
+                        : GiftDirection.gave,
+                    occasion: GiftOccasionX.fromKey(d['occasion'] as String?),
+                    amountMinor: (d['amountMinor'] as num?)?.toInt() ?? 0,
+                    note: (d['note'] ?? '') as String,
+                    eventDate:
+                        DateTime.tryParse((d['eventDate'] ?? '') as String) ??
+                        DateTime.now(),
+                    isPrivate: d['isPrivate'] != false,
+                  );
+                })
+                .toList()
+              ..sort((a, b) => b.eventDate.compareTo(a.eventDate));
         emitNow();
       }, onError: (_) => emitNow());
 
@@ -132,16 +146,27 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
           .collection('packing_items')
           .snapshots()
           .listen((snap) {
-            packing = snap.docs.map((doc) {
-              final d = doc.data();
-              return PackingChecklistItemEntity(
-                id: doc.id,
-                ownerId: userId,
-                tripName: (d['tripName'] ?? 'Chuyến đi') as String,
-                title: (d['title'] ?? '') as String,
-                checked: d['checked'] == true,
-              );
-            }).toList();
+            packing = snap.docs
+                .where((doc) {
+                  final owner = doc.data()['ownerId'] as String?;
+                  return owner == null || owner.isEmpty || owner == userId;
+                })
+                .map((doc) {
+                  final d = doc.data();
+                  return PackingChecklistItemEntity(
+                    id: doc.id,
+                    ownerId: (d['ownerId'] as String?) ?? userId,
+                    tripName: (d['tripName'] ?? 'Chuyến đi') as String,
+                    title: (d['title'] ?? '') as String,
+                    quantity: (d['quantity'] as num?)?.toInt() ?? 1,
+                    estimatedCostMinor:
+                        (d['estimatedCostMinor'] as num?)?.toInt() ?? 0,
+                    checked: d['checked'] == true,
+                    isShared: d['isShared'] == true,
+                    familyId: d['familyId'] as String?,
+                  );
+                })
+                .toList();
             emitNow();
           }, onError: (_) => emitNow());
 
@@ -164,6 +189,9 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required int amountMinor,
     required DateTime nextBillingOrExpiryDate,
     String serialOrNote = '',
+    SubscriptionStatus status = SubscriptionStatus.active,
+    bool autoRenew = true,
+    bool isChargeConfirmed = false,
   }) => saveSubscriptionOrWarranty(
     userId: userId,
     title: title,
@@ -172,6 +200,9 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     amountMinor: amountMinor,
     nextBillingOrExpiryDate: nextBillingOrExpiryDate,
     serialOrNote: serialOrNote,
+    status: status,
+    autoRenew: autoRenew,
+    isChargeConfirmed: isChargeConfirmed,
   );
 
   @override
@@ -184,12 +215,20 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required int amountMinor,
     required DateTime nextBillingOrExpiryDate,
     String serialOrNote = '',
+    SubscriptionStatus status = SubscriptionStatus.active,
+    bool autoRenew = true,
+    bool isChargeConfirmed = false,
   }) async {
     if (title.trim().isEmpty) {
       return const Err(
         ValidationFailure(
           message: 'Vui lòng nhập tên gói dịch vụ hoặc thiết bị bảo hành.',
         ),
+      );
+    }
+    if (amountMinor < 0) {
+      return const Err(
+        ValidationFailure(message: 'Số tiền gói đăng ký không được âm.'),
       );
     }
     try {
@@ -203,9 +242,12 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         'title': title.trim(),
         'providerOrStore': providerOrStore.trim(),
         'cycle': cycle.key,
-        'amountMinor': amountMinor < 0 ? 0 : amountMinor,
+        'amountMinor': amountMinor,
         'nextBillingOrExpiryDate': nextBillingOrExpiryDate.toIso8601String(),
         'serialOrNote': serialOrNote.trim(),
+        'status': status.name,
+        'autoRenew': autoRenew,
+        'isChargeConfirmed': isChargeConfirmed,
       }, SetOptions(merge: true));
       return const Success(null);
     } catch (_) {
@@ -322,15 +364,37 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required DateTime date,
   }) async {
     try {
-      final key = LifeHabitEntity.formatDayKey(date);
-      final updated = habit.completedDateKeys.toSet();
-      if (updated.contains(key)) {
-        updated.remove(key);
-      } else {
-        updated.add(key);
-      }
-      await _userRef(userId).collection('habits').doc(habit.id).update({
-        'completedDateKeys': updated.toList(),
+      final dayKey = LifeHabitEntity.formatDayKey(date);
+      final deterministicKey = LifeHabitEntity.deterministicCheckInKey(
+        habit.id,
+        date,
+      );
+      final docRef = _userRef(userId).collection('habits').doc(habit.id);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(docRef);
+        if (!snap.exists) return;
+        final data = snap.data() ?? const <String, dynamic>{};
+        final existingKeys =
+            (data['completedDateKeys'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toSet() ??
+            habit.completedDateKeys.toSet();
+        final checkInMap = Map<String, dynamic>.from(
+          (data['checkInKeys'] as Map?) ?? const <String, dynamic>{},
+        );
+        if (existingKeys.contains(dayKey)) {
+          existingKeys.remove(dayKey);
+          checkInMap.remove(deterministicKey);
+        } else {
+          existingKeys.add(dayKey);
+          checkInMap[deterministicKey] = DateTime.now()
+              .toUtc()
+              .toIso8601String();
+        }
+        tx.update(docRef, {
+          'completedDateKeys': existingKeys.toList()..sort(),
+          'checkInKeys': checkInMap,
+        });
       });
       return const Success(null);
     } catch (_) {
@@ -338,6 +402,97 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         UnexpectedFailure(
           message:
               'Không thể cập nhật thói quen lúc này. Vui lòng kiểm tra kết nối và thử lại.',
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> checkInHabit({
+    required String userId,
+    required String habitId,
+    required DateTime date,
+  }) async {
+    try {
+      final dayKey = LifeHabitEntity.formatDayKey(date);
+      final deterministicKey = LifeHabitEntity.deterministicCheckInKey(
+        habitId,
+        date,
+      );
+      final docRef = _userRef(userId).collection('habits').doc(habitId);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(docRef);
+        if (!snap.exists) return;
+        final data = snap.data() ?? const <String, dynamic>{};
+        final existingKeys =
+            (data['completedDateKeys'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toSet() ??
+            <String>{};
+        final checkInMap = Map<String, dynamic>.from(
+          (data['checkInKeys'] as Map?) ?? const <String, dynamic>{},
+        );
+        // Deterministic idempotency guard: prevent double check-in on same local calendar day
+        if (existingKeys.contains(dayKey) ||
+            checkInMap.containsKey(deterministicKey)) {
+          return;
+        }
+        existingKeys.add(dayKey);
+        checkInMap[deterministicKey] = DateTime.now().toUtc().toIso8601String();
+        tx.update(docRef, {
+          'completedDateKeys': existingKeys.toList()..sort(),
+          'checkInKeys': checkInMap,
+        });
+      });
+      return const Success(null);
+    } catch (_) {
+      return const Err(
+        UnexpectedFailure(
+          message:
+              'Không thể điểm danh thói quen lúc này. Vui lòng kiểm tra kết nối và thử lại.',
+        ),
+      );
+    }
+  }
+
+  @override
+  Future<Result<void>> undoHabitCheckIn({
+    required String userId,
+    required String habitId,
+    required DateTime date,
+  }) async {
+    try {
+      final dayKey = LifeHabitEntity.formatDayKey(date);
+      final deterministicKey = LifeHabitEntity.deterministicCheckInKey(
+        habitId,
+        date,
+      );
+      final docRef = _userRef(userId).collection('habits').doc(habitId);
+      await _firestore.runTransaction((tx) async {
+        final snap = await tx.get(docRef);
+        if (!snap.exists) return;
+        final data = snap.data() ?? const <String, dynamic>{};
+        final existingKeys =
+            (data['completedDateKeys'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toSet() ??
+            <String>{};
+        final checkInMap = Map<String, dynamic>.from(
+          (data['checkInKeys'] as Map?) ?? const <String, dynamic>{},
+        );
+        existingKeys.remove(dayKey);
+        checkInMap.remove(deterministicKey);
+        tx.update(docRef, {
+          'completedDateKeys': existingKeys.toList()..sort(),
+          'checkInKeys': checkInMap,
+        });
+      });
+      return const Success(null);
+    } catch (_) {
+      return const Err(
+        UnexpectedFailure(
+          message:
+              'Không thể hoàn tác điểm danh thói quen lúc này. Vui lòng thử lại.',
         ),
       );
     }
@@ -416,6 +571,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
   @override
   Future<Result<void>> addGiftEntry({
     required String userId,
+    String personId = '',
     required String contactName,
     required String relationshipGroup,
     required GiftDirection direction,
@@ -423,6 +579,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required int amountMinor,
     DateTime? eventDate,
     String note = '',
+    bool isPrivate = true,
   }) async {
     if (contactName.trim().isEmpty || amountMinor <= 0) {
       return const Err(
@@ -433,9 +590,13 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     }
     try {
       final id = 'gift_${_uuid.v4().substring(0, 8)}';
+      final resolvedPersonId = personId.trim().isNotEmpty
+          ? personId.trim()
+          : 'p_${_uuid.v4().substring(0, 8)}';
       await _userRef(userId).collection('gift_ledger').doc(id).set({
         'id': id,
         'ownerId': userId,
+        'personId': resolvedPersonId,
         'contactName': contactName.trim(),
         'relationshipGroup': relationshipGroup,
         'direction': direction.name,
@@ -443,6 +604,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         'amountMinor': amountMinor,
         'note': note.trim(),
         'eventDate': (eventDate ?? DateTime.now()).toIso8601String(),
+        'isPrivate': isPrivate,
       });
       return const Success(null);
     } catch (_) {
@@ -459,6 +621,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
   Future<Result<void>> updateGiftEntry({
     required String userId,
     required String entryId,
+    String personId = '',
     required String contactName,
     required String relationshipGroup,
     required GiftDirection direction,
@@ -466,6 +629,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required int amountMinor,
     required DateTime eventDate,
     String note = '',
+    bool isPrivate = true,
   }) async {
     if (contactName.trim().isEmpty || amountMinor <= 0) {
       return const Err(
@@ -476,6 +640,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     }
     try {
       await _userRef(userId).collection('gift_ledger').doc(entryId).update({
+        if (personId.trim().isNotEmpty) 'personId': personId.trim(),
         'contactName': contactName.trim(),
         'relationshipGroup': relationshipGroup,
         'direction': direction.name,
@@ -483,6 +648,7 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         'amountMinor': amountMinor,
         'note': note.trim(),
         'eventDate': eventDate.toIso8601String(),
+        'isPrivate': isPrivate,
       });
       return const Success(null);
     } catch (_) {
@@ -518,6 +684,8 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required String userId,
     required String tripName,
     required List<String> itemTitles,
+    bool isShared = false,
+    String? familyId,
   }) async {
     try {
       final col = _userRef(userId).collection('packing_items');
@@ -527,13 +695,20 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         batch.delete(doc.reference);
       }
       for (final item in itemTitles) {
+        final cleanTitle = item.trim();
+        if (cleanTitle.isEmpty) continue;
         final id = 'pack_${_uuid.v4().substring(0, 8)}';
         batch.set(col.doc(id), {
           'id': id,
           'ownerId': userId,
           'tripName': tripName,
-          'title': item,
+          'title': cleanTitle,
+          'quantity': 1,
+          'estimatedCostMinor': 0,
           'checked': false,
+          'isShared': isShared,
+          if (isShared && familyId != null && familyId.isNotEmpty)
+            'familyId': familyId,
         });
       }
       await batch.commit();
@@ -553,11 +728,18 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
     required String userId,
     required String tripName,
     required String title,
+    int quantity = 1,
+    int estimatedCostMinor = 0,
+    bool isShared = false,
+    String? familyId,
   }) async {
-    if (title.trim().isEmpty) {
-      return const Err(
-        ValidationFailure(message: 'Vui lòng nhập tên vật dụng cần mang.'),
-      );
+    final err = PackingChecklistItemEntity.validate(
+      title: title,
+      quantity: quantity,
+      estimatedCostMinor: estimatedCostMinor,
+    );
+    if (err != null) {
+      return Err(ValidationFailure(message: err));
     }
     try {
       final id = 'pack_${_uuid.v4().substring(0, 8)}';
@@ -566,7 +748,12 @@ class ProUtilitiesRepositoryImpl implements ProUtilitiesRepository {
         'ownerId': userId,
         'tripName': tripName.trim().isEmpty ? 'Chuyến đi' : tripName.trim(),
         'title': title.trim(),
+        'quantity': quantity,
+        'estimatedCostMinor': estimatedCostMinor,
         'checked': false,
+        'isShared': isShared,
+        if (isShared && familyId != null && familyId.isNotEmpty)
+          'familyId': familyId,
       });
       return const Success(null);
     } catch (_) {

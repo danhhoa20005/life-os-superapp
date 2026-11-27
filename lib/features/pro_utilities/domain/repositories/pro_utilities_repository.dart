@@ -28,6 +28,9 @@ abstract interface class ProUtilitiesRepository {
     required int amountMinor,
     required DateTime nextBillingOrExpiryDate,
     String serialOrNote = '',
+    SubscriptionStatus status = SubscriptionStatus.active,
+    bool autoRenew = true,
+    bool isChargeConfirmed = false,
   });
 
   Future<Result<void>> saveSubscriptionOrWarranty({
@@ -39,6 +42,9 @@ abstract interface class ProUtilitiesRepository {
     required int amountMinor,
     required DateTime nextBillingOrExpiryDate,
     String serialOrNote = '',
+    SubscriptionStatus status = SubscriptionStatus.active,
+    bool autoRenew = true,
+    bool isChargeConfirmed = false,
   });
 
   Future<Result<void>> deleteSubscriptionOrWarranty({
@@ -70,6 +76,18 @@ abstract interface class ProUtilitiesRepository {
     required DateTime date,
   });
 
+  Future<Result<void>> checkInHabit({
+    required String userId,
+    required String habitId,
+    required DateTime date,
+  });
+
+  Future<Result<void>> undoHabitCheckIn({
+    required String userId,
+    required String habitId,
+    required DateTime date,
+  });
+
   Future<Result<void>> updateDailyWellness({
     required String userId,
     required String dateKey,
@@ -80,6 +98,7 @@ abstract interface class ProUtilitiesRepository {
 
   Future<Result<void>> addGiftEntry({
     required String userId,
+    String personId = '',
     required String contactName,
     required String relationshipGroup,
     required GiftDirection direction,
@@ -87,11 +106,13 @@ abstract interface class ProUtilitiesRepository {
     required int amountMinor,
     DateTime? eventDate,
     String note = '',
+    bool isPrivate = true,
   });
 
   Future<Result<void>> updateGiftEntry({
     required String userId,
     required String entryId,
+    String personId = '',
     required String contactName,
     required String relationshipGroup,
     required GiftDirection direction,
@@ -99,6 +120,7 @@ abstract interface class ProUtilitiesRepository {
     required int amountMinor,
     required DateTime eventDate,
     String note = '',
+    bool isPrivate = true,
   });
 
   Future<Result<void>> deleteGiftEntry({
@@ -110,12 +132,18 @@ abstract interface class ProUtilitiesRepository {
     required String userId,
     required String tripName,
     required List<String> itemTitles,
+    bool isShared = false,
+    String? familyId,
   });
 
   Future<Result<void>> addPackingItem({
     required String userId,
     required String tripName,
     required String title,
+    int quantity = 1,
+    int estimatedCostMinor = 0,
+    bool isShared = false,
+    String? familyId,
   });
 
   Future<Result<void>> deletePackingItem({

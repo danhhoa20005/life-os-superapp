@@ -5,6 +5,8 @@ import 'package:uuid/uuid.dart';
 import '../../../../core/error/app_exception.dart';
 import '../../../../core/error/error_mapper.dart';
 import '../../../../core/security/bank_notification_parser.dart';
+import '../../../../core/services/native_alarm_scheduler_bridge.dart';
+import '../../../../core/services/native_secure_vault_bridge.dart';
 import '../../../../core/utils/stream_combiner.dart';
 import '../../../transactions/domain/entities/ledger_integrity_engine.dart';
 import '../../domain/entities/vehicle_entities.dart';
@@ -59,6 +61,8 @@ class VehicleRemoteDataSource {
       isFamilyShared: isShared,
       name: name,
       plateNumber: (d['plateNumber'] as String?) ?? '',
+      vin: d['vin'] as String?,
+      year: (d['year'] as num?)?.toInt(),
       category: category,
       modelProfileKey: rawProfileKey ?? resolvedProfile.profileKey,
       maskPlateWhenShared: (d['maskPlateWhenShared'] as bool?) ?? true,
@@ -193,6 +197,8 @@ class VehicleRemoteDataSource {
     required bool isFamilyShared,
     required String name,
     required String plateNumber,
+    String? vin,
+    int? year,
     required int currentOdometerKm,
     required int serviceIntervalKm,
     required int serviceIntervalDays,
@@ -201,12 +207,25 @@ class VehicleRemoteDataSource {
     DateTime? insuranceExpiryDate,
     DateTime? inspectionExpiryDate,
   }) async {
+    final err = VehicleInputValidator.validateVehicleFields(
+      name: name,
+      category: category,
+      year: year,
+      currentOdometerKm: currentOdometerKm,
+      serviceIntervalKm: serviceIntervalKm,
+      serviceIntervalDays: serviceIntervalDays,
+    );
+    if (err != null) {
+      throw AppException(code: 'INVALID_ARGUMENT', message: err);
+    }
     final id = _uuid.v4();
     final now = DateTime.now();
     final resolvedProfile = MotorcycleSpecCatalog.resolveForVehicle(
       modelProfileKey: modelProfileKey,
       category: category,
       vehicleName: name,
+      customIntervalKm: serviceIntervalKm,
+      customIntervalDays: serviceIntervalDays,
     );
     final ref = isFamilyShared && familyId != null && familyId.isNotEmpty
         ? _firestore
@@ -220,15 +239,20 @@ class VehicleRemoteDataSource {
               .collection('vehicles')
               .doc(id);
 
-    final primaryKey = resolvedProfile.category == VehicleCategory.electricMoto
-        ? 'ev_battery'
-        : 'engine_oil';
+    final isElectric =
+        resolvedProfile.category == VehicleCategory.electricMoto ||
+        resolvedProfile.profileKey == 'vinfast_ev_car' ||
+        resolvedProfile.profileKey == 'custom_manual_ev';
+    final primaryKey = isElectric ? 'ev_battery' : 'engine_oil';
+    final cleanVin = vin?.trim().toUpperCase();
 
     await ref.set({
       'id': id,
       'ownerId': userId,
-      'name': name,
-      'plateNumber': plateNumber,
+      'name': name.trim(),
+      'plateNumber': plateNumber.trim(),
+      if (cleanVin != null && cleanVin.isNotEmpty) 'vin': cleanVin,
+      if (year != null) 'year': year,
       'category': resolvedProfile.category.name,
       'modelProfileKey': resolvedProfile.profileKey,
       'maskPlateWhenShared': true,
@@ -252,6 +276,10 @@ class VehicleRemoteDataSource {
     required String modelProfileKey,
     String? updatedName,
     String? updatedPlateNumber,
+    String? updatedVin,
+    int? updatedYear,
+    int? serviceIntervalKm,
+    int? serviceIntervalDays,
     DateTime? insuranceExpiryDate,
     DateTime? inspectionExpiryDate,
   }) async {
@@ -262,18 +290,42 @@ class VehicleRemoteDataSource {
         (updatedPlateNumber != null && updatedPlateNumber.trim().length >= 4)
         ? updatedPlateNumber.trim()
         : vehicle.plateNumber;
+    final effectiveKm = serviceIntervalKm != null && serviceIntervalKm > 0
+        ? serviceIntervalKm
+        : null;
+    final effectiveDays = serviceIntervalDays != null && serviceIntervalDays > 0
+        ? serviceIntervalDays
+        : null;
+    if (updatedYear != null) {
+      final yearErr = VehicleInputValidator.validateVehicleFields(
+        name: resolvedName,
+        category: category,
+        year: updatedYear,
+        currentOdometerKm: vehicle.currentOdometerKm,
+        serviceIntervalKm: effectiveKm ?? vehicle.safeServiceIntervalKm,
+        serviceIntervalDays: effectiveDays ?? vehicle.safeServiceIntervalDays,
+      );
+      if (yearErr != null) {
+        throw AppException(code: 'INVALID_ARGUMENT', message: yearErr);
+      }
+    }
     final profile = MotorcycleSpecCatalog.resolveForVehicle(
       modelProfileKey: modelProfileKey,
       category: category,
       vehicleName: resolvedName,
+      customIntervalKm: effectiveKm ?? vehicle.safeServiceIntervalKm,
+      customIntervalDays: effectiveDays ?? vehicle.safeServiceIntervalDays,
     );
+    final cleanVin = updatedVin?.trim().toUpperCase();
     final payload = <String, dynamic>{
       'name': resolvedName,
       'plateNumber': resolvedPlate,
+      if (cleanVin != null && cleanVin.isNotEmpty) 'vin': cleanVin,
+      if (updatedYear != null) 'year': updatedYear,
       'category': profile.category.name,
       'modelProfileKey': profile.profileKey,
-      'serviceIntervalKm': profile.recommendedOilIntervalKm,
-      'serviceIntervalDays': profile.recommendedIntervalDays,
+      'serviceIntervalKm': effectiveKm ?? profile.recommendedOilIntervalKm,
+      'serviceIntervalDays': effectiveDays ?? profile.recommendedIntervalDays,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
     };
     if (insuranceExpiryDate != null) {
@@ -291,6 +343,10 @@ class VehicleRemoteDataSource {
     required VehicleEntity vehicle,
     required int newOdometerKm,
   }) async {
+    final err = VehicleInputValidator.validateOdometerReading(newOdometerKm);
+    if (err != null) {
+      throw AppException(code: 'INVALID_ARGUMENT', message: err);
+    }
     await _vehicleRef(vehicle).update({
       'currentOdometerKm': newOdometerKm,
       'updatedAt': Timestamp.fromDate(DateTime.now()),
@@ -310,13 +366,60 @@ class VehicleRemoteDataSource {
       );
     }
     final vRef = _vehicleRef(vehicle);
-    final maintSnap = await vRef.collection('maintenances').limit(100).get();
-    final batch = _firestore.batch();
-    for (final doc in maintSnap.docs) {
-      batch.delete(doc.reference);
+
+    // Cascade delete ALL maintenance subdocuments in bounded chunks (handles >100 records safely)
+    while (true) {
+      final maintSnap = await vRef.collection('maintenances').limit(400).get();
+      if (maintSnap.docs.isEmpty) break;
+      final batch = _firestore.batch();
+      for (final doc in maintSnap.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+      if (maintSnap.docs.length < 400) break;
     }
-    batch.delete(vRef);
-    await batch.commit();
+
+    // Also delete any linked reminder subdocuments if present
+    while (true) {
+      final remSnap = await vRef.collection('reminders').limit(400).get();
+      if (remSnap.docs.isEmpty) break;
+      final batch = _firestore.batch();
+      for (final doc in remSnap.docs) {
+        batch.delete(doc.reference);
+      }
+      await batch.commit();
+      if (remSnap.docs.length < 400) break;
+    }
+
+    await vRef.delete();
+
+    // Cascade clean local secure vault fuel logs (both legacy and UID-scoped keys)
+    for (final vaultKey in <String>[
+      'fuel_logs_v1_${vehicle.id}',
+      if (vehicle.ownerId.isNotEmpty)
+        'fuel_logs_v1_${vehicle.ownerId}_${vehicle.id}',
+      'fuel_logs_v1_${actorUserId}_${vehicle.id}',
+    ]) {
+      try {
+        await NativeSecureVaultBridge.instance.deleteSecret(vaultKey);
+      } catch (_) {
+        // Native bridge may be unavailable in pure unit tests.
+      }
+    }
+
+    // Cancel any native maintenance/insurance/inspection alarms bound to this vehicle
+    for (final alarmId in <String>[
+      'veh_${vehicle.id}',
+      'veh_maint_${vehicle.id}',
+      'veh_ins_${vehicle.id}',
+      'veh_insp_${vehicle.id}',
+    ]) {
+      try {
+        await NativeAlarmSchedulerBridge.instance.cancelEventAlarm(alarmId);
+      } catch (_) {
+        // Ignore on non-Android platforms or unmocked test channels.
+      }
+    }
   }
 
   Stream<List<MaintenanceRecordEntity>> watchMaintenanceHistory({
@@ -342,6 +445,14 @@ class VehicleRemoteDataSource {
     String? componentKey,
     String? walletIdForExpense,
   }) async {
+    final err = VehicleInputValidator.validateMaintenanceInput(
+      serviceTitle: serviceTitle,
+      odometerKm: odometerKm,
+      costMinor: costMinor,
+    );
+    if (err != null) {
+      throw AppException(code: 'INVALID_ARGUMENT', message: err);
+    }
     final now = DateTime.now();
     final vRef = _vehicleRef(vehicle);
     final mId = _uuid.v4();
@@ -383,7 +494,7 @@ class VehicleRemoteDataSource {
 
       tx.set(vRef.collection('maintenances').doc(mId), {
         'id': mId,
-        'serviceTitle': serviceTitle,
+        'serviceTitle': serviceTitle.trim(),
         if (normalizedKey != null) 'componentKey': normalizedKey,
         'odometerKm': odometerKm,
         'costMinor': costMinor,
@@ -391,10 +502,7 @@ class VehicleRemoteDataSource {
       });
 
       final targetKey =
-          normalizedKey ??
-          (vehicle.maintenanceProfile.category == VehicleCategory.electricMoto
-              ? 'ev_battery'
-              : 'engine_oil');
+          normalizedKey ?? (vehicle.isElectric ? 'ev_battery' : 'engine_oil');
 
       final vehicleUpdate = <String, dynamic>{
         'currentOdometerKm': updatedKm,
@@ -762,6 +870,8 @@ class VehicleRepositoryImpl implements VehicleRepository {
     required bool isFamilyShared,
     required String name,
     required String plateNumber,
+    String? vin,
+    int? year,
     required int currentOdometerKm,
     required int serviceIntervalKm,
     required int serviceIntervalDays,
@@ -777,6 +887,8 @@ class VehicleRepositoryImpl implements VehicleRepository {
         isFamilyShared: isFamilyShared,
         name: name,
         plateNumber: plateNumber,
+        vin: vin,
+        year: year,
         currentOdometerKm: currentOdometerKm,
         serviceIntervalKm: serviceIntervalKm,
         serviceIntervalDays: serviceIntervalDays,
@@ -798,6 +910,10 @@ class VehicleRepositoryImpl implements VehicleRepository {
     required String modelProfileKey,
     String? updatedName,
     String? updatedPlateNumber,
+    String? updatedVin,
+    int? updatedYear,
+    int? serviceIntervalKm,
+    int? serviceIntervalDays,
     DateTime? insuranceExpiryDate,
     DateTime? inspectionExpiryDate,
   }) async {
@@ -808,6 +924,10 @@ class VehicleRepositoryImpl implements VehicleRepository {
         modelProfileKey: modelProfileKey,
         updatedName: updatedName,
         updatedPlateNumber: updatedPlateNumber,
+        updatedVin: updatedVin,
+        updatedYear: updatedYear,
+        serviceIntervalKm: serviceIntervalKm,
+        serviceIntervalDays: serviceIntervalDays,
         insuranceExpiryDate: insuranceExpiryDate,
         inspectionExpiryDate: inspectionExpiryDate,
       );

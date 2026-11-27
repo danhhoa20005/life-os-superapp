@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
@@ -7,7 +9,6 @@ import '../../../../app/theme/app_spacing.dart';
 import '../../../../core/navigation/feature_registry.dart';
 import '../../../../core/utils/privacy_mask_formatter.dart';
 import '../../../../core/utils/user_behavior_prefs.dart';
-import '../../../../core/utils/vietnamese_search_matcher.dart';
 import '../../../../core/utils/vnd_amount.dart';
 import '../../../../core/widgets/lifeos_design_system.dart';
 import '../../../authentication/presentation/bloc/auth_bloc.dart';
@@ -32,11 +33,14 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
 
   late String _tab;
   final TextEditingController _noteSearchCtrl = TextEditingController();
+  Timer? _searchDebounce;
   String _noteSearch = '';
   bool _pinnedOnly = false;
   final Set<String> _revealedNoteIds = <String>{};
   String? _selectedWalletId;
+  String? _lastKnownUserId;
   bool _isSubmittingSalary = false;
+  bool _salaryPlanPosted = false;
 
   // Vietnam Gross <-> Net & 5-Bracket 2026 PIT Salary Engine State (Luật 109/2025/QH15)
   bool _grossToNetMode = true;
@@ -70,14 +74,30 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
 
   @override
   void dispose() {
+    _searchDebounce?.cancel();
     _noteSearchCtrl.dispose();
     super.dispose();
+  }
+
+  void _syncUserScope(String userId) {
+    if (_lastKnownUserId == userId) return;
+    final hadPreviousUser = _lastKnownUserId != null;
+    _lastKnownUserId = userId;
+    if (!hadPreviousUser) return;
+    _searchDebounce?.cancel();
+    _noteSearchCtrl.clear();
+    _noteSearch = '';
+    _pinnedOnly = false;
+    _revealedNoteIds.clear();
+    _selectedWalletId = null;
+    _salaryPlanPosted = false;
   }
 
   @override
   Widget build(BuildContext context) {
     final c = TammySemanticColors.of(context);
     final userId = context.select((AuthBloc b) => b.state.user?.id ?? '');
+    _syncUserScope(userId);
     final wallets = context.select((TransactionListBloc b) => b.state.wallets);
     final String? resolvedWalletId = wallets.isEmpty
         ? null
@@ -234,18 +254,19 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
     BuildContext context,
     TammySemanticColors c,
     String userId,
-    List<SmartLifeNoteEntity> notes,
+    List<SmartLifeNoteEntity> notesRaw,
   ) {
+    final notes = SmartNoteSearchEngine.filterAndSort(
+      notes: notesRaw,
+      activeUserId: userId,
+    );
     final pinnedCount = notes.where((n) => n.isPinned).length;
     final hasActiveFilter = _pinnedOnly || _noteSearch.trim().isNotEmpty;
-    final filtered = notes.where((n) {
-      if (_pinnedOnly && !n.isPinned) return false;
-      return VietnameseSearchMatcher.matchesAny(_noteSearch, [
-        n.title,
-        n.content,
-        n.categoryTag,
-      ]);
-    }).toList();
+    final filtered = SmartNoteSearchEngine.filterAndSort(
+      notes: notes,
+      activeUserId: userId,
+      rawQuery: _noteSearch,
+    ).where((n) => !_pinnedOnly || n.isPinned).toList();
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -263,13 +284,20 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
                     tooltip: 'Xóa tìm kiếm',
                     icon: const Icon(Icons.close_rounded, size: 18),
                     onPressed: () {
+                      _searchDebounce?.cancel();
                       _noteSearchCtrl.clear();
                       setState(() => _noteSearch = '');
                     },
                   )
                 : null,
           ),
-          onChanged: (v) => setState(() => _noteSearch = v),
+          onChanged: (v) {
+            _searchDebounce?.cancel();
+            _searchDebounce = Timer(const Duration(milliseconds: 100), () {
+              if (!mounted) return;
+              setState(() => _noteSearch = v);
+            });
+          },
         ),
         const SizedBox(height: 8),
         Wrap(
@@ -573,6 +601,7 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
 
     await UserBehaviorPrefs.rememberWallet(selectedWalletId);
     if (!mounted) return;
+    setState(() => _salaryPlanPosted = true);
     final confirmedTxId = createdTx.id;
     LifeOsTopToast.show(
       context,
@@ -992,6 +1021,74 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
                 ),
               ],
               const SizedBox(height: 14),
+              Builder(
+                builder: (_) {
+                  final plan = VietnamSalaryPlannerEngine.buildAllocationPlan(
+                    salaryResult: res,
+                    status: _salaryPlanPosted
+                        ? SalaryPlanStatus.postedActual
+                        : SalaryPlanStatus.plannedDraft,
+                    isPostedToLedger: _salaryPlanPosted,
+                  );
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          LifeOsStatusPill(
+                            label: plan.status.label,
+                            tone: plan.isPostedToLedger
+                                ? LifeOsAccentTone.emerald
+                                : LifeOsAccentTone.amber,
+                          ),
+                          Text(
+                            'Ước tính tham khảo · Phân bổ 50/30/20 khớp đúng 100% lương Net',
+                            softWrap: true,
+                            style: TextStyle(
+                              fontSize: 11.4,
+                              color: c.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ...plan.allocations.map(
+                        (b) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${b.label} (${b.percent}%)',
+                                  style: TextStyle(
+                                    fontSize: 12.2,
+                                    color: c.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                VndAmount.format(b.amountMinor),
+                                style: TextStyle(
+                                  fontSize: 12.6,
+                                  fontWeight: FontWeight.w700,
+                                  color: c.textPrimary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 12),
               LifeOsPrimaryCtaButton(
                 key: const Key('record_net_salary_to_wallet_btn'),
                 label:
@@ -1178,6 +1275,8 @@ class _SmartNotesSalaryPageState extends State<SmartNotesSalaryPage> {
         );
       },
     );
+    titleCtrl.dispose();
+    contentCtrl.dispose();
   }
 }
 

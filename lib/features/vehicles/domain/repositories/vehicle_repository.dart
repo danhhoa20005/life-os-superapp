@@ -20,6 +20,8 @@ abstract interface class VehicleRepository {
     required bool isFamilyShared,
     required String name,
     required String plateNumber,
+    String? vin,
+    int? year,
     required int currentOdometerKm,
     required int serviceIntervalKm,
     required int serviceIntervalDays,
@@ -35,6 +37,10 @@ abstract interface class VehicleRepository {
     required String modelProfileKey,
     String? updatedName,
     String? updatedPlateNumber,
+    String? updatedVin,
+    int? updatedYear,
+    int? serviceIntervalKm,
+    int? serviceIntervalDays,
     DateTime? insuranceExpiryDate,
     DateTime? inspectionExpiryDate,
   });
@@ -100,6 +106,12 @@ class UpdateOdometerUseCase implements UseCase<void, UpdateOdometerParams> {
 
   @override
   Future<Result<void>> call(UpdateOdometerParams params) async {
+    final odoErr = VehicleInputValidator.validateOdometerReading(
+      params.newOdometerKm,
+    );
+    if (odoErr != null) {
+      return Err(ValidationFailure(message: odoErr));
+    }
     if (params.newOdometerKm < params.vehicle.currentOdometerKm) {
       return const Err(
         ValidationFailure(

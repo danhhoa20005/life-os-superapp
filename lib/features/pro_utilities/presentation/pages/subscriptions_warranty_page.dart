@@ -934,6 +934,8 @@ class _SaveSubscriptionWarrantyDialogState
       (widget.defaultWarranty
           ? SubscriptionCycle.warrantyOnly
           : SubscriptionCycle.monthly);
+  late SubscriptionStatus _status =
+      widget.existing?.status ?? SubscriptionStatus.active;
   late DateTime _targetDate =
       widget.existing?.nextBillingOrExpiryDate ??
       DateTime.now().add(Duration(days: widget.defaultWarranty ? 365 : 30));
@@ -1013,6 +1015,20 @@ class _SaveSubscriptionWarrantyDialogState
               ),
             ],
             const SizedBox(height: 10),
+            DropdownButtonFormField<SubscriptionStatus>(
+              isExpanded: true,
+              initialValue: _status,
+              decoration: const InputDecoration(labelText: 'Trạng thái gói'),
+              items: SubscriptionStatus.values
+                  .map(
+                    (s) => DropdownMenuItem(value: s, child: Text(s.labelVi)),
+                  )
+                  .toList(),
+              onChanged: (v) {
+                if (v != null) setState(() => _status = v);
+              },
+            ),
+            const SizedBox(height: 10),
             TextField(
               controller: _noteCtrl,
               decoration: const InputDecoration(
@@ -1073,6 +1089,9 @@ class _SaveSubscriptionWarrantyDialogState
                 amountMinor: amt,
                 nextBillingOrExpiryDate: _targetDate,
                 serialOrNote: _noteCtrl.text.trim(),
+                status: _status,
+                autoRenew: existing?.autoRenew ?? true,
+                isChargeConfirmed: existing?.isChargeConfirmed ?? false,
               ),
             );
             Navigator.of(context).pop();

@@ -88,8 +88,16 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
   bool _decliningBalance = true;
   bool _isSchedulingLoan = false;
 
-  // 3. FIRE Simulator & Smart AI Allocation State
+  // 3. FIRE Simulator, Compound Savings & Smart AI Allocation State
   double _expectedReturnPct = 10.0;
+  final TextEditingController _compoundInitCtrl = TextEditingController(
+    text: '50000000',
+  );
+  final TextEditingController _compoundMonthlyCtrl = TextEditingController(
+    text: '5000000',
+  );
+  double _compoundRatePct = 7.0;
+  int _compoundMonths = 60;
   bool _isApplyingBudgets = false;
   final TextEditingController _aiAllocPromptCtrl = TextEditingController(
     text: 'Lương 25 triệu thuê nhà 5 triệu muốn tiết kiệm mua xe & đầu tư FIRE',
@@ -100,6 +108,8 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
   void dispose() {
     _receiptCtrl.dispose();
     _loanPrincipalCtrl.dispose();
+    _compoundInitCtrl.dispose();
+    _compoundMonthlyCtrl.dispose();
     _aiAllocPromptCtrl.dispose();
     super.dispose();
   }
@@ -921,6 +931,11 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
     required String userName,
   }) {
     final principal = VndAmount.tryParseInput(_loanPrincipalCtrl.text) ?? 0;
+    final loanErr = LoanAmortizationEngine.validateInputs(
+      principalMinor: principal,
+      annualRatePct: _loanRatePct,
+      termMonths: _loanTermMonths,
+    );
     final preview = LoanAmortizationEngine.calculate(
       principalMinor: principal,
       annualRatePct: _loanRatePct,
@@ -937,14 +952,38 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Máy tính Vay Mua Nhà / Mua Xe Ngân hàng',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 15.5,
-                  color: c.textPrimary,
-                ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Máy tính Vay Mua Nhà / Mua Xe Ngân hàng',
+                    softWrap: true,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15.5,
+                      color: c.textPrimary,
+                    ),
+                  ),
+                  const LifeOsStatusPill(
+                    label: 'Ước tính tham khảo · Không tự ghi sổ Ví',
+                    tone: LifeOsAccentTone.amber,
+                  ),
+                ],
               ),
+              if (loanErr != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  loanErr,
+                  softWrap: true,
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                    color: c.error,
+                  ),
+                ),
+              ],
               const SizedBox(height: 10),
               LifeOsSegmentedPills<bool>(
                 selected: _decliningBalance,
@@ -975,9 +1014,9 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
               ),
               Slider(
                 value: _loanRatePct,
-                min: 4.0,
-                max: 16.0,
-                divisions: 24,
+                min: 0.0,
+                max: 18.0,
+                divisions: 36,
                 activeColor: c.primary,
                 onChanged: (v) => setState(() => _loanRatePct = v),
               ),
@@ -1416,6 +1455,132 @@ class _WealthToolsPageState extends State<WealthToolsPage> {
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 12),
+        Builder(
+          builder: (_) {
+            final initP = VndAmount.tryParseInput(_compoundInitCtrl.text) ?? -1;
+            final monthlyC =
+                VndAmount.tryParseInput(_compoundMonthlyCtrl.text) ?? -1;
+            final err = CompoundSavingsEngine.validateInputs(
+              initialPrincipalMinor: initP,
+              monthlyContributionMinor: monthlyC,
+              annualRatePct: _compoundRatePct,
+              termMonths: _compoundMonths,
+            );
+            final compound = CompoundSavingsEngine.simulate(
+              initialPrincipalMinor: initP < 0 ? 0 : initP,
+              monthlyContributionMinor: monthlyC < 0 ? 0 : monthlyC,
+              annualRatePct: _compoundRatePct,
+              termMonths: _compoundMonths,
+            );
+            return LifeOsSoftCard(
+              key: const Key('compound_savings_simulator_card'),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        'Mục tiêu Tiết kiệm & Lãi kép',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: c.textPrimary,
+                        ),
+                      ),
+                      const LifeOsStatusPill(
+                        label: 'Ước tính tham khảo',
+                        tone: LifeOsAccentTone.amber,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _compoundInitCtrl,
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            labelText: 'Vốn ban đầu (₫)',
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: TextField(
+                          controller: _compoundMonthlyCtrl,
+                          keyboardType: TextInputType.number,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            labelText: 'Góp mỗi tháng (₫)',
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'Lãi suất: ${_compoundRatePct.toStringAsFixed(1)}%/năm · Kỳ hạn $_compoundMonths tháng',
+                    style: TextStyle(
+                      fontSize: 12.2,
+                      fontWeight: FontWeight.w700,
+                      color: c.textPrimary,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  Slider(
+                    value: _compoundRatePct,
+                    min: 0.0,
+                    max: 20.0,
+                    divisions: 40,
+                    activeColor: c.primary,
+                    onChanged: (v) => setState(() => _compoundRatePct = v),
+                  ),
+                  Slider(
+                    value: _compoundMonths.toDouble(),
+                    min: 12,
+                    max: 240,
+                    divisions: 19,
+                    activeColor: c.primary,
+                    onChanged: (v) =>
+                        setState(() => _compoundMonths = v.round()),
+                  ),
+                  if (err != null)
+                    Text(
+                      err,
+                      softWrap: true,
+                      style: TextStyle(fontSize: 12, color: c.error),
+                    )
+                  else ...[
+                    _ResultMetricRow(
+                      label: 'Tổng tiền tự góp',
+                      value: VndAmount.format(compound.totalContributedMinor),
+                    ),
+                    const SizedBox(height: 6),
+                    _ResultMetricRow(
+                      label: 'Lãi kép sinh thêm',
+                      value: VndAmount.format(compound.totalInterestMinor),
+                      highlightColor: c.primary,
+                    ),
+                    const SizedBox(height: 6),
+                    _ResultMetricRow(
+                      label: 'Số dư cuối kỳ dự kiến',
+                      value: VndAmount.format(compound.endingBalanceMinor),
+                      highlightColor: c.primary,
+                    ),
+                  ],
+                ],
+              ),
+            );
+          },
         ),
       ],
     );

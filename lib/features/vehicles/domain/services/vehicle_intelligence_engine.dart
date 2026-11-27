@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:equatable/equatable.dart';
+import '../../../../core/utils/vietnamese_search_matcher.dart';
 
 class FuelOrChargeLog extends Equatable {
   final String id;
@@ -82,6 +83,8 @@ class VehicleOwnershipAnalytics extends Equatable {
   final int trackedDistanceKm;
   final int? costPerKmMinor;
   final double? consumptionPer100Km; // L/100km or kWh/100km
+  final String consumptionUnit;
+  final bool hasOdometerAnomaly;
   final double? averageDailyKm;
   final DateTime? predictedNextOilDueDate;
 
@@ -94,6 +97,8 @@ class VehicleOwnershipAnalytics extends Equatable {
     required this.trackedDistanceKm,
     this.costPerKmMinor,
     this.consumptionPer100Km,
+    this.consumptionUnit = 'L/100km',
+    this.hasOdometerAnomaly = false,
     this.averageDailyKm,
     this.predictedNextOilDueDate,
   });
@@ -108,6 +113,8 @@ class VehicleOwnershipAnalytics extends Equatable {
     trackedDistanceKm,
     costPerKmMinor,
     consumptionPer100Km,
+    consumptionUnit,
+    hasOdometerAnomaly,
     averageDailyKm,
     predictedNextOilDueDate,
   ];
@@ -225,6 +232,28 @@ abstract final class VehicleIntelligenceEngine {
     return null;
   }
 
+  static List<VerifiedVehicleModelSpec> searchCatalog(
+    String rawQuery, {
+    bool? isElectric,
+  }) {
+    final trimmed = rawQuery.trim();
+    return verifiedCatalog
+        .where((spec) {
+          if (isElectric != null && spec.isElectric != isElectric) {
+            return false;
+          }
+          if (trimmed.isEmpty) return true;
+          return VietnameseSearchMatcher.matchesAny(trimmed, [
+            spec.brand,
+            spec.modelName,
+            spec.variant,
+            spec.yearRange,
+            spec.isElectric ? 'xe dien ev pin' : 'xe xang',
+          ]);
+        })
+        .toList(growable: false);
+  }
+
   static VehicleOwnershipAnalytics computeAnalytics({
     required String vehicleId,
     required List<FuelOrChargeLog> fuelLogs,
@@ -232,62 +261,143 @@ abstract final class VehicleIntelligenceEngine {
     required int insuranceAndInspectionMinor,
     int? nextOilDueOdoKm,
     DateTime? referenceNow,
+    bool isElectric = false,
   }) {
-    final sorted = List<FuelOrChargeLog>.from(fuelLogs)
-      ..sort((a, b) => a.odometerKm.compareTo(b.odometerKm));
+    final unit = isElectric ? 'kWh/100km' : 'L/100km';
+    final safeMaintMinor = math.max(0, maintenanceAndRepairMinor);
+    final safeInsuranceMinor = math.max(0, insuranceAndInspectionMinor);
 
-    final fuelCost = sorted.fold<int>(0, (s, e) => s + e.costMinor);
-    final tco =
-        fuelCost + maintenanceAndRepairMinor + insuranceAndInspectionMinor;
+    // Filter out corrupt entries (negative ODO, NaN/Infinity/non-positive volume, negative cost)
+    var hasAnomaly = false;
+    final indexedLogs = <({int index, FuelOrChargeLog log})>[];
+    var validFuelCostTotal = 0;
+
+    for (var i = 0; i < fuelLogs.length; i++) {
+      final entry = fuelLogs[i];
+      if (entry.odometerKm < 0 ||
+          !entry.litersOrKwh.isFinite ||
+          entry.litersOrKwh <= 0 ||
+          entry.costMinor < 0) {
+        hasAnomaly = true;
+        continue;
+      }
+      validFuelCostTotal += entry.costMinor;
+      indexedLogs.add((index: i, log: entry));
+    }
+
+    // Sort strictly chronologically (preserving original order when timestamps match)
+    indexedLogs.sort((a, b) {
+      final cmp = a.log.loggedAt.compareTo(b.log.loggedAt);
+      return cmp != 0 ? cmp : a.index.compareTo(b.index);
+    });
+
+    final sorted = indexedLogs.map((e) => e.log).toList(growable: false);
+    final tco = validFuelCostTotal + safeMaintMinor + safeInsuranceMinor;
 
     if (sorted.length < 2) {
       return VehicleOwnershipAnalytics(
         vehicleId: vehicleId,
-        totalFuelCostMinor: fuelCost,
-        totalMaintenanceAndRepairMinor: maintenanceAndRepairMinor,
-        totalInsuranceAndInspectionMinor: insuranceAndInspectionMinor,
+        totalFuelCostMinor: validFuelCostTotal,
+        totalMaintenanceAndRepairMinor: safeMaintMinor,
+        totalInsuranceAndInspectionMinor: safeInsuranceMinor,
         totalCostOfOwnershipMinor: tco,
         trackedDistanceKm: 0,
+        consumptionUnit: unit,
+        hasOdometerAnomaly: hasAnomaly,
       );
     }
 
-    final first = sorted.first;
-    final last = sorted.last;
-    final distanceKm = math.max(0, last.odometerKm - first.odometerKm);
+    // Only compute consumption across valid consecutive FULL-FILL anchors with strictly deltaKm > 0.
+    // Partial fills (`isFullTank == false`) accumulate until the next full fill.
+    // Duplicate or reverse ODO entries (`deltaKm <= 0`) invalidate the broken span instead of dividing by 0.
+    FuelOrChargeLog? lastFullAnchor;
+    int? prevMonotonicOdo;
+    double pendingPartialVolume = 0.0;
+    int pendingPartialCost = 0;
+
+    int totalValidDistanceKm = 0;
+    double totalConsumedVolumeForPairs = 0.0;
+    int totalFuelCostForPairs = 0;
+    FuelOrChargeLog? firstPairStart;
+    FuelOrChargeLog? lastPairEnd;
+
+    for (final entry in sorted) {
+      if (prevMonotonicOdo != null && entry.odometerKm <= prevMonotonicOdo) {
+        // Duplicate or reversed odometer detected — mark anomaly and re-anchor safely.
+        hasAnomaly = true;
+        pendingPartialVolume = 0.0;
+        pendingPartialCost = 0;
+        lastFullAnchor = entry.isFullTank ? entry : null;
+        prevMonotonicOdo = entry.odometerKm;
+        continue;
+      }
+      prevMonotonicOdo = entry.odometerKm;
+
+      if (lastFullAnchor == null) {
+        if (entry.isFullTank) {
+          lastFullAnchor = entry;
+          pendingPartialVolume = 0.0;
+          pendingPartialCost = 0;
+        }
+        continue;
+      }
+
+      if (!entry.isFullTank) {
+        pendingPartialVolume += entry.litersOrKwh;
+        pendingPartialCost += entry.costMinor;
+        continue;
+      }
+
+      final deltaKm = entry.odometerKm - lastFullAnchor.odometerKm;
+      if (deltaKm > 0) {
+        totalValidDistanceKm += deltaKm;
+        totalConsumedVolumeForPairs += pendingPartialVolume + entry.litersOrKwh;
+        totalFuelCostForPairs += pendingPartialCost + entry.costMinor;
+        firstPairStart ??= lastFullAnchor;
+        lastPairEnd = entry;
+      } else {
+        hasAnomaly = true;
+      }
+      pendingPartialVolume = 0.0;
+      pendingPartialCost = 0;
+      lastFullAnchor = entry;
+    }
+
     int? costPerKm;
     double? consumption100Km;
     double? dailyKm;
     DateTime? nextOilDate;
 
-    if (distanceKm > 0) {
-      // Exclude the initial baseline fill's fuel volume & cost when computing per-km interval efficiency
-      final subsequentFuelVolume = sorted
-          .skip(1)
-          .fold<double>(0.0, (s, e) => s + e.litersOrKwh);
-      final subsequentFuelCost = sorted
-          .skip(1)
-          .fold<int>(0, (s, e) => s + e.costMinor);
+    if (totalValidDistanceKm > 0) {
       final intervalTco =
-          subsequentFuelCost +
-          maintenanceAndRepairMinor +
-          insuranceAndInspectionMinor;
-      costPerKm = (intervalTco / distanceKm).round();
-      if (subsequentFuelVolume > 0) {
-        consumption100Km = double.parse(
-          ((subsequentFuelVolume * 100.0) / distanceKm).toStringAsFixed(2),
-        );
+          totalFuelCostForPairs + safeMaintMinor + safeInsuranceMinor;
+      costPerKm = (intervalTco / totalValidDistanceKm).round();
+      if (totalConsumedVolumeForPairs > 0 &&
+          totalConsumedVolumeForPairs.isFinite) {
+        final rawConsumption =
+            (totalConsumedVolumeForPairs * 100.0) / totalValidDistanceKm;
+        if (rawConsumption.isFinite && rawConsumption > 0) {
+          consumption100Km = double.parse(rawConsumption.toStringAsFixed(2));
+        }
       }
 
-      final elapsedHours = last.loggedAt.difference(first.loggedAt).inHours;
-      if (elapsedHours >= 24) {
-        dailyKm = distanceKm / (elapsedHours / 24.0);
-        if (nextOilDueOdoKm != null && dailyKm > 0.2) {
-          final remKm = nextOilDueOdoKm - last.odometerKm;
-          final ref = referenceNow ?? last.loggedAt;
-          if (remKm <= 0) {
-            nextOilDate = ref;
-          } else {
-            nextOilDate = ref.add(Duration(days: (remKm / dailyKm).ceil()));
+      if (firstPairStart != null && lastPairEnd != null) {
+        final elapsedHours = lastPairEnd.loggedAt
+            .difference(firstPairStart.loggedAt)
+            .inHours;
+        if (elapsedHours >= 24) {
+          final rawDailyKm = totalValidDistanceKm / (elapsedHours / 24.0);
+          if (rawDailyKm.isFinite && rawDailyKm > 0) {
+            dailyKm = rawDailyKm;
+            if (nextOilDueOdoKm != null && dailyKm > 0.2) {
+              final remKm = nextOilDueOdoKm - lastPairEnd.odometerKm;
+              final ref = referenceNow ?? lastPairEnd.loggedAt;
+              if (remKm <= 0) {
+                nextOilDate = ref;
+              } else {
+                nextOilDate = ref.add(Duration(days: (remKm / dailyKm).ceil()));
+              }
+            }
           }
         }
       }
@@ -295,14 +405,16 @@ abstract final class VehicleIntelligenceEngine {
 
     return VehicleOwnershipAnalytics(
       vehicleId: vehicleId,
-      totalFuelCostMinor: fuelCost,
-      totalMaintenanceAndRepairMinor: maintenanceAndRepairMinor,
-      totalInsuranceAndInspectionMinor: insuranceAndInspectionMinor,
+      totalFuelCostMinor: validFuelCostTotal,
+      totalMaintenanceAndRepairMinor: safeMaintMinor,
+      totalInsuranceAndInspectionMinor: safeInsuranceMinor,
       totalCostOfOwnershipMinor: tco,
-      trackedDistanceKm: distanceKm,
+      trackedDistanceKm: totalValidDistanceKm,
       costPerKmMinor: costPerKm,
       consumptionPer100Km: consumption100Km,
-      averageDailyKm: dailyKm != null
+      consumptionUnit: unit,
+      hasOdometerAnomaly: hasAnomaly,
+      averageDailyKm: dailyKm != null && dailyKm.isFinite
           ? double.parse(dailyKm.toStringAsFixed(1))
           : null,
       predictedNextOilDueDate: nextOilDate,

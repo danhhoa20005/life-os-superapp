@@ -32,6 +32,13 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
   bool _showPackingTab = false;
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _customPackCtrl = TextEditingController();
+  final TextEditingController _customPackQtyCtrl = TextEditingController(
+    text: '1',
+  );
+  final TextEditingController _customPackCostCtrl = TextEditingController(
+    text: '0',
+  );
+  bool _packSharedOptIn = false;
   String _searchQuery = '';
   String _directionFilter = 'all'; // 'all' | 'gave' | 'received'
 
@@ -39,6 +46,8 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
   void dispose() {
     _searchCtrl.dispose();
     _customPackCtrl.dispose();
+    _customPackQtyCtrl.dispose();
+    _customPackCostCtrl.dispose();
     super.dispose();
   }
 
@@ -634,6 +643,7 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
     final activeTrip = items.isNotEmpty
         ? items.first.tripName
         : 'Chuyến đi cá nhân';
+    final tripBudget = TripBudgetSummary.summarize(items, tripName: activeTrip);
 
     return ListView(
       padding: const EdgeInsets.fromLTRB(
@@ -670,7 +680,7 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
                         Text(
                           items.isEmpty
                               ? 'Chưa chọn mẫu chuyến đi'
-                              : '$activeTrip ($checkedCount/${items.length} món đã xếp · $pct%)',
+                              : '$activeTrip ($checkedCount/${items.length} món đã xếp · $pct% · Dự trù ${VndAmount.format(tripBudget.totalEstimatedCostMinor)})',
                           softWrap: true,
                           style: TextStyle(
                             fontSize: 12.5,
@@ -721,13 +731,26 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
               Row(
                 children: [
                   Expanded(
+                    flex: 3,
                     child: TextField(
                       key: const Key('packing_custom_item_input'),
                       controller: _customPackCtrl,
                       decoration: const InputDecoration(
                         isDense: true,
                         labelText: 'Thêm món đồ cá nhân lẻ',
-                        hintText: 'VD: Ô che nắng, thuốc say xe',
+                        hintText: 'VD: Ô che nắng, sạc dự phòng',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      key: const Key('packing_custom_qty_input'),
+                      controller: _customPackQtyCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: 'SL',
                       ),
                     ),
                   ),
@@ -736,10 +759,21 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
                     key: const Key('add_custom_packing_item_btn'),
                     onPressed: () {
                       final title = _customPackCtrl.text.trim();
-                      if (title.isEmpty) {
+                      final qty =
+                          int.tryParse(_customPackQtyCtrl.text.trim()) ?? 0;
+                      final estCost =
+                          VndAmount.tryParseInput(_customPackCostCtrl.text) ??
+                          int.tryParse(_customPackCostCtrl.text.trim()) ??
+                          -1;
+                      final err = PackingChecklistItemEntity.validate(
+                        title: title,
+                        quantity: qty,
+                        estimatedCostMinor: estCost,
+                      );
+                      if (err != null) {
                         LifeOsTopToast.show(
                           context,
-                          'Vui lòng nhập tên vật dụng cần mang.',
+                          err,
                           kind: LifeOsToastKind.warning,
                         );
                         return;
@@ -749,12 +783,39 @@ class _SocialLedgerTravelPageState extends State<SocialLedgerTravelPage> {
                           userId: userId,
                           tripName: activeTrip,
                           title: title,
+                          quantity: qty,
+                          estimatedCostMinor: estCost,
+                          isShared: _packSharedOptIn,
                         ),
                       );
                       _customPackCtrl.clear();
+                      _customPackQtyCtrl.text = '1';
+                      _customPackCostCtrl.text = '0';
                     },
                     icon: const Icon(Icons.add_rounded, size: 18),
                     label: const Text('Thêm'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      key: const Key('packing_custom_cost_input'),
+                      controller: _customPackCostCtrl,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        isDense: true,
+                        labelText: 'Dự trù chi phí / món (₫, tùy chọn)',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  FilterChip(
+                    label: const Text('Chia sẻ nhóm'),
+                    selected: _packSharedOptIn,
+                    onSelected: (v) => setState(() => _packSharedOptIn = v),
                   ),
                 ],
               ),
@@ -1165,6 +1226,7 @@ class _SaveGiftLedgerDialogState extends State<_SaveGiftLedgerDialog> {
                       GiftLedgerEntryUpdated(
                         userId: widget.userId,
                         entryId: existing.id,
+                        personId: existing.personId,
                         contactName: contact,
                         relationshipGroup: _group,
                         direction: _direction,
@@ -1172,6 +1234,7 @@ class _SaveGiftLedgerDialogState extends State<_SaveGiftLedgerDialog> {
                         amountMinor: amt,
                         eventDate: _eventDate,
                         note: _noteCtrl.text.trim(),
+                        isPrivate: existing.isPrivate,
                       ),
                     );
                   } else {
@@ -1185,6 +1248,7 @@ class _SaveGiftLedgerDialogState extends State<_SaveGiftLedgerDialog> {
                         amountMinor: amt,
                         eventDate: _eventDate,
                         note: _noteCtrl.text.trim(),
+                        isPrivate: true,
                       ),
                     );
                   }
