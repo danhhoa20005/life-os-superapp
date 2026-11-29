@@ -802,6 +802,10 @@ class CalendarRemoteDataSource {
   Map<String, dynamic> _eventToFirestore(
     CalendarEventEntity ev, {
     DateTime? createdAt,
+    String? syncConflictReason,
+    bool remoteDeletedDetected = false,
+    int? remoteDeleteStatusCode,
+    bool clearConflictMetadata = false,
   }) {
     final now = DateTime.now();
     return <String, dynamic>{
@@ -832,9 +836,245 @@ class CalendarRemoteDataSource {
       if (ev.deviceEventId != null) 'deviceEventId': ev.deviceEventId,
       if (ev.deviceCalendarId != null) 'deviceCalendarId': ev.deviceCalendarId,
       'syncStatus': ev.syncStatus.name,
+      if (ev.syncStatus ==
+          CalendarSyncStatus.syncConflict) ...<String, dynamic>{
+        if (syncConflictReason != null)
+          'syncConflictReason': syncConflictReason,
+        'remoteDeletedDetected': remoteDeletedDetected,
+        if (remoteDeleteStatusCode != null)
+          'remoteDeleteStatusCode': remoteDeleteStatusCode,
+      } else if (clearConflictMetadata) ...<String, dynamic>{
+        'syncConflictReason': FieldValue.delete(),
+        'remoteDeletedDetected': FieldValue.delete(),
+        'remoteDeleteStatusCode': FieldValue.delete(),
+      },
       if (createdAt != null) 'createdAt': Timestamp.fromDate(createdAt),
       'updatedAt': Timestamp.fromDate(ev.updatedAt ?? now),
     };
+  }
+
+  Future<
+    ({
+      CalendarEventEntity resolvedEvent,
+      bool deleteLocal,
+      bool pushedToGoogle,
+      bool pulledFromGoogle,
+      String? conflictReason,
+      bool remoteDeletedDetected,
+      int? remoteDeleteStatusCode,
+    })
+  >
+  _patchGoogleEventWithConflictResolution({
+    required GoogleCalendarApiDataSource api,
+    required String accessToken,
+    required String targetGCalId,
+    required CalendarEventEntity localEvent,
+    required DateTime now,
+    String? expectedEtag,
+    bool allowExplicitRecreate = false,
+  }) async {
+    try {
+      final remote = await api.patchEvent(
+        accessToken: accessToken,
+        googleCalendarId: targetGCalId,
+        googleEventId: localEvent.googleEventId!,
+        event: localEvent,
+        expectedEtag: expectedEtag ?? localEvent.googleEtag,
+        allowExplicitRecreate: allowExplicitRecreate,
+      );
+      return (
+        resolvedEvent: localEvent.copyWith(
+          googleCalendarId: targetGCalId,
+          googleEventId: remote.googleEventId,
+          googleEtag: remote.etag,
+          syncStatus: CalendarSyncStatus.synced,
+          updatedAt: now,
+        ),
+        deleteLocal: false,
+        pushedToGoogle: true,
+        pulledFromGoogle: false,
+        conflictReason: null,
+        remoteDeletedDetected: false,
+        remoteDeleteStatusCode: null,
+      );
+    } on GoogleCalendarRemoteDeletedException catch (e) {
+      return (
+        resolvedEvent: localEvent.copyWith(
+          googleCalendarId: targetGCalId,
+          syncStatus: CalendarSyncStatus.syncConflict,
+          updatedAt: now,
+        ),
+        deleteLocal: false,
+        pushedToGoogle: false,
+        pulledFromGoogle: false,
+        conflictReason: 'remote_deleted',
+        remoteDeletedDetected: true,
+        remoteDeleteStatusCode: e.statusCode,
+      );
+    } on GoogleCalendarConflictException {
+      final latestRemote = await api.getEvent(
+        accessToken: accessToken,
+        googleCalendarId: targetGCalId,
+        googleEventId: localEvent.googleEventId!,
+      );
+      if (latestRemote == null) {
+        return (
+          resolvedEvent: localEvent.copyWith(
+            googleCalendarId: targetGCalId,
+            syncStatus: CalendarSyncStatus.syncConflict,
+            updatedAt: now,
+          ),
+          deleteLocal: false,
+          pushedToGoogle: false,
+          pulledFromGoogle: false,
+          conflictReason: 'remote_deleted',
+          remoteDeletedDetected: true,
+          remoteDeleteStatusCode: 404,
+        );
+      }
+
+      final dirtyLocal =
+          localEvent.syncStatus == CalendarSyncStatus.pendingUpload
+          ? localEvent
+          : localEvent.copyWith(syncStatus: CalendarSyncStatus.pendingUpload);
+      final resolution = CalendarSyncConflictResolver.resolve(
+        local: dirtyLocal,
+        remoteEtag: latestRemote.etag,
+        remoteUpdatedAtUtc: latestRemote.updatedAt,
+        remoteDeleted: latestRemote.isCancelled,
+      );
+
+      switch (resolution.action) {
+        case CalendarConflictAction.acceptRemote:
+        case CalendarConflictAction.acceptRemoteConflictResolved:
+          final adopted = CalendarEventEntity(
+            id: localEvent.id,
+            calendarId: localEvent.calendarId,
+            ownerId: localEvent.ownerId,
+            ownerName: localEvent.ownerName,
+            familyId: localEvent.familyId,
+            visibility: localEvent.visibility,
+            title: latestRemote.summary,
+            description: latestRemote.description,
+            location: latestRemote.location,
+            startsAt: latestRemote.startsAt,
+            endsAt: latestRemote.endsAt,
+            isAllDay: latestRemote.isAllDay,
+            timeZone: latestRemote.timeZone,
+            colorHex: localEvent.colorHex,
+            reminderMinutesBefore: latestRemote.reminderMinutesBefore,
+            recurrence: latestRemote.recurrence,
+            googleEventId: latestRemote.googleEventId,
+            googleCalendarId: targetGCalId,
+            googleEtag: latestRemote.etag,
+            deviceEventId: localEvent.deviceEventId,
+            deviceCalendarId: localEvent.deviceCalendarId,
+            syncStatus: CalendarSyncStatus.synced,
+            updatedAt: latestRemote.updatedAt,
+            allDayStartDate: latestRemote.allDayStartDate,
+            allDayEndDateExclusive: latestRemote.allDayEndDateExclusive,
+          );
+          return (
+            resolvedEvent: adopted,
+            deleteLocal: false,
+            pushedToGoogle: false,
+            pulledFromGoogle: true,
+            conflictReason: null,
+            remoteDeletedDetected: false,
+            remoteDeleteStatusCode: null,
+          );
+
+        case CalendarConflictAction.acceptRemoteDelete:
+          return (
+            resolvedEvent: localEvent.copyWith(
+              googleCalendarId: targetGCalId,
+              googleEtag: latestRemote.etag,
+              syncStatus: CalendarSyncStatus.syncConflict,
+              updatedAt: now,
+            ),
+            deleteLocal: true,
+            pushedToGoogle: false,
+            pulledFromGoogle: false,
+            conflictReason: 'remote_deleted',
+            remoteDeletedDetected: true,
+            remoteDeleteStatusCode: 410,
+          );
+
+        case CalendarConflictAction.keepLocalUpload:
+        case CalendarConflictAction.keepLocalUploadConflictResolved:
+          try {
+            final retried = await api.patchEvent(
+              accessToken: accessToken,
+              googleCalendarId: targetGCalId,
+              googleEventId: localEvent.googleEventId!,
+              event: localEvent,
+              expectedEtag: latestRemote.etag,
+              allowExplicitRecreate: allowExplicitRecreate,
+            );
+            return (
+              resolvedEvent: localEvent.copyWith(
+                googleCalendarId: targetGCalId,
+                googleEventId: retried.googleEventId,
+                googleEtag: retried.etag,
+                syncStatus: CalendarSyncStatus.synced,
+                updatedAt: now,
+              ),
+              deleteLocal: false,
+              pushedToGoogle: true,
+              pulledFromGoogle: false,
+              conflictReason: null,
+              remoteDeletedDetected: false,
+              remoteDeleteStatusCode: null,
+            );
+          } on GoogleCalendarRemoteDeletedException catch (e2) {
+            return (
+              resolvedEvent: localEvent.copyWith(
+                googleCalendarId: targetGCalId,
+                syncStatus: CalendarSyncStatus.syncConflict,
+                updatedAt: now,
+              ),
+              deleteLocal: false,
+              pushedToGoogle: false,
+              pulledFromGoogle: false,
+              conflictReason: 'remote_deleted',
+              remoteDeletedDetected: true,
+              remoteDeleteStatusCode: e2.statusCode,
+            );
+          } on GoogleCalendarConflictException {
+            return (
+              resolvedEvent: localEvent.copyWith(
+                googleCalendarId: targetGCalId,
+                googleEtag: latestRemote.etag,
+                syncStatus: CalendarSyncStatus.syncConflict,
+                updatedAt: now,
+              ),
+              deleteLocal: false,
+              pushedToGoogle: false,
+              pulledFromGoogle: false,
+              conflictReason: 'etag_conflict',
+              remoteDeletedDetected: false,
+              remoteDeleteStatusCode: null,
+            );
+          }
+
+        case CalendarConflictAction.keepLocalPendingDelete:
+        case CalendarConflictAction.unchanged:
+          return (
+            resolvedEvent: localEvent.copyWith(
+              googleCalendarId: targetGCalId,
+              googleEtag: latestRemote.etag ?? localEvent.googleEtag,
+              syncStatus: CalendarSyncStatus.syncConflict,
+              updatedAt: now,
+            ),
+            deleteLocal: false,
+            pushedToGoogle: false,
+            pulledFromGoogle: false,
+            conflictReason: 'etag_conflict',
+            remoteDeletedDetected: false,
+            remoteDeleteStatusCode: null,
+          );
+      }
+    }
   }
 
   Stream<List<CalendarEventEntity>> watchEvents({
@@ -1121,6 +1361,7 @@ class CalendarRemoteDataSource {
     CalendarRecurrenceRule? recurrence,
     bool publishBusySlot = false,
     bool syncToGoogle = false,
+    bool allowExplicitGoogleRecreate = false,
   }) async {
     final cleanTitle = title.trim();
     if (cleanTitle.length < 2) {
@@ -1177,6 +1418,10 @@ class CalendarRemoteDataSource {
       allDayEndDateExclusive: span.allDayEndDateExclusive?.toIsoDateString(),
     );
 
+    String? syncConflictReason;
+    var remoteDeletedDetected = false;
+    int? remoteDeleteStatusCode;
+
     if (shouldSyncExternal &&
         updated.visibility == CalendarEventVisibility.privateEvent) {
       var syncedExternally = false;
@@ -1217,24 +1462,33 @@ class CalendarRemoteDataSource {
           final targetGCalId =
               updated.googleCalendarId ??
               await _resolveTargetGoogleCalendarId(userId, updated.calendarId);
-          final remote = updated.isLinkedWithGoogle
-              ? await _googleApi.patchEvent(
-                  accessToken: token,
-                  googleCalendarId: targetGCalId,
-                  googleEventId: updated.googleEventId!,
-                  event: updated,
-                )
-              : await _googleApi.insertEvent(
-                  accessToken: token,
-                  googleCalendarId: targetGCalId,
-                  event: updated,
-                );
-          updated = updated.copyWith(
-            googleCalendarId: targetGCalId,
-            googleEventId: remote.googleEventId,
-            googleEtag: remote.etag,
-            syncStatus: CalendarSyncStatus.synced,
-          );
+          if (updated.isLinkedWithGoogle) {
+            final outcome = await _patchGoogleEventWithConflictResolution(
+              api: _googleApi,
+              accessToken: token,
+              targetGCalId: targetGCalId,
+              localEvent: updated,
+              now: now,
+              expectedEtag: existingEvent.googleEtag,
+              allowExplicitRecreate: allowExplicitGoogleRecreate,
+            );
+            updated = outcome.resolvedEvent;
+            syncConflictReason = outcome.conflictReason;
+            remoteDeletedDetected = outcome.remoteDeletedDetected;
+            remoteDeleteStatusCode = outcome.remoteDeleteStatusCode;
+          } else {
+            final remote = await _googleApi.insertEvent(
+              accessToken: token,
+              googleCalendarId: targetGCalId,
+              event: updated,
+            );
+            updated = updated.copyWith(
+              googleCalendarId: targetGCalId,
+              googleEventId: remote.googleEventId,
+              googleEtag: remote.etag,
+              syncStatus: CalendarSyncStatus.synced,
+            );
+          }
         } catch (_) {
           updated = updated.copyWith(
             syncStatus: CalendarSyncStatus.pendingUpload,
@@ -1256,7 +1510,17 @@ class CalendarRemoteDataSource {
               .collection('shared_events')
               .doc(updated.id);
 
-    batch.set(docRef, _eventToFirestore(updated), SetOptions(merge: true));
+    batch.set(
+      docRef,
+      _eventToFirestore(
+        updated,
+        syncConflictReason: syncConflictReason,
+        remoteDeletedDetected: remoteDeletedDetected,
+        remoteDeleteStatusCode: remoteDeleteStatusCode,
+        clearConflictMetadata: updated.syncStatus == CalendarSyncStatus.synced,
+      ),
+      SetOptions(merge: true),
+    );
 
     if (updated.visibility == CalendarEventVisibility.privateEvent &&
         updated.familyId != null &&
@@ -1271,8 +1535,8 @@ class CalendarRemoteDataSource {
           'id': updated.id,
           'ownerId': userId,
           'ownerName': userName,
-          'startsAt': Timestamp.fromDate(span.localStartsAt),
-          'endsAt': Timestamp.fromDate(span.localEndsAt),
+          'startsAt': Timestamp.fromDate(updated.startsAt),
+          'endsAt': Timestamp.fromDate(updated.endsAt),
         });
       } else {
         // Immediately revoke previously published Busy/Free slot when user disables sharing!
@@ -1707,6 +1971,11 @@ class CalendarRemoteDataSource {
 
             for (final existing in existingCalById.values) {
               if (existing.id == rc.id) continue;
+              if (rc.googleCalendarId != null &&
+                  rc.googleCalendarId!.isNotEmpty &&
+                  existing.googleCalendarId == rc.googleCalendarId) {
+                prev ??= existing;
+              }
               if (existing.id.startsWith('devcal_') &&
                   CalendarListDeduplicator.canonicalGroupKey(existing) ==
                       rcKey) {
@@ -1746,11 +2015,14 @@ class CalendarRemoteDataSource {
           final localByGoogleCompositeKey = <String, CalendarEventEntity>{};
           final localByGoogleEventIdOnly = <String, CalendarEventEntity>{};
           final localByDocId = <String, CalendarEventEntity>{};
+          final localRawDataByDocId = <String, Map<String, dynamic>>{};
+          final prePushConfirmedCompositeKeys = <String>{};
 
           for (final doc in localDocsSnap.docs) {
             final rawData = doc.data();
             final ev = _mapEvent(doc, CalendarEventVisibility.privateEvent);
             localByDocId[ev.id] = ev;
+            localRawDataByDocId[ev.id] = rawData;
             if (ev.syncStatus == CalendarSyncStatus.pendingDelete) {
               if (ev.isLinkedWithGoogle) {
                 await api.deleteEventWithStatus(
@@ -1782,6 +2054,7 @@ class CalendarRemoteDataSource {
               }
               await delBatch.commit();
               localByDocId.remove(ev.id);
+              localRawDataByDocId.remove(ev.id);
               continue;
             }
 
@@ -1790,37 +2063,91 @@ class CalendarRemoteDataSource {
               final targetGCalId =
                   ev.googleCalendarId ??
                   await _resolveTargetGoogleCalendarId(userId, ev.calendarId);
-              final remoteRes = ev.isLinkedWithGoogle
-                  ? await api.patchEvent(
-                      accessToken: accessToken,
-                      googleCalendarId: targetGCalId,
-                      googleEventId: ev.googleEventId!,
-                      event: ev,
-                    )
-                  : await api.insertEvent(
-                      accessToken: accessToken,
-                      googleCalendarId: targetGCalId,
-                      event: ev,
+              if (ev.isLinkedWithGoogle) {
+                final outcome = await _patchGoogleEventWithConflictResolution(
+                  api: api,
+                  accessToken: accessToken,
+                  targetGCalId: targetGCalId,
+                  localEvent: ev,
+                  now: now,
+                );
+                if (outcome.deleteLocal) {
+                  await _cancelEventOsAlarms(
+                    userId: userId,
+                    eventId: ev.id,
+                    occurrenceStart: ev.startsAt,
+                  );
+                  final cleanupFamId = ev.familyId ?? activeUserFamilyId;
+                  final delBatch = _firestore.batch();
+                  delBatch.delete(doc.reference);
+                  if (cleanupFamId != null && cleanupFamId.isNotEmpty) {
+                    delBatch.delete(
+                      _firestore
+                          .collection('families')
+                          .doc(cleanupFamId)
+                          .collection('availability')
+                          .doc(ev.id),
                     );
-              final syncedEv = ev.copyWith(
-                googleCalendarId: targetGCalId,
-                googleEventId: remoteRes.googleEventId,
-                googleEtag: remoteRes.etag,
-                syncStatus: CalendarSyncStatus.synced,
-                updatedAt: DateTime.now(),
-              );
-              await doc.reference.set(
-                _eventToFirestore(syncedEv),
-                SetOptions(merge: true),
-              );
-              localByDocId[syncedEv.id] = syncedEv;
-              localByGoogleCompositeKey[googleEventCompositeKey(
-                    targetGCalId,
-                    remoteRes.googleEventId,
-                  )] =
-                  syncedEv;
-              localByGoogleEventIdOnly[remoteRes.googleEventId] = syncedEv;
-              pushedUpserted++;
+                  }
+                  await delBatch.commit();
+                  localByDocId.remove(ev.id);
+                  localRawDataByDocId.remove(ev.id);
+                  pulledDeleted++;
+                  continue;
+                }
+
+                final resolvedEv = outcome.resolvedEvent;
+                await doc.reference.set(
+                  _eventToFirestore(
+                    resolvedEv,
+                    syncConflictReason: outcome.conflictReason,
+                    remoteDeletedDetected: outcome.remoteDeletedDetected,
+                    remoteDeleteStatusCode: outcome.remoteDeleteStatusCode,
+                    clearConflictMetadata:
+                        resolvedEv.syncStatus == CalendarSyncStatus.synced,
+                  ),
+                  SetOptions(merge: true),
+                );
+                localByDocId[resolvedEv.id] = resolvedEv;
+                final resolvedKey = googleEventCompositeKey(
+                  targetGCalId,
+                  resolvedEv.googleEventId!,
+                );
+                localByGoogleCompositeKey[resolvedKey] = resolvedEv;
+                localByGoogleEventIdOnly[resolvedEv.googleEventId!] =
+                    resolvedEv;
+                if (outcome.pushedToGoogle || outcome.pulledFromGoogle) {
+                  prePushConfirmedCompositeKeys.add(resolvedKey);
+                }
+                if (outcome.pushedToGoogle) pushedUpserted++;
+                if (outcome.pulledFromGoogle) pulledUpserted++;
+              } else {
+                final remoteRes = await api.insertEvent(
+                  accessToken: accessToken,
+                  googleCalendarId: targetGCalId,
+                  event: ev,
+                );
+                final syncedEv = ev.copyWith(
+                  googleCalendarId: targetGCalId,
+                  googleEventId: remoteRes.googleEventId,
+                  googleEtag: remoteRes.etag,
+                  syncStatus: CalendarSyncStatus.synced,
+                  updatedAt: DateTime.now(),
+                );
+                await doc.reference.set(
+                  _eventToFirestore(syncedEv, clearConflictMetadata: true),
+                  SetOptions(merge: true),
+                );
+                localByDocId[syncedEv.id] = syncedEv;
+                final insertedKey = googleEventCompositeKey(
+                  targetGCalId,
+                  remoteRes.googleEventId,
+                );
+                localByGoogleCompositeKey[insertedKey] = syncedEv;
+                prePushConfirmedCompositeKeys.add(insertedKey);
+                localByGoogleEventIdOnly[remoteRes.googleEventId] = syncedEv;
+                pushedUpserted++;
+              }
             } else if (ev.isLinkedWithGoogle) {
               localByGoogleCompositeKey[googleEventCompositeKey(
                     ev.googleCalendarId,
@@ -1864,7 +2191,19 @@ class CalendarRemoteDataSource {
               }
             }
 
+            Future<void> reservePullBatchOps(int opsNeeded) async {
+              if (opsNeeded <= 0) return;
+              if (pullOps > 0 && pullOps + opsNeeded > maxDeleteBatchOps) {
+                await pullBatch.commit();
+                pullBatch = _firestore.batch();
+                pullOps = 0;
+              }
+            }
+
+            final seenRemoteGoogleEventIds = <String>{};
+
             for (final remoteEv in deltaPage.items) {
+              seenRemoteGoogleEventIds.add(remoteEv.googleEventId.trim());
               final compositeKey = googleEventCompositeKey(
                 gCalId,
                 remoteEv.googleEventId,
@@ -1877,6 +2216,13 @@ class CalendarRemoteDataSource {
                   localByGoogleCompositeKey[compositeKey] ??
                   localByGoogleEventIdOnly[remoteEv.googleEventId] ??
                   localByDocId[fallbackDocId];
+
+              // Preserve unresolved conflicts so user edits or remote-deleted
+              // tombstones are never silently overwritten or deleted on pull.
+              if (matchedLocal != null &&
+                  matchedLocal.syncStatus == CalendarSyncStatus.syncConflict) {
+                continue;
+              }
 
               final resolution = CalendarSyncConflictResolver.resolve(
                 local: matchedLocal,
@@ -1892,10 +2238,15 @@ class CalendarRemoteDataSource {
 
                 case CalendarConflictAction.acceptRemoteDelete:
                   if (matchedLocal != null) {
-                    pullBatch.delete(eventsCol.doc(matchedLocal.id));
-                    pullOps++;
                     final cleanupFamId =
                         matchedLocal.familyId ?? activeUserFamilyId;
+                    final opsNeeded =
+                        (cleanupFamId != null && cleanupFamId.isNotEmpty)
+                        ? 2
+                        : 1;
+                    await reservePullBatchOps(opsNeeded);
+                    pullBatch.delete(eventsCol.doc(matchedLocal.id));
+                    pullOps++;
                     if (cleanupFamId != null && cleanupFamId.isNotEmpty) {
                       pullBatch.delete(
                         _firestore
@@ -1912,6 +2263,8 @@ class CalendarRemoteDataSource {
                       occurrenceStart: matchedLocal.startsAt,
                     );
                     localByDocId.remove(matchedLocal.id);
+                    localRawDataByDocId.remove(matchedLocal.id);
+                    localByGoogleCompositeKey.remove(compositeKey);
                     pulledDeleted++;
                     await commitPullIfNeeded();
                   }
@@ -1921,29 +2274,71 @@ class CalendarRemoteDataSource {
                 case CalendarConflictAction.keepLocalUploadConflictResolved:
                   if (matchedLocal != null && matchedLocal.isLinkedWithGoogle) {
                     try {
-                      final pushed = await api.patchEvent(
-                        accessToken: accessToken,
-                        googleCalendarId: gCalId,
-                        googleEventId: matchedLocal.googleEventId!,
-                        event: matchedLocal,
-                      );
-                      final syncedLocal = matchedLocal.copyWith(
-                        googleCalendarId: gCalId,
-                        googleEventId: pushed.googleEventId,
-                        googleEtag: pushed.etag,
-                        syncStatus: CalendarSyncStatus.synced,
-                        updatedAt: now,
-                      );
-                      pullBatch.set(
-                        eventsCol.doc(syncedLocal.id),
-                        _eventToFirestore(syncedLocal),
-                        SetOptions(merge: true),
-                      );
-                      pullOps++;
-                      pushedUpserted++;
-                      localByDocId[syncedLocal.id] = syncedLocal;
-                      localByGoogleCompositeKey[compositeKey] = syncedLocal;
-                      await commitPullIfNeeded();
+                      final outcome =
+                          await _patchGoogleEventWithConflictResolution(
+                            api: api,
+                            accessToken: accessToken,
+                            targetGCalId: gCalId,
+                            localEvent: matchedLocal,
+                            now: now,
+                            expectedEtag:
+                                remoteEv.etag ?? matchedLocal.googleEtag,
+                          );
+                      if (outcome.deleteLocal) {
+                        final cleanupFamId =
+                            matchedLocal.familyId ?? activeUserFamilyId;
+                        final opsNeeded =
+                            (cleanupFamId != null && cleanupFamId.isNotEmpty)
+                            ? 2
+                            : 1;
+                        await reservePullBatchOps(opsNeeded);
+                        pullBatch.delete(eventsCol.doc(matchedLocal.id));
+                        pullOps++;
+                        if (cleanupFamId != null && cleanupFamId.isNotEmpty) {
+                          pullBatch.delete(
+                            _firestore
+                                .collection('families')
+                                .doc(cleanupFamId)
+                                .collection('availability')
+                                .doc(matchedLocal.id),
+                          );
+                          pullOps++;
+                        }
+                        await _cancelEventOsAlarms(
+                          userId: userId,
+                          eventId: matchedLocal.id,
+                          occurrenceStart: matchedLocal.startsAt,
+                        );
+                        localByDocId.remove(matchedLocal.id);
+                        localRawDataByDocId.remove(matchedLocal.id);
+                        localByGoogleCompositeKey.remove(compositeKey);
+                        pulledDeleted++;
+                        await commitPullIfNeeded();
+                      } else {
+                        final resolvedEv = outcome.resolvedEvent;
+                        await reservePullBatchOps(1);
+                        pullBatch.set(
+                          eventsCol.doc(resolvedEv.id),
+                          _eventToFirestore(
+                            resolvedEv,
+                            syncConflictReason: outcome.conflictReason,
+                            remoteDeletedDetected:
+                                outcome.remoteDeletedDetected,
+                            remoteDeleteStatusCode:
+                                outcome.remoteDeleteStatusCode,
+                            clearConflictMetadata:
+                                resolvedEv.syncStatus ==
+                                CalendarSyncStatus.synced,
+                          ),
+                          SetOptions(merge: true),
+                        );
+                        pullOps++;
+                        if (outcome.pushedToGoogle) pushedUpserted++;
+                        if (outcome.pulledFromGoogle) pulledUpserted++;
+                        localByDocId[resolvedEv.id] = resolvedEv;
+                        localByGoogleCompositeKey[compositeKey] = resolvedEv;
+                        await commitPullIfNeeded();
+                      }
                     } catch (_) {}
                   }
                   continue;
@@ -1979,9 +2374,13 @@ class CalendarRemoteDataSource {
                     allDayEndDateExclusive: remoteEv.allDayEndDateExclusive,
                   );
 
+                  await reservePullBatchOps(1);
                   pullBatch.set(
                     eventsCol.doc(docId),
-                    _eventToFirestore(upsertedEntity),
+                    _eventToFirestore(
+                      upsertedEntity,
+                      clearConflictMetadata: true,
+                    ),
                     SetOptions(merge: true),
                   );
                   pullOps++;
@@ -1993,19 +2392,87 @@ class CalendarRemoteDataSource {
               }
             }
 
+            // CAL-003: Scoped full-resync stale cleanup (e.g. after 410 Gone):
+            // Prune ONLY synced Google copies belonging to THIS `(ownerId, gCalId)`
+            // that are absent from the full resync payload, while strictly preserving:
+            // - private LifeOS events (`googleEventId == null`),
+            // - pending local mutations (`pendingLocalSync == true` or non-synced status),
+            // - LifeOS-authored events created locally (`createdAt != null && !id.startsWith('gcal_')`),
+            // - events belonging to other owners or other Google calendars.
+            if (deltaPage.recoveredFrom410Or400) {
+              final snapshotValues = List<CalendarEventEntity>.from(
+                localByDocId.values,
+              );
+              for (final existing in snapshotValues) {
+                final existingGId = existing.googleEventId?.trim() ?? '';
+                if (existingGId.isEmpty) continue;
+                final existingOwner = existing.ownerId.trim();
+                if (existingOwner.isNotEmpty && existingOwner != userId) {
+                  continue;
+                }
+                final existingCal = (existing.googleCalendarId ?? '').trim();
+                if (existingCal != gCalId.trim()) continue;
+                if (seenRemoteGoogleEventIds.contains(existingGId)) continue;
+                if (prePushConfirmedCompositeKeys.contains(
+                  googleEventCompositeKey(gCalId, existingGId),
+                )) {
+                  continue;
+                }
+                if (existing.syncStatus != CalendarSyncStatus.synced) continue;
+                final rawDoc = localRawDataByDocId[existing.id];
+                if (rawDoc?['pendingLocalSync'] == true) continue;
+                final isLifeOsCreatedLocal =
+                    rawDoc?['createdAt'] != null &&
+                    !existing.id.startsWith('gcal_');
+                if (isLifeOsCreatedLocal) continue;
+
+                final cleanupFamId = existing.familyId ?? activeUserFamilyId;
+                final opsNeeded =
+                    (cleanupFamId != null && cleanupFamId.isNotEmpty) ? 2 : 1;
+                await reservePullBatchOps(opsNeeded);
+                pullBatch.delete(eventsCol.doc(existing.id));
+                pullOps++;
+                if (cleanupFamId != null && cleanupFamId.isNotEmpty) {
+                  pullBatch.delete(
+                    _firestore
+                        .collection('families')
+                        .doc(cleanupFamId)
+                        .collection('availability')
+                        .doc(existing.id),
+                  );
+                  pullOps++;
+                }
+                await _cancelEventOsAlarms(
+                  userId: userId,
+                  eventId: existing.id,
+                  occurrenceStart: existing.startsAt,
+                );
+                localByDocId.remove(existing.id);
+                localRawDataByDocId.remove(existing.id);
+                localByGoogleCompositeKey.remove(
+                  googleEventCompositeKey(gCalId, existingGId),
+                );
+                pulledDeleted++;
+                await commitPullIfNeeded();
+              }
+            }
+
+            // CAL-001: Commit ALL event + availability slot batches BEFORE persisting `syncToken`.
+            await commitPullIfNeeded(force: true);
+
             final nextToken = deltaPage.nextSyncToken;
             final updatedCal = (nextToken != null && nextToken.isNotEmpty)
                 ? gCal.copyWith(googleSyncToken: nextToken, lastSyncedAt: now)
                 : (!deltaPage.usedIncrementalSyncToken
                       ? gCal.copyWith(clearSyncToken: true, lastSyncedAt: now)
                       : gCal.copyWith(lastSyncedAt: now));
-            pullBatch.set(
+            final calMetaBatch = _firestore.batch();
+            calMetaBatch.set(
               calendarsCol.doc(gCal.id),
               _calendarToFirestore(updatedCal),
               SetOptions(merge: true),
             );
-            pullOps++;
-            await commitPullIfNeeded(force: true);
+            await calMetaBatch.commit();
           }
 
           if (activeGoogleCals.length > totalCalendarsSynced) {

@@ -11,6 +11,42 @@ import '../../../../core/error/app_exception.dart';
 import '../../domain/entities/calendar_entities.dart';
 import '../../domain/services/calendar_domain_policies.dart';
 
+class GoogleCalendarConflictException extends AppException {
+  final String googleCalendarId;
+  final String googleEventId;
+  final String? localEtag;
+
+  const GoogleCalendarConflictException({
+    required this.googleCalendarId,
+    required this.googleEventId,
+    this.localEtag,
+    String? message,
+  }) : super(
+         code: 'GCAL_ETAG_CONFLICT',
+         message:
+             message ??
+             'Sự kiện đã được cập nhật từ thiết bị khác trên Google Calendar (xung đột ETag).',
+       );
+}
+
+class GoogleCalendarRemoteDeletedException extends AppException {
+  final int statusCode;
+  final String googleCalendarId;
+  final String googleEventId;
+
+  const GoogleCalendarRemoteDeletedException({
+    required this.statusCode,
+    required this.googleCalendarId,
+    required this.googleEventId,
+    String? message,
+  }) : super(
+         code: 'GCAL_EVENT_REMOTE_DELETED',
+         message:
+             message ??
+             'Sự kiện đã bị xóa hoặc không còn tồn tại trên Google Calendar (HTTP $statusCode).',
+       );
+}
+
 class GoogleCalendarRemoteItem {
   final String googleEventId;
   final String status; // 'confirmed', 'tentative', 'cancelled'
@@ -53,11 +89,13 @@ class GoogleCalendarEventsDeltaPage {
   final List<GoogleCalendarRemoteItem> items;
   final String? nextSyncToken;
   final bool usedIncrementalSyncToken;
+  final bool recoveredFrom410Or400;
 
   const GoogleCalendarEventsDeltaPage({
     required this.items,
     required this.nextSyncToken,
     required this.usedIncrementalSyncToken,
+    this.recoveredFrom410Or400 = false,
   });
 }
 
@@ -502,7 +540,51 @@ class GoogleCalendarApiDataSource {
       items: collected,
       nextSyncToken: nextSyncToken,
       usedIncrementalSyncToken: usingIncremental,
+      recoveredFrom410Or400: isResyncRetry,
     );
+  }
+
+  /// `GET /calendars/{calendarId}/events/{eventId}` — fetches the authoritative
+  /// remote event (used to resolve `412 Precondition Failed` ETag conflicts).
+  /// Returns `null` when Google responds with `404` or `410`.
+  Future<GoogleCalendarRemoteItem?> getEvent({
+    required String accessToken,
+    required String googleCalendarId,
+    required String googleEventId,
+  }) async {
+    final encodedCalId = Uri.encodeComponent(googleCalendarId);
+    final encodedEvId = Uri.encodeComponent(googleEventId);
+    final resp = await _httpClient.get(
+      Uri.parse('$baseUrl/calendars/$encodedCalId/events/$encodedEvId'),
+      headers: _headers(accessToken),
+    );
+    await _invalidateIfUnauthorized(resp.statusCode, accessToken);
+    if (resp.statusCode == 404 || resp.statusCode == 410) {
+      return null;
+    }
+    if (resp.statusCode != 200) {
+      throw AppException(
+        code: 'GCAL_GET_EVENT_ERROR',
+        message: redactSensitiveTokens(
+          'Không thể đọc thông tin sự kiện trên Google Calendar (HTTP ${resp.statusCode}).',
+        ),
+      );
+    }
+    final decoded = jsonDecode(resp.body);
+    if (decoded is! Map<String, dynamic>) {
+      throw const AppException(
+        code: 'GCAL_GET_EVENT_ERROR',
+        message: 'Phản hồi chi tiết sự kiện từ Google Calendar không hợp lệ.',
+      );
+    }
+    final parsed = _parseRemoteEvent(decoded);
+    if (parsed == null) {
+      throw const AppException(
+        code: 'GCAL_GET_EVENT_ERROR',
+        message: 'Không thể phân tích chi tiết sự kiện từ Google Calendar.',
+      );
+    }
+    return parsed;
   }
 
   /// `POST /calendars/{calendarId}/events`
@@ -532,27 +614,49 @@ class GoogleCalendarApiDataSource {
     );
   }
 
-  /// `PATCH /calendars/{calendarId}/events/{eventId}`
+  /// `PATCH /calendars/{calendarId}/events/{eventId}` with optimistic `If-Match`
+  /// concurrency check (`412` -> [GoogleCalendarConflictException]) and fail-closed
+  /// `404`/`410` remote-deletion protection (`allowExplicitRecreate: false` default).
   Future<({String googleEventId, String? etag})> patchEvent({
     required String accessToken,
     required String googleCalendarId,
     required String googleEventId,
     required CalendarEventEntity event,
+    String? expectedEtag,
+    bool allowExplicitRecreate = false,
   }) async {
     final encodedCalId = Uri.encodeComponent(googleCalendarId);
     final encodedEvId = Uri.encodeComponent(googleEventId);
+    final rawEtag = (expectedEtag ?? event.googleEtag)?.trim();
+    final headers = <String, String>{
+      ..._headers(accessToken),
+      if (rawEtag != null && rawEtag.isNotEmpty) 'If-Match': rawEtag,
+    };
     final resp = await _httpClient.patch(
       Uri.parse('$baseUrl/calendars/$encodedCalId/events/$encodedEvId'),
-      headers: _headers(accessToken),
+      headers: headers,
       body: jsonEncode(_toGoogleEventPayload(event)),
     );
     await _invalidateIfUnauthorized(resp.statusCode, accessToken);
-    if (resp.statusCode == 404 || resp.statusCode == 410) {
-      // Event was removed remotely -> re-insert cleanly
-      return insertEvent(
-        accessToken: accessToken,
+    if (resp.statusCode == 412) {
+      throw GoogleCalendarConflictException(
         googleCalendarId: googleCalendarId,
-        event: event,
+        googleEventId: googleEventId,
+        localEtag: rawEtag,
+      );
+    }
+    if (resp.statusCode == 404 || resp.statusCode == 410) {
+      if (allowExplicitRecreate) {
+        return insertEvent(
+          accessToken: accessToken,
+          googleCalendarId: googleCalendarId,
+          event: event,
+        );
+      }
+      throw GoogleCalendarRemoteDeletedException(
+        statusCode: resp.statusCode,
+        googleCalendarId: googleCalendarId,
+        googleEventId: googleEventId,
       );
     }
     if (resp.statusCode < 200 || resp.statusCode >= 300) {

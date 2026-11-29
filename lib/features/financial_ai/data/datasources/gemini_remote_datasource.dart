@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:equatable/equatable.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
@@ -12,10 +13,42 @@ import '../../../transactions/domain/entities/transaction_entities.dart';
 import '../../domain/entities/gemini_copilot_entities.dart';
 import '../normalization/financial_text_normalizer.dart';
 
+/// Immutable pre-flight request snapshot used to detect session switches,
+/// strict-offline toggles, or consent revocations while an HTTP call is in flight (`AI-022`).
+class GeminiRequestSnapshot extends Equatable {
+  final String? uid;
+  final int consentVersion;
+  final int sessionGeneration;
+  final String modelId;
+  final bool strictOfflineMode;
+  final bool redactionEnabled;
+
+  const GeminiRequestSnapshot({
+    required this.uid,
+    required this.consentVersion,
+    required this.sessionGeneration,
+    required this.modelId,
+    required this.strictOfflineMode,
+    required this.redactionEnabled,
+  });
+
+  @override
+  List<Object?> get props => [
+    uid,
+    consentVersion,
+    sessionGeneration,
+    modelId,
+    strictOfflineMode,
+    redactionEnabled,
+  ];
+}
+
 /// Privacy-safe Gemini Developer REST API DataSource (`generativelanguage.googleapis.com`).
 /// - API keys live strictly inside hardware-backed `NativeSecureVaultBridge` (Android Keystore AES-256-GCM).
 /// - Sent via `x-goog-api-key` HTTP header (never appended to URL query strings, never logged).
 class GeminiRemoteDataSource {
+  static const int kCurrentCloudAiConsentVersion = 2;
+
   static const String _legacyKeyApiKey = 'gemini_ai_api_key_v1';
   static const String _legacyKeyConfigJson = 'gemini_ai_config_v1';
   static const String _scopedKeyPrefixApiKey = 'gemini_ai_api_key_v2__u_';
@@ -26,6 +59,7 @@ class GeminiRemoteDataSource {
   String? _activeUserId;
   bool _userScopingConfigured;
   bool _cloudAiConsentGranted = false;
+  int _sessionGeneration = 0;
 
   GeminiRemoteDataSource({
     http.Client? httpClient,
@@ -39,13 +73,41 @@ class GeminiRemoteDataSource {
   /// Explicit Cloud AI opt-in consent state for the most recently loaded or saved config.
   bool get cloudAiConsentGranted => _cloudAiConsentGranted;
 
+  /// Monotonically incremented whenever active user, config clearance, strict-offline mode,
+  /// or Cloud AI consent revocation changes (`AI-022`).
+  int get sessionGeneration => _sessionGeneration;
+
+  @override
+  String toString() =>
+      'GeminiRemoteDataSource(hasActiveUser: ${_activeUserId != null}, '
+      'consentGranted: $_cloudAiConsentGranted, '
+      'sessionGeneration: $_sessionGeneration)';
+
+  static bool isAllowedModelId(String? modelId) =>
+      GeminiModelPreset.isAllowedModelId(modelId);
+
+  static String requireAllowedModelId(String? rawModelId) {
+    final trimmed = (rawModelId ?? '').trim();
+    if (!isAllowedModelId(trimmed)) {
+      throw const AppException(
+        code: 'GEMINI_INVALID_MODEL',
+        message: 'Mã mô hình Gemini không nằm trong danh sách cho phép.',
+      );
+    }
+    return trimmed;
+  }
+
   void setActiveUserId(String? userId) {
-    final normalizedUid = userId?.trim();
+    final rawTrimmed = userId?.trim();
+    final normalizedUid = (rawTrimmed == null || rawTrimmed.isEmpty)
+        ? null
+        : rawTrimmed;
     if (_activeUserId != normalizedUid) {
       _cloudAiConsentGranted = false;
     }
     _userScopingConfigured = true;
     _activeUserId = normalizedUid;
+    _sessionGeneration++;
   }
 
   String? _resolveUid(String? userId) {
@@ -69,6 +131,72 @@ class GeminiRemoteDataSource {
     await _vault.deleteSecret(_legacyKeyConfigJson);
   }
 
+  /// Side-effect-free config reader used both by [readConfig] and post-response
+  /// snapshot validation so checking another UID never mutates active consent cache.
+  Future<GeminiConnectionConfig> _inspectStoredConfig(String uid) async {
+    final storedKey = await _vault.readSecret(_apiKeyVaultKey(uid));
+    final hasKey = storedKey != null && storedKey.trim().isNotEmpty;
+    final masked = hasKey ? GeminiConnectionConfig.maskKey(storedKey) : '';
+
+    final rawCfg = await _vault.readSecret(_configVaultKey(uid));
+    if (rawCfg == null || rawCfg.trim().isEmpty) {
+      return GeminiConnectionConfig(
+        enabled: false,
+        hasApiKey: hasKey,
+        maskedApiKey: masked,
+      );
+    }
+
+    try {
+      final map = jsonDecode(rawCfg) as Map<String, dynamic>;
+      final verifiedIso = map['lastVerifiedAt'] as String?;
+      final storedEnabled = map['enabled'] as bool?;
+      final strictOffline = (map['strictOfflineMode'] as bool?) ?? false;
+      final storedConsent = map['cloudAiConsentGranted'] == true;
+      final storedConsentVersion =
+          (map['cloudAiConsentVersion'] as num?)?.toInt() ?? 0;
+      final consentUpdatedIso = map['cloudAiConsentUpdatedAtUtc'] as String?;
+      final consentUpdatedAtUtc = consentUpdatedIso != null
+          ? DateTime.tryParse(consentUpdatedIso)?.toUtc()
+          : null;
+
+      // AI-021 (Fail-Closed): NEVER infer consent from legacy `{enabled: true}`.
+      // Require BOTH explicit `cloudAiConsentGranted == true` AND
+      // `cloudAiConsentVersion >= kCurrentCloudAiConsentVersion`.
+      final hasValidCurrentConsent =
+          storedConsent &&
+          storedConsentVersion >= kCurrentCloudAiConsentVersion;
+      final consentGranted = !strictOffline && hasValidCurrentConsent;
+      final requiresReaffirmation =
+          !strictOffline && (storedEnabled == true) && !hasValidCurrentConsent;
+      final effectiveEnabled =
+          !strictOffline && (storedEnabled == true) && consentGranted;
+
+      return GeminiConnectionConfig(
+        enabled: effectiveEnabled,
+        hasApiKey: hasKey,
+        maskedApiKey: masked,
+        modelId:
+            (map['modelId'] as String?) ?? GeminiModelPreset.flash25.modelId,
+        maskSensitiveInfo: (map['maskSensitiveInfo'] as bool?) ?? true,
+        strictOfflineMode: strictOffline,
+        lastVerifiedAt: verifiedIso != null
+            ? DateTime.tryParse(verifiedIso)
+            : null,
+        consentVersion: storedConsentVersion,
+        cloudAiConsentGranted: consentGranted,
+        requiresConsentReaffirmation: requiresReaffirmation,
+        consentUpdatedAtUtc: consentUpdatedAtUtc,
+      );
+    } catch (_) {
+      return GeminiConnectionConfig(
+        enabled: false,
+        hasApiKey: hasKey,
+        maskedApiKey: masked,
+      );
+    }
+  }
+
   Future<GeminiConnectionConfig> readConfig({String? userId}) async {
     // Purge legacy device-global keys so unscoped credentials never leak across accounts
     // and require explicit per-account re-linking.
@@ -84,57 +212,9 @@ class GeminiRemoteDataSource {
       );
     }
 
-    final storedKey = await _vault.readSecret(_apiKeyVaultKey(uid));
-    final hasKey = storedKey != null && storedKey.trim().isNotEmpty;
-    final masked = hasKey ? GeminiConnectionConfig.maskKey(storedKey) : '';
-
-    final rawCfg = await _vault.readSecret(_configVaultKey(uid));
-    if (rawCfg == null || rawCfg.trim().isEmpty) {
-      _cloudAiConsentGranted = false;
-      return GeminiConnectionConfig(
-        enabled: false,
-        hasApiKey: hasKey,
-        maskedApiKey: masked,
-      );
-    }
-
-    try {
-      final map = jsonDecode(rawCfg) as Map<String, dynamic>;
-      final verifiedIso = map['lastVerifiedAt'] as String?;
-      final storedEnabled = map['enabled'] as bool?;
-      final strictOffline = (map['strictOfflineMode'] as bool?) ?? false;
-      final hasExplicitConsentField = map.containsKey('cloudAiConsentGranted');
-      // Backward compatibility: older configs that explicitly saved `enabled: true`
-      // prior to `cloudAiConsentGranted` retain consent, while new configs default to false.
-      final consentGranted =
-          !strictOffline &&
-          (hasExplicitConsentField
-              ? (map['cloudAiConsentGranted'] == true)
-              : (storedEnabled == true));
-      _cloudAiConsentGranted = consentGranted;
-      final effectiveEnabled =
-          !strictOffline && (storedEnabled == true) && consentGranted;
-
-      return GeminiConnectionConfig(
-        enabled: effectiveEnabled,
-        hasApiKey: hasKey,
-        maskedApiKey: masked,
-        modelId:
-            (map['modelId'] as String?) ?? GeminiModelPreset.flash25.modelId,
-        maskSensitiveInfo: (map['maskSensitiveInfo'] as bool?) ?? true,
-        strictOfflineMode: strictOffline,
-        lastVerifiedAt: verifiedIso != null
-            ? DateTime.tryParse(verifiedIso)
-            : null,
-      );
-    } catch (_) {
-      _cloudAiConsentGranted = false;
-      return GeminiConnectionConfig(
-        enabled: false,
-        hasApiKey: hasKey,
-        maskedApiKey: masked,
-      );
-    }
+    final cfg = await _inspectStoredConfig(uid);
+    _cloudAiConsentGranted = cfg.cloudAiConsentGranted;
+    return cfg;
   }
 
   Future<bool> readCloudAiConsent({String? userId}) async {
@@ -162,8 +242,12 @@ class GeminiRemoteDataSource {
       );
     }
 
+    if (modelId != null) {
+      requireAllowedModelId(modelId);
+    }
+
     final current = await readConfig(userId: uid);
-    final currentConsent = _cloudAiConsentGranted;
+    final currentConsent = current.cloudAiConsentGranted;
     if (newApiKey != null && newApiKey.trim().isNotEmpty) {
       await _vault.writeSecret(
         key: _apiKeyVaultKey(uid),
@@ -197,15 +281,56 @@ class GeminiRemoteDataSource {
       nextEnabled = current.enabled;
     }
 
+    final int nextConsentVersion;
+    final DateTime? nextConsentUpdatedAtUtc;
+    final nowUtc = DateTime.now().toUtc();
+    if (nextConsent) {
+      nextConsentVersion = kCurrentCloudAiConsentVersion;
+      final explicitGrant = cloudAiConsentGranted == true || enabled == true;
+      nextConsentUpdatedAtUtc =
+          (explicitGrant || current.consentUpdatedAtUtc == null)
+          ? nowUtc
+          : current.consentUpdatedAtUtc;
+    } else {
+      nextConsentVersion = 0;
+      final explicitRevoke =
+          cloudAiConsentGranted == false ||
+          enabled == false ||
+          nextStrictOffline;
+      nextConsentUpdatedAtUtc = (currentConsent || explicitRevoke)
+          ? nowUtc
+          : current.consentUpdatedAtUtc;
+    }
+
+    final strictOfflineChanged = nextStrictOffline != current.strictOfflineMode;
+    final consentRevoked =
+        (currentConsent && !nextConsent) ||
+        cloudAiConsentGranted == false ||
+        (enabled == false && current.enabled);
+    if (strictOfflineChanged || consentRevoked) {
+      _sessionGeneration++;
+    }
+
+    final nextRequiresReaffirmation =
+        !nextStrictOffline &&
+        !nextConsent &&
+        current.requiresConsentReaffirmation &&
+        cloudAiConsentGranted == null &&
+        enabled == null;
+
     _cloudAiConsentGranted = nextConsent;
     final next = current.copyWith(
       enabled: nextEnabled,
       hasApiKey: hasKey,
       maskedApiKey: hasKey ? GeminiConnectionConfig.maskKey(storedKey) : '',
-      modelId: modelId ?? current.modelId,
+      modelId: modelId != null ? modelId.trim() : current.modelId,
       maskSensitiveInfo: maskSensitiveInfo ?? current.maskSensitiveInfo,
       strictOfflineMode: nextStrictOffline,
       lastVerifiedAt: lastVerifiedAt ?? current.lastVerifiedAt,
+      consentVersion: nextConsentVersion,
+      cloudAiConsentGranted: nextConsent,
+      requiresConsentReaffirmation: nextRequiresReaffirmation,
+      consentUpdatedAtUtc: nextConsentUpdatedAtUtc,
     );
 
     await _vault.writeSecret(
@@ -214,6 +339,10 @@ class GeminiRemoteDataSource {
         'ownerUserId': uid,
         'enabled': next.enabled,
         'cloudAiConsentGranted': nextConsent,
+        'cloudAiConsentVersion': nextConsentVersion,
+        if (nextConsentUpdatedAtUtc != null)
+          'cloudAiConsentUpdatedAtUtc': nextConsentUpdatedAtUtc
+              .toIso8601String(),
         'modelId': next.modelId,
         'maskSensitiveInfo': next.maskSensitiveInfo,
         'strictOfflineMode': next.strictOfflineMode,
@@ -225,9 +354,13 @@ class GeminiRemoteDataSource {
     return next;
   }
 
+  Future<GeminiConnectionConfig> clearConfig({String? userId}) =>
+      clearKeyAndDisable(userId: userId);
+
   Future<GeminiConnectionConfig> clearKeyAndDisable({String? userId}) async {
     await _purgeLegacyUnscopedKeys();
     _cloudAiConsentGranted = false;
+    _sessionGeneration++;
     final uid = _resolveUid(userId);
     if (uid != null) {
       await _vault.deleteSecret(_apiKeyVaultKey(uid));
@@ -236,11 +369,75 @@ class GeminiRemoteDataSource {
     return const GeminiConnectionConfig();
   }
 
+  GeminiRequestSnapshot captureRequestSnapshot({
+    required String? uid,
+    required GeminiConnectionConfig config,
+    required String modelId,
+    bool? redactionEnabled,
+  }) {
+    final safeModelId = requireAllowedModelId(modelId);
+    return GeminiRequestSnapshot(
+      uid: uid,
+      consentVersion: config.consentVersion,
+      sessionGeneration: _sessionGeneration,
+      modelId: safeModelId,
+      strictOfflineMode: config.strictOfflineMode,
+      redactionEnabled: redactionEnabled ?? config.maskSensitiveInfo,
+    );
+  }
+
+  Future<void> _assertSnapshotValidAfterResponse(
+    GeminiRequestSnapshot snapshot, {
+    required bool requireConsent,
+    String? Function()? expectedUidProvider,
+  }) async {
+    const staleException = AppException(
+      code: 'GEMINI_SESSION_STALE_OR_REVOKED',
+      message:
+          'Phiên tài khoản, chế độ Offline hoặc đồng ý Gemini Cloud đã thay đổi trong lúc chờ phản hồi; kết quả vừa nhận từ mạng đã bị hủy bỏ ngay (lưu ý: yêu cầu đã gửi trước thời điểm thu hồi không thể thu hồi trên đường truyền, nhưng ứng dụng hoàn toàn không sử dụng dữ liệu này).',
+    );
+
+    if (_sessionGeneration != snapshot.sessionGeneration) {
+      throw staleException;
+    }
+
+    if (_userScopingConfigured && _resolveUid(null) != snapshot.uid) {
+      throw staleException;
+    }
+
+    if (expectedUidProvider != null) {
+      final observedResolved = _resolveUid(expectedUidProvider());
+      if (observedResolved != snapshot.uid) {
+        throw staleException;
+      }
+    }
+
+    if (snapshot.uid != null) {
+      final latest = await _inspectStoredConfig(snapshot.uid!);
+      if (latest.strictOfflineMode) {
+        throw staleException;
+      }
+      if (requireConsent) {
+        if (!latest.enabled ||
+            !latest.cloudAiConsentGranted ||
+            latest.consentVersion < kCurrentCloudAiConsentVersion ||
+            !_cloudAiConsentGranted) {
+          throw staleException;
+        }
+      } else if (snapshot.consentVersion >= kCurrentCloudAiConsentVersion &&
+          (!latest.cloudAiConsentGranted ||
+              latest.consentVersion < kCurrentCloudAiConsentVersion)) {
+        throw staleException;
+      }
+    }
+  }
+
   Future<String> verifyConnection({
     String? userId,
     String? candidateApiKey,
     String? modelId,
     DateTime? now,
+    String? Function()? expectedUidProvider,
   }) async {
     await _purgeLegacyUnscopedKeys();
     final uid = _resolveUid(userId);
@@ -252,6 +449,8 @@ class GeminiRemoteDataSource {
             'Chế độ Offline Nghiêm ngặt đang bật — chặn mọi kết nối mạng ra ngoài.',
       );
     }
+
+    final targetModel = requireAllowedModelId(modelId ?? current.modelId);
 
     final storedKey = uid != null
         ? await _vault.readSecret(_apiKeyVaultKey(uid))
@@ -268,12 +467,14 @@ class GeminiRemoteDataSource {
       );
     }
 
-    final targetModel = (modelId != null && modelId.trim().isNotEmpty)
-        ? modelId.trim()
-        : current.modelId;
+    final snapshot = captureRequestSnapshot(
+      uid: uid,
+      config: current,
+      modelId: targetModel,
+    );
 
     final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/${snapshot.modelId}:generateContent',
     );
 
     final body = jsonEncode(<String, dynamic>{
@@ -318,6 +519,12 @@ class GeminiRemoteDataSource {
       );
     }
 
+    await _assertSnapshotValidAfterResponse(
+      snapshot,
+      requireConsent: false,
+      expectedUidProvider: expectedUidProvider,
+    );
+
     if (response.statusCode != 200) {
       throw AppException(
         code: 'GEMINI_HTTP_${response.statusCode}',
@@ -330,12 +537,13 @@ class GeminiRemoteDataSource {
         userId: uid,
         newApiKey: candidateApiKey,
         enabled: true,
-        modelId: targetModel,
+        cloudAiConsentGranted: true,
+        modelId: snapshot.modelId,
         lastVerifiedAt: now ?? DateTime.now(),
       );
     }
 
-    return 'Đã kết nối Gemini AI ($targetModel) thành công!';
+    return 'Đã kết nối Gemini AI (${snapshot.modelId}) thành công!';
   }
 
   static final RegExp _promptInjectionRegex = RegExp(
@@ -477,9 +685,11 @@ class GeminiRemoteDataSource {
     required GeminiConnectionConfig config,
     required DateTime referenceNow,
     GeminiContextSnapshot? contextSnapshot,
+    String? Function()? expectedUidProvider,
   }) async {
     await _purgeLegacyUnscopedKeys();
-    final storedConfig = await readConfig(userId: userId);
+    final uid = _resolveUid(userId);
+    final storedConfig = await readConfig(userId: uid);
     if (config.strictOfflineMode || storedConfig.strictOfflineMode) {
       throw const AppException(
         code: 'GEMINI_STRICT_OFFLINE',
@@ -487,7 +697,11 @@ class GeminiRemoteDataSource {
             'Chế độ Offline Nghiêm ngặt đang bật; hệ thống xử lý 100% trên máy.',
       );
     }
-    if (!config.enabled || !storedConfig.enabled || !_cloudAiConsentGranted) {
+    if (!config.enabled ||
+        !storedConfig.enabled ||
+        !storedConfig.cloudAiConsentGranted ||
+        storedConfig.consentVersion < kCurrentCloudAiConsentVersion ||
+        !_cloudAiConsentGranted) {
       throw const AppException(
         code: 'GEMINI_CONSENT_REQUIRED',
         message:
@@ -495,7 +709,7 @@ class GeminiRemoteDataSource {
       );
     }
 
-    final uid = _resolveUid(userId);
+    final targetModel = requireAllowedModelId(config.modelId);
     final apiKey = uid != null
         ? (await _vault.readSecret(_apiKeyVaultKey(uid)) ?? '').trim()
         : '';
@@ -506,10 +720,17 @@ class GeminiRemoteDataSource {
       );
     }
 
+    final snapshot = captureRequestSnapshot(
+      uid: uid,
+      config: storedConfig,
+      modelId: targetModel,
+      redactionEnabled: config.maskSensitiveInfo,
+    );
+
     final injectionDetected = detectPromptInjection(rawInput);
     final prepared = buildSanitizedPromptPayload(
       rawInput: rawInput,
-      maskSensitiveInfo: config.maskSensitiveInfo,
+      maskSensitiveInfo: snapshot.redactionEnabled,
       referenceNow: referenceNow,
       contextSnapshot: contextSnapshot,
     );
@@ -519,7 +740,7 @@ class GeminiRemoteDataSource {
         '<user_utterance_data>\n$safeInput\n</user_utterance_data>';
 
     final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/${config.modelId}:generateContent',
+      'https://generativelanguage.googleapis.com/v1beta/models/${snapshot.modelId}:generateContent',
     );
 
     final payload = jsonEncode(<String, dynamic>{
@@ -566,6 +787,12 @@ class GeminiRemoteDataSource {
             'Thiết bị đang ngoại tuyến; đã xử lý tức thì bằng AI Trên máy.',
       );
     }
+
+    await _assertSnapshotValidAfterResponse(
+      snapshot,
+      requireConsent: true,
+      expectedUidProvider: expectedUidProvider,
+    );
 
     if (response.statusCode != 200) {
       throw AppException(
