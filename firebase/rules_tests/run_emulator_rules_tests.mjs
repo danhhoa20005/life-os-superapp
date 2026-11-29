@@ -3564,7 +3564,14 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
       }),
       403,
     );
-    // Create matching transaction tx_1 -> then ledger_audits: valid -> 200; update & delete -> DENIED (403)
+    // Create matching wallet w_1 & transaction tx_1 -> then ledger_audits: valid -> 200; update & delete -> DENIED (403)
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/wallets/w_1`, {
+        uid,
+        data: { id: 'w_1', ownerId: uid, name: 'Ví Chính', balanceMinor: 1000 },
+      }),
+      200,
+    );
     assert.equal(
       await firestoreRequest('PATCH', `users/${uid}/transactions/tx_1`, {
         uid,
@@ -4788,6 +4795,774 @@ describe('Real Firebase Firestore Emulator — Full firestore.rules Verification
         },
       ]),
       403,
+    );
+  });
+
+  it('24. SEC-002, SEC-003 & SEC-004 — Hardens ledger_audits bounds/wallet/op/currency, payment_orders lifecycle & monthly_summaries schema', async () => {
+    const uid = `sec_rem_${Date.now()}`;
+
+    // --- SEC-002: ledger_audits ---
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/wallets/w_real`, {
+        uid,
+        data: { id: 'w_real', ownerId: uid, name: 'Ví VND', balanceMinor: 100000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_real`, {
+        uid,
+        data: {
+          id: 'tx_real',
+          ownerId: uid,
+          walletId: 'w_real',
+          kind: 'income',
+          direction: 'credit',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/transactions/tx_missing_w`, {
+        uid,
+        data: {
+          id: 'tx_missing_w',
+          ownerId: uid,
+          walletId: 'w_ghost',
+          kind: 'income',
+          direction: 'credit',
+          amountMinor: 50000,
+          currencyCode: 'VND',
+          verification: 'userConfirmed',
+          sourceKind: 'manual',
+        },
+      }),
+      200,
+    );
+
+    // Missing wallet doc -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_missing_wallet`, {
+        uid,
+        data: {
+          id: 'la_missing_wallet',
+          ownerId: uid,
+          txId: 'tx_missing_w',
+          walletId: 'w_ghost',
+          previousBalanceMinor: 0,
+          deltaMinor: 50000,
+          newBalanceMinor: 50000,
+        },
+      }),
+      403,
+    );
+    // Out-of-bounds balance (> 999999999999999) -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_overflow`, {
+        uid,
+        data: {
+          id: 'la_overflow',
+          ownerId: uid,
+          txId: 'tx_real',
+          walletId: 'w_real',
+          previousBalanceMinor: 999999999999999,
+          deltaMinor: 1,
+          newBalanceMinor: 1000000000000000,
+        },
+      }),
+      403,
+    );
+    // Empty operationId -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_empty_op`, {
+        uid,
+        data: {
+          id: 'la_empty_op',
+          ownerId: uid,
+          txId: 'tx_real',
+          walletId: 'w_real',
+          operationId: '',
+          previousBalanceMinor: 100000,
+          deltaMinor: 50000,
+          newBalanceMinor: 150000,
+        },
+      }),
+      403,
+    );
+    // Non-VND currencyCode -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_usd`, {
+        uid,
+        data: {
+          id: 'la_usd',
+          ownerId: uid,
+          txId: 'tx_real',
+          walletId: 'w_real',
+          operationId: 'op_1',
+          currencyCode: 'USD',
+          previousBalanceMinor: 100000,
+          deltaMinor: 50000,
+          newBalanceMinor: 150000,
+        },
+      }),
+      403,
+    );
+    // Valid ledger_audit with operationId & currencyCode='VND' -> 200
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/ledger_audits/la_valid_full`, {
+        uid,
+        data: {
+          id: 'la_valid_full',
+          ownerId: uid,
+          txId: 'tx_real',
+          walletId: 'w_real',
+          operationId: 'op_1',
+          currencyCode: 'VND',
+          previousBalanceMinor: 100000,
+          deltaMinor: 50000,
+          newBalanceMinor: 150000,
+        },
+      }),
+      200,
+    );
+
+    // --- SEC-003: payment_orders ---
+    const poBase = {
+      ownerId: uid,
+      walletId: 'w_real',
+      bankBin: '970436',
+      bankCode: 'VCB',
+      accountNumber: '0071000886868',
+      amountMinor: 200000,
+      receivedAmountMinor: 0,
+      currency: 'VND',
+      currencyCode: 'VND',
+      paymentCode: 'LO777888',
+      emvQrPayload: '000201',
+      status: 'pending',
+      verificationSource: 'none',
+      createdAt: new Date(),
+    };
+    // Disallowed status on create ('paid_verified', 'verified', 'garbage') -> 403
+    for (const badStatus of ['verified', 'paid_verified', 'VERIFIED', 'PAID_VERIFIED', 'garbage']) {
+      assert.equal(
+        await firestoreRequest('PATCH', `users/${uid}/payment_orders/po_bad_${badStatus}`, {
+          uid,
+          data: { ...poBase, id: `po_bad_${badStatus}`, status: badStatus },
+        }),
+        403,
+      );
+    }
+    // Non-VND currencyCode on create -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/payment_orders/po_bad_ccy`, {
+        uid,
+        data: { ...poBase, id: 'po_bad_ccy', currencyCode: 'USD' },
+      }),
+      403,
+    );
+    // Create valid order -> 200; mutating currencyCode -> 403; transitioning to cancelled -> 200; reverting cancelled -> paid -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/payment_orders/po_1`, {
+        uid,
+        data: { ...poBase, id: 'po_1' },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/po_1`,
+          exists: true,
+          updateMask: ['currencyCode'],
+          data: { currencyCode: 'USD' },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/po_1`,
+          exists: true,
+          updateMask: ['status'],
+          data: { status: 'cancelled' },
+        },
+      ]),
+      200,
+    );
+    for (const badTransition of ['paid', 'partial', 'user_marked_paid', 'partially_paid', 'pending']) {
+      assert.equal(
+        await firestoreCommitBatch(uid, [
+          {
+            path: `users/${uid}/payment_orders/po_1`,
+            exists: true,
+            updateMask: ['status'],
+            data: { status: badTransition },
+          },
+        ]),
+        403,
+        `Expected 403 transitioning cancelled payment_order to '${badTransition}'`,
+      );
+    }
+    // Unverified cancelled order CAN be deleted by owner -> 200
+    assert.equal(await firestoreRequest('DELETE', `users/${uid}/payment_orders/po_1`, { uid }), 200);
+
+    // Server-verified order (verificationSource='verifiedByProvider' or status='paid_verified') blocks BOTH update AND delete -> 403!
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `users/${uid}/payment_orders/po_srv_pv`, {
+        data: { ...poBase, id: 'po_srv_pv', status: 'paid_verified', verificationSource: 'verifiedByProvider' },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(uid, [
+        {
+          path: `users/${uid}/payment_orders/po_srv_pv`,
+          exists: true,
+          updateMask: ['status'],
+          data: { status: 'cancelled' },
+        },
+      ]),
+      403,
+    );
+    assert.equal(await firestoreRequest('DELETE', `users/${uid}/payment_orders/po_srv_pv`, { uid }), 403);
+
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `users/${uid}/payment_orders/po_srv_status`, {
+        data: { ...poBase, id: 'po_srv_status', status: 'verified', verificationSource: 'none' },
+      }),
+      200,
+    );
+    assert.equal(await firestoreRequest('DELETE', `users/${uid}/payment_orders/po_srv_status`, { uid }), 403);
+
+    // --- SEC-004: monthly_summaries ---
+    const validSummary = {
+      id: '2026-11',
+      ownerId: uid,
+      monthKey: '2026-11',
+      incomeMinor: 12000000,
+      grossExpenseMinor: 8500000,
+      refundMinor: 500000,
+      netExpenseMinor: 8000000,
+      internalTransferMinor: 2000000,
+      netCashFlowMinor: 4000000,
+      unconfirmedCount: 1,
+      provisionalAmountMinor: 100000,
+      verifiedCount: 5,
+      userConfirmedCount: 4,
+      matchedPaymentOrderCount: 2,
+      totalEvaluatedCount: 12,
+      expenseByCategory: { 'Ăn uống': 4500000, 'Di chuyển': 4000000 },
+      updatedAt: new Date(),
+    };
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-11`, {
+        uid,
+        data: validSummary,
+      }),
+      200,
+    );
+    // Negative netCashFlowMinor allowed when expenses > income -> 200
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-10`, {
+        uid,
+        data: { ...validSummary, id: '2026-10', monthKey: '2026-10', netCashFlowMinor: -1500000 },
+      }),
+      200,
+    );
+    // Invalid monthKey format -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-11-01`, {
+        uid,
+        data: { ...validSummary, id: '2026-11-01', monthKey: '2026-11-01' },
+      }),
+      403,
+    );
+    // Mismatched monthKey field -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-09`, {
+        uid,
+        data: { ...validSummary, id: '2026-09', monthKey: '2026-11' },
+      }),
+      403,
+    );
+    // Server-forged / unknown extra keys -> 403
+    for (const extraField of ['bankVerified', 'observedBalanceMinor', 'providerEventKey', 'unexpectedExtra']) {
+      assert.equal(
+        await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-08`, {
+          uid,
+          data: { ...validSummary, id: '2026-08', monthKey: '2026-08', [extraField]: true },
+        }),
+        403,
+        `Expected 403 for monthly_summaries with extra field '${extraField}'`,
+      );
+    }
+    // Non-int or negative incomeMinor -> 403
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-07`, {
+        uid,
+        data: { ...validSummary, id: '2026-07', monthKey: '2026-07', incomeMinor: -10 },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `users/${uid}/monthly_summaries/2026-07`, {
+        uid,
+        data: { ...validSummary, id: '2026-07', monthKey: '2026-07', incomeMinor: 100.5 },
+      }),
+      403,
+    );
+    assert.equal(await firestoreRequest('DELETE', `users/${uid}/monthly_summaries/2026-11`, { uid }), 403);
+  });
+
+  it('25. FAM-001, FAM-004, FAM-005, FAM-006 & FAM-007 — Hardens family_invites get, deletion join freeze, vehicles/bills update, task consent & family invariants', async () => {
+    const { famId, ownerId, adminId, memberId, outsiderId } = await seedFamilyWithRoles('fam_rem');
+    const secondMemberId = `member2_rem_${Date.now()}`;
+    const futureDate = new Date(Date.now() + 24 * 3600 * 1000);
+
+    // Add secondMemberId and ban a specific banned user on famId
+    const bannedId = `banned_rem_${Date.now()}`;
+    const openInv = `FAM-REMOPEN-${Date.now()}`;
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/${openInv}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: openInv,
+          familyId: famId,
+          createdBy: ownerId,
+          inviteKind: 'oneTime',
+          isTargeted: false,
+          maxUses: 2,
+          usedCount: 0,
+          revoked: false,
+          status: 'active',
+          expiresAt: futureDate,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(secondMemberId, [
+        {
+          path: `family_invites/${openInv}`,
+          exists: true,
+          updateMask: ['usedCount', 'consumedBy', 'consumedAt', 'status', 'updatedAt'],
+          data: {
+            usedCount: 1,
+            consumedBy: secondMemberId,
+            consumedAt: new Date(),
+            status: 'active',
+            updatedAt: new Date(),
+          },
+        },
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberIds', 'memberRoles', 'memberNames', 'lastJoinedInviteCode', 'updatedAt'],
+          data: {
+            memberIds: [ownerId, adminId, memberId, secondMemberId],
+            memberRoles: { [ownerId]: 'owner', [adminId]: 'admin', [memberId]: 'member', [secondMemberId]: 'member' },
+            memberNames: { [ownerId]: 'Trưởng nhóm', [adminId]: 'Quản trị B', [memberId]: 'Thành viên C', [secondMemberId]: 'Thành viên D' },
+            lastJoinedInviteCode: openInv,
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(ownerId, [
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['bannedUserIds', 'updatedAt'],
+          data: { bannedUserIds: [bannedId], updatedAt: new Date() },
+        },
+      ]),
+      200,
+    );
+
+    // --- FAM-001: family_invites allow get ---
+    const targetedHashInv = `FAM-REMTGT-${Date.now()}`;
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/${targetedHashInv}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: targetedHashInv,
+          familyId: famId,
+          createdBy: ownerId,
+          inviteKind: 'targeted',
+          isTargeted: true,
+          intendedRecipientHash: sha256Hex('lan.target@lifeos.vn'),
+          maxUses: 1,
+          usedCount: 0,
+          revoked: false,
+          status: 'active',
+          expiresAt: futureDate,
+        },
+      }),
+      200,
+    );
+    const targetedUidInv = `FAM-REMUID-${Date.now()}`;
+    const targetLanUid = `lan_uid_${Date.now()}`;
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/${targetedUidInv}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: targetedUidInv,
+          familyId: famId,
+          createdBy: ownerId,
+          inviteKind: 'targeted',
+          isTargeted: true,
+          inviteeUid: targetLanUid,
+          maxUses: 1,
+          usedCount: 0,
+          revoked: false,
+          status: 'active',
+          expiresAt: futureDate,
+        },
+      }),
+      200,
+    );
+
+    // Outsider GET on targeted invite -> 403; unverified matching email -> 403; verified recipient -> 200; manager -> 200
+    assert.equal(await firestoreRequest('GET', `family_invites/${targetedHashInv}`, { uid: outsiderId }), 403);
+    assert.equal(
+      await firestoreRequest('GET', `family_invites/${targetedHashInv}`, {
+        uid: { uid: outsiderId, claims: { email: 'lan.target@lifeos.vn', email_verified: false } },
+      }),
+      403,
+    );
+    assert.equal(
+      await firestoreRequest('GET', `family_invites/${targetedHashInv}`, {
+        uid: { uid: outsiderId, claims: { email: 'lan.target@lifeos.vn', email_verified: true } },
+      }),
+      200,
+    );
+    assert.equal(await firestoreRequest('GET', `family_invites/${targetedHashInv}`, { uid: adminId }), 200);
+    assert.equal(await firestoreRequest('GET', `family_invites/${targetedUidInv}`, { uid: outsiderId }), 403);
+    assert.equal(await firestoreRequest('GET', `family_invites/${targetedUidInv}`, { uid: targetLanUid }), 200);
+
+    // Non-targeted open invite: active non-banned outsider -> 200; banned user -> 403; revoked/expired outsider -> 403 (manager -> 200)
+    assert.equal(await firestoreRequest('GET', `family_invites/${openInv}`, { uid: outsiderId }), 200);
+    assert.equal(await firestoreRequest('GET', `family_invites/${openInv}`, { uid: bannedId }), 403);
+
+    const revOpenInv = `FAM-REMREV-${Date.now()}`;
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/${revOpenInv}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: revOpenInv,
+          familyId: famId,
+          createdBy: ownerId,
+          inviteKind: 'oneTime',
+          isTargeted: false,
+          maxUses: 1,
+          usedCount: 0,
+          revoked: false,
+          status: 'active',
+          expiresAt: futureDate,
+        },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `family_invites/${revOpenInv}`, {
+        uid: ownerId,
+        data: {
+          inviteCode: revOpenInv,
+          familyId: famId,
+          createdBy: ownerId,
+          inviteKind: 'oneTime',
+          isTargeted: false,
+          maxUses: 1,
+          usedCount: 0,
+          revoked: true,
+          status: 'revoked',
+          expiresAt: futureDate,
+        },
+      }),
+      200,
+    );
+    assert.equal(await firestoreRequest('GET', `family_invites/${revOpenInv}`, { uid: outsiderId }), 403);
+    assert.equal(await firestoreRequest('GET', `family_invites/${revOpenInv}`, { uid: ownerId }), 200);
+
+    // --- FAM-004: Frozen outsider with deletion tombstone CANNOT join active open invite ---
+    const frozenOutsider = `frozen_joiner_${Date.now()}`;
+    assert.equal(
+      await firestoreAdminRequest('PATCH', `account_deletion_tombstones/${frozenOutsider}`, {
+        data: { uid: frozenOutsider, status: 'deleting', startedAtMs: Date.now(), expiresAtMs: Date.now() + 86400000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(frozenOutsider, [
+        {
+          path: `family_invites/${openInv}`,
+          exists: true,
+          updateMask: ['usedCount', 'consumedBy', 'consumedAt', 'status', 'updatedAt'],
+          data: { usedCount: 2, consumedBy: frozenOutsider, consumedAt: new Date(), status: 'consumed', updatedAt: new Date() },
+        },
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberIds', 'memberRoles', 'memberNames', 'lastJoinedInviteCode', 'updatedAt'],
+          data: {
+            memberIds: [ownerId, adminId, memberId, secondMemberId, frozenOutsider],
+            memberRoles: { [ownerId]: 'owner', [adminId]: 'admin', [memberId]: 'member', [secondMemberId]: 'member', [frozenOutsider]: 'member' },
+            memberNames: { [ownerId]: 'Trưởng nhóm', [adminId]: 'Quản trị B', [memberId]: 'Thành viên C', [secondMemberId]: 'Thành viên D', [frozenOutsider]: 'Frozen' },
+            lastJoinedInviteCode: openInv,
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      403,
+    );
+
+    // --- FAM-005: vehicles & bills update isolation ---
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/vehicles/veh_rem_1`, {
+        uid: memberId,
+        data: { id: 'veh_rem_1', ownerId: memberId, name: 'AirBlade', currentOdometerKm: 12000 },
+      }),
+      200,
+    );
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/bills/bill_rem_1`, {
+        uid: memberId,
+        data: { id: 'bill_rem_1', ownerId: memberId, title: 'Tiền nước', estimatedAmountMinor: 150000 },
+      }),
+      200,
+    );
+    // Other plain member CANNOT overwrite memberId's vehicle or bill -> 403
+    assert.equal(
+      await firestoreCommitBatch(secondMemberId, [
+        {
+          path: `families/${famId}/vehicles/veh_rem_1`,
+          exists: true,
+          updateMask: ['name'],
+          data: { name: 'Bị sửa trái phép' },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(secondMemberId, [
+        {
+          path: `families/${famId}/bills/bill_rem_1`,
+          exists: true,
+          updateMask: ['estimatedAmountMinor'],
+          data: { estimatedAmountMinor: 9999999 },
+        },
+      ]),
+      403,
+    );
+    // Owner of item AND active family manager CAN update while keeping ownerId immutable -> 200
+    assert.equal(
+      await firestoreCommitBatch(memberId, [
+        {
+          path: `families/${famId}/vehicles/veh_rem_1`,
+          exists: true,
+          updateMask: ['currentOdometerKm'],
+          data: { currentOdometerKm: 12500 },
+        },
+      ]),
+      200,
+    );
+    assert.equal(
+      await firestoreCommitBatch(adminId, [
+        {
+          path: `families/${famId}/bills/bill_rem_1`,
+          exists: true,
+          updateMask: ['estimatedAmountMinor'],
+          data: { estimatedAmountMinor: 180000 },
+        },
+      ]),
+      200,
+    );
+    // Even manager CANNOT reassign ownerId -> 403
+    assert.equal(
+      await firestoreCommitBatch(adminId, [
+        {
+          path: `families/${famId}/vehicles/veh_rem_1`,
+          exists: true,
+          updateMask: ['ownerId'],
+          data: { ownerId: adminId },
+        },
+      ]),
+      403,
+    );
+
+    // --- FAM-006: tasks consent anti-forgery & assignee completion fields ---
+    assert.equal(
+      await firestoreRequest('PATCH', `families/${famId}/tasks/task_consent_1`, {
+        uid: ownerId,
+        data: {
+          id: 'task_consent_1',
+          familyId: famId,
+          createdBy: ownerId,
+          assigneeId: memberId,
+          title: 'Dọn phòng khách',
+          status: 'proposed',
+        },
+      }),
+      200,
+    );
+    // Creator and admin CANNOT forge assignee consent ('accepted' or 'declined') -> 403!
+    for (const actor of [ownerId, adminId]) {
+      for (const forgedStatus of ['accepted', 'declined']) {
+        assert.equal(
+          await firestoreCommitBatch(actor, [
+            {
+              path: `families/${famId}/tasks/task_consent_1`,
+              exists: true,
+              updateMask: ['status'],
+              data: { status: forgedStatus },
+            },
+          ]),
+          403,
+          `Expected 403 when non-assignee '${actor}' forges task status '${forgedStatus}'`,
+        );
+      }
+    }
+    // Creator CAN still edit title without changing status -> 200
+    assert.equal(
+      await firestoreCommitBatch(ownerId, [
+        {
+          path: `families/${famId}/tasks/task_consent_1`,
+          exists: true,
+          updateMask: ['title'],
+          data: { title: 'Dọn phòng khách & ban công' },
+        },
+      ]),
+      200,
+    );
+    // Assignee CAN accept with responseNote & updatedAtUtc -> 200, and complete with completedAtUtc/completedByUid -> 200!
+    assert.equal(
+      await firestoreCommitBatch(memberId, [
+        {
+          path: `families/${famId}/tasks/task_consent_1`,
+          exists: true,
+          updateMask: ['status', 'responseNote', 'updatedAt', 'updatedAtUtc'],
+          data: { status: 'accepted', responseNote: 'OK tối nay làm', updatedAt: new Date(), updatedAtUtc: new Date() },
+        },
+      ]),
+      200,
+    );
+    // Assignee CANNOT spoof completedByUid as another user -> 403
+    assert.equal(
+      await firestoreCommitBatch(memberId, [
+        {
+          path: `families/${famId}/tasks/task_consent_1`,
+          exists: true,
+          updateMask: ['status', 'completedAtUtc', 'completedByUid', 'updatedAt', 'updatedAtUtc'],
+          data: {
+            status: 'done',
+            completedAtUtc: new Date(),
+            completedByUid: ownerId,
+            updatedAt: new Date(),
+            updatedAtUtc: new Date(),
+          },
+        },
+      ]),
+      403,
+    );
+    assert.equal(
+      await firestoreCommitBatch(memberId, [
+        {
+          path: `families/${famId}/tasks/task_consent_1`,
+          exists: true,
+          updateMask: ['status', 'completedAt', 'completedAtUtc', 'completedByUid', 'updatedAt', 'updatedAtUtc'],
+          data: {
+            status: 'done',
+            completedAt: new Date(),
+            completedAtUtc: new Date(),
+            completedByUid: memberId,
+            updatedAt: new Date(),
+            updatedAtUtc: new Date(),
+          },
+        },
+      ]),
+      200,
+    );
+
+    // --- FAM-007: families/{familyId} membership invariants ---
+    // Owner adding orphan role key not in memberIds -> 403
+    assert.equal(
+      await firestoreCommitBatch(ownerId, [
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberRoles', 'updatedAt'],
+          data: {
+            memberRoles: {
+              [ownerId]: 'owner',
+              [adminId]: 'admin',
+              [memberId]: 'member',
+              [secondMemberId]: 'member',
+              orphan_uid: 'admin',
+            },
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      403,
+    );
+    // Owner removing member from memberIds without removing from memberRoles -> 403
+    assert.equal(
+      await firestoreCommitBatch(ownerId, [
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberIds', 'updatedAt'],
+          data: {
+            memberIds: [ownerId, adminId, memberId],
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      403,
+    );
+    // Owner or admin placing an active member in bannedUserIds without removing from memberIds -> 403
+    for (const mgr of [ownerId, adminId]) {
+      assert.equal(
+        await firestoreCommitBatch(mgr, [
+          {
+            path: `families/${famId}`,
+            exists: true,
+            updateMask: ['bannedUserIds', 'updatedAt'],
+            data: {
+              bannedUserIds: [bannedId, secondMemberId],
+              updatedAt: new Date(),
+            },
+          },
+        ]),
+        403,
+      );
+    }
+    // Admin removing plain secondMemberId cleanly from memberIds+memberRoles+adding to bannedUserIds -> 200!
+    assert.equal(
+      await firestoreCommitBatch(adminId, [
+        {
+          path: `families/${famId}`,
+          exists: true,
+          updateMask: ['memberIds', 'memberRoles', 'memberNames', 'bannedUserIds', 'lastRemovedMemberId', 'updatedAt'],
+          data: {
+            memberIds: [ownerId, adminId, memberId],
+            memberRoles: { [ownerId]: 'owner', [adminId]: 'admin', [memberId]: 'member' },
+            memberNames: { [ownerId]: 'Trưởng nhóm', [adminId]: 'Quản trị B', [memberId]: 'Thành viên C' },
+            bannedUserIds: [bannedId, secondMemberId],
+            lastRemovedMemberId: secondMemberId,
+            updatedAt: new Date(),
+          },
+        },
+      ]),
+      200,
     );
   });
 });

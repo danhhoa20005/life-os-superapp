@@ -238,6 +238,65 @@ async function deleteQueryInBatches(
   return deleted;
 }
 
+function isInviteOwnedByOrTargetingUid(data: Record<string, unknown>, uid: string): boolean {
+  const createdBy = typeof data.createdBy === "string" ? data.createdBy.trim() : "";
+  const invitedByUserId = typeof data.invitedByUserId === "string" ? data.invitedByUserId.trim() : "";
+  const inviteeUid = typeof data.inviteeUid === "string" ? data.inviteeUid.trim() : "";
+  return createdBy === uid || invitedByUserId === uid || inviteeUid === uid;
+}
+
+function findUserPendingInviteCodes(data: Record<string, unknown>, uid: string): string[] {
+  const rawPending = data.pendingInvites;
+  if (!rawPending || typeof rawPending !== "object" || Array.isArray(rawPending)) {
+    return [];
+  }
+  const codes: string[] = [];
+  for (const [code, rawEntry] of Object.entries(rawPending as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+    if (isInviteOwnedByOrTargetingUid(rawEntry as Record<string, unknown>, uid)) {
+      codes.push(code);
+    }
+  }
+  return codes;
+}
+
+async function deleteFamilyInvitesForMemberInFamily(
+  db: admin.firestore.Firestore,
+  familyId: string,
+  cleanUid: string
+): Promise<number> {
+  let deletedCount = 0;
+  const seenRefs = new Map<string, admin.firestore.DocumentReference>();
+
+  const famSnap = await db.collection("family_invites").where("familyId", "==", familyId).get();
+  for (const doc of famSnap.docs) {
+    if (isInviteOwnedByOrTargetingUid(doc.data() ?? {}, cleanUid)) {
+      seenRefs.set(doc.ref.path, doc.ref);
+    }
+  }
+  for (const field of ["createdBy", "invitedByUserId", "inviteeUid"] as const) {
+    const snap = await db.collection("family_invites").where(field, "==", cleanUid).get();
+    for (const doc of snap.docs) {
+      const d = doc.data() ?? {};
+      if (String(d.familyId ?? "") === familyId) {
+        seenRefs.set(doc.ref.path, doc.ref);
+      }
+    }
+  }
+
+  const refs = Array.from(seenRefs.values());
+  for (let i = 0; i < refs.length; i += MAX_RETENTION_CLEANUP_BATCH_SIZE) {
+    const chunk = refs.slice(i, i + MAX_RETENTION_CLEANUP_BATCH_SIZE);
+    const batch = db.batch();
+    for (const ref of chunk) {
+      batch.delete(ref);
+    }
+    await batch.commit();
+    deletedCount += chunk.length;
+  }
+  return deletedCount;
+}
+
 export async function purgeServerCollectionsForOwner(
   db: admin.firestore.Firestore,
   rawUid: string
@@ -252,6 +311,11 @@ export async function purgeServerCollectionsForOwner(
   deletedCount += await deleteQueryInBatches(db, () =>
     db.collection("api_rate_limits").where("uid", "==", cleanUid)
   );
+  for (const inviteField of ["createdBy", "invitedByUserId", "inviteeUid"] as const) {
+    deletedCount += await deleteQueryInBatches(db, () =>
+      db.collection("family_invites").where(inviteField, "==", cleanUid)
+    );
+  }
   const directRateLimitRef = db.collection("family_invite_rate_limits").doc(cleanUid);
   const directRateLimitSnap = await directRateLimitRef.get();
   if (directRateLimitSnap.exists) {
@@ -275,6 +339,17 @@ export async function verifySharedReferencesClean(
     return false;
   }
 
+  for (const inviteField of ["createdBy", "invitedByUserId", "inviteeUid"] as const) {
+    const leftoverUserInviteSnap = await db
+      .collection("family_invites")
+      .where(inviteField, "==", cleanUid)
+      .limit(1)
+      .get();
+    if (!leftoverUserInviteSnap.empty) {
+      return false;
+    }
+  }
+
   for (const target of discoveredFamilies) {
     const famRef = db.collection("families").doc(target.familyId);
     if (target.action === "delete_solo") {
@@ -287,13 +362,26 @@ export async function verifySharedReferencesClean(
         return false;
       }
     } else {
-      const famSnap = await famRef.get();
+      const [famSnap, famInvitesSnap] = await Promise.all([
+        famRef.get(),
+        db.collection("family_invites").where("familyId", "==", target.familyId).get()
+      ]);
       if (famSnap.exists) {
         const d = famSnap.data() ?? {};
         const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
-        if (memberIds.includes(cleanUid)) {
+        const roles = (d.memberRoles ?? {}) as Record<string, unknown>;
+        const names = (d.memberNames ?? {}) as Record<string, unknown>;
+        if (
+          memberIds.includes(cleanUid) ||
+          roles[cleanUid] !== undefined ||
+          names[cleanUid] !== undefined ||
+          findUserPendingInviteCodes(d, cleanUid).length > 0
+        ) {
           return false;
         }
+      }
+      if (famInvitesSnap.docs.some((doc) => isInviteOwnedByOrTargetingUid(doc.data() ?? {}, cleanUid))) {
+        return false;
       }
       const availSnap = await famRef
         .collection("availability")
@@ -487,7 +575,26 @@ async function purgeSharedReferencesForTargets(params: {
       }
       const d = fresh.data() ?? {};
       const memberIds = Array.isArray(d.memberIds) ? d.memberIds.map(String) : [];
+      const pendingCodesToDelete = findUserPendingInviteCodes(d, cleanUid);
+      const roles = (d.memberRoles ?? {}) as Record<string, unknown>;
+      const names = (d.memberNames ?? {}) as Record<string, unknown>;
+      const hasLeftoverMapKeys = roles[cleanUid] !== undefined || names[cleanUid] !== undefined;
+
       if (!memberIds.includes(cleanUid)) {
+        if (
+          target.action !== "delete_solo" &&
+          (pendingCodesToDelete.length > 0 || hasLeftoverMapKeys)
+        ) {
+          const cleanupPayload: Record<string, unknown> = {
+            [`memberRoles.${cleanUid}`]: admin.firestore.FieldValue.delete(),
+            [`memberNames.${cleanUid}`]: admin.firestore.FieldValue.delete(),
+            updatedAt: admin.firestore.Timestamp.fromMillis(getNowMs())
+          };
+          for (const code of pendingCodesToDelete) {
+            cleanupPayload[`pendingInvites.${code}`] = admin.firestore.FieldValue.delete();
+          }
+          tx.update(famRef, cleanupPayload);
+        }
         return {
           action:
             target.action === "delete_solo" && memberIds.length === 0
@@ -517,12 +624,16 @@ async function purgeSharedReferencesForTargets(params: {
         return { action: "deleted_solo" as const, deletedInvites: invitesSnap.size };
       }
 
-      tx.update(famRef, {
+      const removeMemberPayload: Record<string, unknown> = {
         memberIds: admin.firestore.FieldValue.arrayRemove(cleanUid),
         [`memberRoles.${cleanUid}`]: admin.firestore.FieldValue.delete(),
         [`memberNames.${cleanUid}`]: admin.firestore.FieldValue.delete(),
         updatedAt: admin.firestore.Timestamp.fromMillis(getNowMs())
-      });
+      };
+      for (const code of pendingCodesToDelete) {
+        removeMemberPayload[`pendingInvites.${code}`] = admin.firestore.FieldValue.delete();
+      }
+      tx.update(famRef, removeMemberPayload);
       return { action: "removed_member" as const, deletedInvites: 0 };
     });
 
@@ -550,6 +661,7 @@ async function purgeSharedReferencesForTargets(params: {
       deletedCount += await deleteQueryInBatches(db, () =>
         famRef.collection("availability").where("ownerId", "==", cleanUid)
       );
+      deletedCount += await deleteFamilyInvitesForMemberInFamily(db, target.familyId, cleanUid);
       if (txResult.action === "removed_member") {
         deletedCount += 1;
       }

@@ -77,10 +77,12 @@ export interface FamilySpaceRecord {
 export interface InviteRateLimitRecord {
   readonly windowStartMs: number;
   readonly failedCount: number;
+  readonly reservedCount?: number;
   readonly updatedAtMs: number;
 }
 
 export interface FamilyInviteTxContext {
+  isAccountFrozenForDeletion(uid: string): Promise<boolean>;
   getFamily(familyId: string): Promise<FamilySpaceRecord | null>;
   updateFamilyJoin(
     familyId: string,
@@ -107,9 +109,27 @@ export interface FamilyInviteTxContext {
 
 export interface FamilyInviteStore {
   runTransaction<T>(fn: (tx: FamilyInviteTxContext) => Promise<T>): Promise<T>;
+  isAccountFrozenForDeletion(uid: string): Promise<boolean>;
   getInviteReadOnly(inviteCode: string): Promise<FamilyInviteRecord | null>;
   getRateLimit(uid: string): Promise<InviteRateLimitRecord | null>;
   setRateLimit(uid: string, record: InviteRateLimitRecord): Promise<void>;
+  checkAndReserveRateLimit(
+    uid: string,
+    nowMs: number,
+    maxAttempts: number,
+    windowMs: number
+  ): Promise<{ readonly windowStartMs: number }>;
+  incrementRateLimitAtomic(
+    uid: string,
+    nowMs: number,
+    windowMs: number,
+    reservationWindowStartMs?: number
+  ): Promise<InviteRateLimitRecord>;
+  releaseRateLimitReservation(
+    uid: string,
+    reservationWindowStartMs: number,
+    nowMs: number
+  ): Promise<void>;
 }
 
 export function extractInviteCode(rawInput: string): string {
@@ -186,7 +206,28 @@ export class InMemoryFamilyInviteStore implements FamilyInviteStore {
   public readonly invites = new Map<string, FamilyInviteRecord>();
   public readonly users = new Map<string, Record<string, unknown>>();
   public readonly rateLimits = new Map<string, InviteRateLimitRecord>();
+  public readonly accountDeletionTombstones = new Map<string, Record<string, unknown>>();
   private lock: Promise<void> = Promise.resolve();
+  private rateLimitLock: Promise<void> = Promise.resolve();
+
+  private async withRateLimitLock<T>(fn: () => Promise<T> | T): Promise<T> {
+    const prev = this.rateLimitLock;
+    let release!: () => void;
+    this.rateLimitLock = new Promise<void>((res) => {
+      release = res;
+    });
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  }
+
+  async isAccountFrozenForDeletion(uid: string): Promise<boolean> {
+    const clean = uid.trim();
+    return clean.length > 0 && this.accountDeletionTombstones.has(clean);
+  }
 
   async runTransaction<T>(fn: (tx: FamilyInviteTxContext) => Promise<T>): Promise<T> {
     const prev = this.lock;
@@ -198,6 +239,10 @@ export class InMemoryFamilyInviteStore implements FamilyInviteStore {
     try {
       const pendingOps: Array<() => void> = [];
       const ctx: FamilyInviteTxContext = {
+        isAccountFrozenForDeletion: async (uid) => {
+          const clean = uid.trim();
+          return clean.length > 0 && this.accountDeletionTombstones.has(clean);
+        },
         getFamily: async (familyId) => {
           const fam = this.families.get(familyId);
           return fam ? structuredClone(fam) : null;
@@ -306,6 +351,84 @@ export class InMemoryFamilyInviteStore implements FamilyInviteStore {
   async setRateLimit(uid: string, record: InviteRateLimitRecord): Promise<void> {
     this.rateLimits.set(uid, structuredClone(record));
   }
+
+  async checkAndReserveRateLimit(
+    uid: string,
+    nowMs: number,
+    maxAttempts: number,
+    windowMs: number
+  ): Promise<{ readonly windowStartMs: number }> {
+    return this.withRateLimitLock(() => {
+      const current = this.rateLimits.get(uid);
+      const expired = !current || nowMs - current.windowStartMs >= windowMs;
+      const activeWindowStart = expired ? nowMs : current.windowStartMs;
+      const failedCount = expired ? 0 : current.failedCount;
+      const reservedCount = expired ? 0 : (current.reservedCount ?? 0);
+      if (failedCount + reservedCount >= maxAttempts) {
+        throw new FamilyInviteError(
+          "RESOURCE_EXHAUSTED",
+          "Bạn đã thử quá nhiều mã mời không hợp lệ. Vui lòng đợi 1 phút rồi thử lại."
+        );
+      }
+      this.rateLimits.set(uid, {
+        windowStartMs: activeWindowStart,
+        failedCount,
+        reservedCount: reservedCount + 1,
+        updatedAtMs: nowMs
+      });
+      return { windowStartMs: activeWindowStart };
+    });
+  }
+
+  async incrementRateLimitAtomic(
+    uid: string,
+    nowMs: number,
+    windowMs: number,
+    reservationWindowStartMs?: number
+  ): Promise<InviteRateLimitRecord> {
+    return this.withRateLimitLock(() => {
+      const current = this.rateLimits.get(uid);
+      if (!current || nowMs - current.windowStartMs >= windowMs) {
+        const next: InviteRateLimitRecord = {
+          windowStartMs: nowMs,
+          failedCount: 1,
+          reservedCount: 0,
+          updatedAtMs: nowMs
+        };
+        this.rateLimits.set(uid, next);
+        return structuredClone(next);
+      }
+      const consumeReserved =
+        reservationWindowStartMs === undefined || reservationWindowStartMs === current.windowStartMs;
+      const next: InviteRateLimitRecord = {
+        windowStartMs: current.windowStartMs,
+        failedCount: current.failedCount + 1,
+        reservedCount: consumeReserved
+          ? Math.max(0, (current.reservedCount ?? 0) - 1)
+          : (current.reservedCount ?? 0),
+        updatedAtMs: nowMs
+      };
+      this.rateLimits.set(uid, next);
+      return structuredClone(next);
+    });
+  }
+
+  async releaseRateLimitReservation(
+    uid: string,
+    reservationWindowStartMs: number,
+    nowMs: number
+  ): Promise<void> {
+    await this.withRateLimitLock(() => {
+      const current = this.rateLimits.get(uid);
+      if (!current || current.windowStartMs !== reservationWindowStartMs) return;
+      this.rateLimits.set(uid, {
+        windowStartMs: current.windowStartMs,
+        failedCount: current.failedCount,
+        reservedCount: Math.max(0, (current.reservedCount ?? 0) - 1),
+        updatedAtMs: nowMs
+      });
+    });
+  }
 }
 
 function tsToMs(val: unknown, fallback: number): number {
@@ -380,9 +503,22 @@ function mapInviteDoc(code: string, d: Record<string, unknown>, nowMs: number): 
 export class FirestoreAdminFamilyInviteStore implements FamilyInviteStore {
   constructor(private readonly db: admin.firestore.Firestore) {}
 
+  async isAccountFrozenForDeletion(uid: string): Promise<boolean> {
+    const clean = uid.trim();
+    if (!clean) return false;
+    const snap = await this.db.collection("account_deletion_tombstones").doc(clean).get();
+    return snap.exists;
+  }
+
   async runTransaction<T>(fn: (tx: FamilyInviteTxContext) => Promise<T>): Promise<T> {
     return this.db.runTransaction(async (tx) => {
       const ctx: FamilyInviteTxContext = {
+        isAccountFrozenForDeletion: async (uid) => {
+          const clean = uid.trim();
+          if (!clean) return false;
+          const snap = await tx.get(this.db.collection("account_deletion_tombstones").doc(clean));
+          return snap.exists;
+        },
         getFamily: async (familyId) => {
           const snap = await tx.get(this.db.collection("families").doc(familyId));
           if (!snap.exists) return null;
@@ -514,6 +650,7 @@ export class FirestoreAdminFamilyInviteStore implements FamilyInviteStore {
     return {
       windowStartMs: Number(d.windowStartMs ?? 0),
       failedCount: Number(d.failedCount ?? 0),
+      reservedCount: Number(d.reservedCount ?? 0),
       updatedAtMs: Number(d.updatedAtMs ?? 0)
     };
   }
@@ -522,7 +659,95 @@ export class FirestoreAdminFamilyInviteStore implements FamilyInviteStore {
     await this.db.collection("family_invite_rate_limits").doc(uid).set({
       windowStartMs: record.windowStartMs,
       failedCount: record.failedCount,
+      reservedCount: record.reservedCount ?? 0,
       updatedAtMs: record.updatedAtMs
+    });
+  }
+
+  async checkAndReserveRateLimit(
+    uid: string,
+    nowMs: number,
+    maxAttempts: number,
+    windowMs: number
+  ): Promise<{ readonly windowStartMs: number }> {
+    const ref = this.db.collection("family_invite_rate_limits").doc(uid);
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const d = snap.exists ? (snap.data() ?? {}) : null;
+      const prevStart = d ? Number(d.windowStartMs ?? 0) : 0;
+      const expired = !d || nowMs - prevStart >= windowMs;
+      const activeWindowStart = expired ? nowMs : prevStart;
+      const failedCount = expired ? 0 : Number(d.failedCount ?? 0);
+      const reservedCount = expired ? 0 : Number(d.reservedCount ?? 0);
+      if (failedCount + reservedCount >= maxAttempts) {
+        throw new FamilyInviteError(
+          "RESOURCE_EXHAUSTED",
+          "Bạn đã thử quá nhiều mã mời không hợp lệ. Vui lòng đợi 1 phút rồi thử lại."
+        );
+      }
+      tx.set(ref, {
+        windowStartMs: activeWindowStart,
+        failedCount,
+        reservedCount: reservedCount + 1,
+        updatedAtMs: nowMs
+      });
+      return { windowStartMs: activeWindowStart };
+    });
+  }
+
+  async incrementRateLimitAtomic(
+    uid: string,
+    nowMs: number,
+    windowMs: number,
+    reservationWindowStartMs?: number
+  ): Promise<InviteRateLimitRecord> {
+    const ref = this.db.collection("family_invite_rate_limits").doc(uid);
+    return this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const d = snap.exists ? (snap.data() ?? {}) : null;
+      const prevStart = d ? Number(d.windowStartMs ?? 0) : 0;
+      if (!d || nowMs - prevStart >= windowMs) {
+        const next: InviteRateLimitRecord = {
+          windowStartMs: nowMs,
+          failedCount: 1,
+          reservedCount: 0,
+          updatedAtMs: nowMs
+        };
+        tx.set(ref, next);
+        return next;
+      }
+      const prevReserved = Number(d.reservedCount ?? 0);
+      const consumeReserved =
+        reservationWindowStartMs === undefined || reservationWindowStartMs === prevStart;
+      const next: InviteRateLimitRecord = {
+        windowStartMs: prevStart,
+        failedCount: Number(d.failedCount ?? 0) + 1,
+        reservedCount: consumeReserved ? Math.max(0, prevReserved - 1) : prevReserved,
+        updatedAtMs: nowMs
+      };
+      tx.set(ref, next);
+      return next;
+    });
+  }
+
+  async releaseRateLimitReservation(
+    uid: string,
+    reservationWindowStartMs: number,
+    nowMs: number
+  ): Promise<void> {
+    const ref = this.db.collection("family_invite_rate_limits").doc(uid);
+    await this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const d = snap.data() ?? {};
+      const prevStart = Number(d.windowStartMs ?? 0);
+      if (prevStart !== reservationWindowStartMs) return;
+      tx.set(ref, {
+        windowStartMs: prevStart,
+        failedCount: Number(d.failedCount ?? 0),
+        reservedCount: Math.max(0, Number(d.reservedCount ?? 0) - 1),
+        updatedAtMs: nowMs
+      });
     });
   }
 }
@@ -533,32 +758,96 @@ export class FamilyInviteCoordinator {
     private readonly nowProvider: () => number = () => Date.now()
   ) {}
 
-  private async ensureWithinRateLimit(uid: string, nowMs: number): Promise<void> {
-    const current = await this.store.getRateLimit(uid);
-    if (!current) return;
-    if (nowMs - current.windowStartMs < RATE_LIMIT_WINDOW_MS && current.failedCount >= RATE_LIMIT_MAX_ATTEMPTS) {
+  private async assertNotFrozenForDeletion(uid: string, tx?: FamilyInviteTxContext): Promise<void> {
+    const frozen = tx
+      ? await tx.isAccountFrozenForDeletion(uid)
+      : await this.store.isAccountFrozenForDeletion(uid);
+    if (frozen) {
       throw new FamilyInviteError(
-        "RESOURCE_EXHAUSTED",
-        "Bạn đã thử quá nhiều mã mời không hợp lệ. Vui lòng đợi 1 phút rồi thử lại."
+        "FAILED_PRECONDITION",
+        "ACCOUNT_DELETION_IN_PROGRESS: Tài khoản đang trong quá trình xóa vĩnh viễn và đã bị khóa thao tác."
       );
     }
   }
 
-  private async recordFailedAttempt(uid: string, nowMs: number): Promise<void> {
-    const current = await this.store.getRateLimit(uid);
-    if (!current || nowMs - current.windowStartMs >= RATE_LIMIT_WINDOW_MS) {
-      await this.store.setRateLimit(uid, {
-        windowStartMs: nowMs,
-        failedCount: 1,
-        updatedAtMs: nowMs
-      });
+  private assertTargetedInviteRecipientAuthorized(params: {
+    readonly inv: FamilyInviteRecord;
+    readonly uid: string;
+    readonly authEmail?: string;
+    readonly authEmailVerified?: boolean;
+    readonly authPhone?: string;
+    readonly genericDeniedMessage?: string;
+  }): void {
+    const { inv, uid, authEmail, authEmailVerified, authPhone, genericDeniedMessage } = params;
+    const invIsTargeted =
+      inv.isTargeted ||
+      inv.inviteKind === "targeted" ||
+      Boolean(inv.inviteeUid) ||
+      Boolean(inv.inviteeEmail) ||
+      Boolean(inv.intendedRecipientHash);
+
+    if (!invIsTargeted) {
       return;
     }
-    await this.store.setRateLimit(uid, {
-      windowStartMs: current.windowStartMs,
-      failedCount: current.failedCount + 1,
-      updatedAtMs: nowMs
-    });
+
+    if (inv.inviteeUid && inv.inviteeUid.trim().length > 0) {
+      if (uid !== inv.inviteeUid.trim()) {
+        throw new FamilyInviteError(
+          "PERMISSION_DENIED",
+          genericDeniedMessage ?? "Mã mời đích danh này chỉ dành cho đúng tài khoản được mời."
+        );
+      }
+      return;
+    }
+
+    if (inv.inviteeEmail && inv.inviteeEmail.trim().length > 0) {
+      if (authEmailVerified !== true) {
+        throw new FamilyInviteError(
+          "PERMISSION_DENIED",
+          genericDeniedMessage ?? "Cần xác minh email trước khi tham gia nhóm"
+        );
+      }
+      const normalizedTokenEmail = (authEmail ?? "").trim().toLowerCase();
+      if (!normalizedTokenEmail || normalizedTokenEmail !== inv.inviteeEmail.trim().toLowerCase()) {
+        throw new FamilyInviteError(
+          "PERMISSION_DENIED",
+          genericDeniedMessage ?? "Mã mời đích danh này chỉ dành cho đúng email đã xác minh được mời."
+        );
+      }
+      return;
+    }
+
+    if (inv.intendedRecipientHash && inv.intendedRecipientHash.trim().length > 0) {
+      const targetHash = inv.intendedRecipientHash.trim().toLowerCase();
+      const verifiedEmail = authEmailVerified === true ? authEmail : undefined;
+      const verifiedCandidates = [verifiedEmail, authPhone, uid]
+        .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
+        .map(hashRecipientContact);
+      if (!verifiedCandidates.includes(targetHash)) {
+        const rawEmail = typeof authEmail === "string" ? authEmail.trim() : "";
+        if (
+          !genericDeniedMessage &&
+          authEmailVerified !== true &&
+          rawEmail.length > 0 &&
+          hashRecipientContact(rawEmail) === targetHash
+        ) {
+          throw new FamilyInviteError(
+            "PERMISSION_DENIED",
+            "Cần xác minh email trước khi tham gia nhóm"
+          );
+        }
+        throw new FamilyInviteError(
+          "PERMISSION_DENIED",
+          genericDeniedMessage ?? "Mã mời đích danh này chỉ dành cho đúng tài khoản đã xác minh được mời."
+        );
+      }
+      return;
+    }
+
+    throw new FamilyInviteError(
+      "PERMISSION_DENIED",
+      genericDeniedMessage ?? "Mã mời đích danh thiếu thông tin định danh người nhận hợp lệ."
+    );
   }
 
   async createFamilyInvite(params: {
@@ -583,6 +872,7 @@ export class FamilyInviteCoordinator {
     const familyId = params.familyId.trim();
     if (!uid) throw new FamilyInviteError("UNAUTHENTICATED", "Vui lòng đăng nhập.");
     if (!familyId) throw new FamilyInviteError("INVALID_ARGUMENT", "Thiếu mã nhóm.");
+    await this.assertNotFrozenForDeletion(uid);
 
     const cleanInviteeName = params.inviteeName?.trim();
     const cleanContact = params.inviteeContact?.trim();
@@ -624,6 +914,7 @@ export class FamilyInviteCoordinator {
     const publicInviteeName = sanitizePublicInviteeName(cleanInviteeName);
 
     return this.store.runTransaction(async (tx) => {
+      await this.assertNotFrozenForDeletion(uid, tx);
       const fam = await tx.getFamily(familyId);
       if (!fam) {
         throw new FamilyInviteError("NOT_FOUND", "Không tìm thấy không gian nhóm.");
@@ -711,6 +1002,10 @@ export class FamilyInviteCoordinator {
   async previewFamilyInvite(params: {
     actorUserId: string;
     inviteCode: string;
+    authEmail?: string;
+    authEmailVerified?: boolean;
+    authPhone?: string;
+    authPhoneNumber?: string;
   }): Promise<{
     ok: true;
     inviteCode: string;
@@ -728,49 +1023,82 @@ export class FamilyInviteCoordinator {
   }> {
     const uid = params.actorUserId.trim();
     if (!uid) throw new FamilyInviteError("UNAUTHENTICATED", "Vui lòng đăng nhập.");
+    await this.assertNotFrozenForDeletion(uid);
 
     const nowMs = this.nowProvider();
-    await this.ensureWithinRateLimit(uid, nowMs);
+    const reservation = await this.store.checkAndReserveRateLimit(
+      uid,
+      nowMs,
+      RATE_LIMIT_MAX_ATTEMPTS,
+      RATE_LIMIT_WINDOW_MS
+    );
 
-    const cleanCode = extractInviteCode(params.inviteCode);
-    if (cleanCode.length < 4) {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("INVALID_ARGUMENT", "Mã mời không đúng định dạng (ví dụ: FAM-8K2P9Q).");
-    }
+    let settled = false;
+    try {
+      const cleanCode = extractInviteCode(params.inviteCode);
+      if (cleanCode.length < 4) {
+        throw new FamilyInviteError("INVALID_ARGUMENT", "Mã mời không đúng định dạng (ví dụ: FAM-8K2P9Q).");
+      }
 
-    const inv = await this.store.getInviteReadOnly(cleanCode);
-    if (!inv) {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("NOT_FOUND", "Không tìm thấy lời mời khớp với mã này.");
-    }
-    if (inv.revoked || inv.status === "revoked") {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("FAILED_PRECONDITION", "Lời mời này đã bị quản trị viên thu hồi.");
-    }
-    if (inv.expiresAtMs <= nowMs || inv.status === "expired") {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("FAILED_PRECONDITION", "Mã mời này đã hết hạn sử dụng.");
-    }
-    if (inv.usedCount >= inv.maxUses || inv.status === "consumed") {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("FAILED_PRECONDITION", "Mã mời này đã hết lượt sử dụng.");
-    }
+      const inv = await this.store.getInviteReadOnly(cleanCode);
+      if (!inv) {
+        throw new FamilyInviteError("NOT_FOUND", "Không tìm thấy lời mời khớp với mã này.");
+      }
+      if (inv.revoked || inv.status === "revoked") {
+        throw new FamilyInviteError("FAILED_PRECONDITION", "Lời mời này đã bị quản trị viên thu hồi.");
+      }
+      if (inv.expiresAtMs <= nowMs || inv.status === "expired") {
+        throw new FamilyInviteError("FAILED_PRECONDITION", "Mã mời này đã hết hạn sử dụng.");
+      }
+      if (inv.usedCount >= inv.maxUses || inv.status === "consumed") {
+        throw new FamilyInviteError("FAILED_PRECONDITION", "Mã mời này đã hết lượt sử dụng.");
+      }
 
-    return {
-      ok: true,
-      inviteCode: inv.inviteCode,
-      familyId: inv.familyId,
-      familyName: inv.familyName,
-      spaceType: inv.spaceType,
-      inviteKind: inv.inviteKind,
-      isTargeted: inv.isTargeted,
-      invitedByName: inv.invitedByName,
-      ...(inv.inviteeName ? { inviteeName: inv.inviteeName } : {}),
-      maxUses: inv.maxUses,
-      usedCount: inv.usedCount,
-      expiresAtMs: inv.expiresAtMs,
-      status: inv.status
-    };
+      this.assertTargetedInviteRecipientAuthorized({
+        inv,
+        uid,
+        authEmail: params.authEmail,
+        authEmailVerified: params.authEmailVerified,
+        authPhone: params.authPhone ?? params.authPhoneNumber,
+        genericDeniedMessage: "Bạn không có quyền xem thông tin mã mời này."
+      });
+
+      await this.store.releaseRateLimitReservation(uid, reservation.windowStartMs, nowMs);
+      settled = true;
+
+      return {
+        ok: true,
+        inviteCode: inv.inviteCode,
+        familyId: inv.familyId,
+        familyName: inv.familyName,
+        spaceType: inv.spaceType,
+        inviteKind: inv.inviteKind,
+        isTargeted: inv.isTargeted,
+        invitedByName: inv.invitedByName,
+        ...(inv.inviteeName ? { inviteeName: inv.inviteeName } : {}),
+        maxUses: inv.maxUses,
+        usedCount: inv.usedCount,
+        expiresAtMs: inv.expiresAtMs,
+        status: inv.status
+      };
+    } catch (err) {
+      if (err instanceof FamilyInviteError && !err.message.startsWith("ACCOUNT_DELETION_IN_PROGRESS")) {
+        await this.store.incrementRateLimitAtomic(
+          uid,
+          nowMs,
+          RATE_LIMIT_WINDOW_MS,
+          reservation.windowStartMs
+        );
+        settled = true;
+      }
+      throw err;
+    } finally {
+      if (!settled) {
+        await this.store
+          .releaseRateLimitReservation(uid, reservation.windowStartMs, nowMs)
+          .catch(() => undefined);
+      }
+    }
   }
 
   async joinFamilyByInvite(params: {
@@ -792,20 +1120,27 @@ export class FamilyInviteCoordinator {
   }> {
     const uid = params.actorUserId.trim();
     if (!uid) throw new FamilyInviteError("UNAUTHENTICATED", "Vui lòng đăng nhập.");
+    await this.assertNotFrozenForDeletion(uid);
 
     const nowMs = this.nowProvider();
-    await this.ensureWithinRateLimit(uid, nowMs);
+    const reservation = await this.store.checkAndReserveRateLimit(
+      uid,
+      nowMs,
+      RATE_LIMIT_MAX_ATTEMPTS,
+      RATE_LIMIT_WINDOW_MS
+    );
 
-    const cleanCode = extractInviteCode(params.inviteCode);
-    if (cleanCode.length < 4) {
-      await this.recordFailedAttempt(uid, nowMs);
-      throw new FamilyInviteError("INVALID_ARGUMENT", "Mã mời không hợp lệ.");
-    }
-
-    const cleanUserName = params.userName.trim() || "Thành viên";
-
+    let settled = false;
     try {
-      return await this.store.runTransaction(async (tx) => {
+      const cleanCode = extractInviteCode(params.inviteCode);
+      if (cleanCode.length < 4) {
+        throw new FamilyInviteError("INVALID_ARGUMENT", "Mã mời không hợp lệ.");
+      }
+
+      const cleanUserName = params.userName.trim() || "Thành viên";
+
+      const res = await this.store.runTransaction(async (tx) => {
+        await this.assertNotFrozenForDeletion(uid, tx);
         const inv = await tx.getInvite(cleanCode);
         if (!inv) {
           throw new FamilyInviteError("NOT_FOUND", "Mã mời gia đình không tồn tại.");
@@ -820,65 +1155,13 @@ export class FamilyInviteCoordinator {
           throw new FamilyInviteError("FAILED_PRECONDITION", "Mã mời này đã được sử dụng hết lượt.");
         }
 
-        const invIsTargeted =
-          inv.isTargeted ||
-          inv.inviteKind === "targeted" ||
-          Boolean(inv.inviteeUid) ||
-          Boolean(inv.inviteeEmail) ||
-          Boolean(inv.intendedRecipientHash);
-
-        if (invIsTargeted) {
-          if (inv.inviteeUid && inv.inviteeUid.trim().length > 0) {
-            if (uid !== inv.inviteeUid.trim()) {
-              throw new FamilyInviteError(
-                "PERMISSION_DENIED",
-                "Mã mời đích danh này chỉ dành cho đúng tài khoản được mời."
-              );
-            }
-          } else if (inv.inviteeEmail && inv.inviteeEmail.trim().length > 0) {
-            if (params.authEmailVerified !== true) {
-              throw new FamilyInviteError(
-                "PERMISSION_DENIED",
-                "Cần xác minh email trước khi tham gia nhóm"
-              );
-            }
-            const normalizedTokenEmail = (params.authEmail ?? "").trim().toLowerCase();
-            if (!normalizedTokenEmail || normalizedTokenEmail !== inv.inviteeEmail.trim().toLowerCase()) {
-              throw new FamilyInviteError(
-                "PERMISSION_DENIED",
-                "Mã mời đích danh này chỉ dành cho đúng email đã xác minh được mời."
-              );
-            }
-          } else if (inv.intendedRecipientHash && inv.intendedRecipientHash.trim().length > 0) {
-            const targetHash = inv.intendedRecipientHash.trim().toLowerCase();
-            const verifiedEmail = params.authEmailVerified === true ? params.authEmail : undefined;
-            const verifiedCandidates = [verifiedEmail, params.authPhoneNumber, uid]
-              .filter((v): v is string => typeof v === "string" && v.trim().length > 0)
-              .map(hashRecipientContact);
-            if (!verifiedCandidates.includes(targetHash)) {
-              const rawEmail = typeof params.authEmail === "string" ? params.authEmail.trim() : "";
-              if (
-                params.authEmailVerified !== true &&
-                rawEmail.length > 0 &&
-                hashRecipientContact(rawEmail) === targetHash
-              ) {
-                throw new FamilyInviteError(
-                  "PERMISSION_DENIED",
-                  "Cần xác minh email trước khi tham gia nhóm"
-                );
-              }
-              throw new FamilyInviteError(
-                "PERMISSION_DENIED",
-                "Mã mời đích danh này chỉ dành cho đúng tài khoản đã xác minh được mời."
-              );
-            }
-          } else {
-            throw new FamilyInviteError(
-              "PERMISSION_DENIED",
-              "Mã mời đích danh thiếu thông tin định danh người nhận hợp lệ."
-            );
-          }
-        }
+        this.assertTargetedInviteRecipientAuthorized({
+          inv,
+          uid,
+          authEmail: params.authEmail,
+          authEmailVerified: params.authEmailVerified,
+          authPhone: params.authPhoneNumber
+        });
 
         const fam = await tx.getFamily(inv.familyId);
         if (!fam) {
@@ -893,9 +1176,10 @@ export class FamilyInviteCoordinator {
 
         if (fam.memberIds.includes(uid)) {
           const existingRole = fam.memberRoles[uid];
-          const role = existingRole === "owner" || existingRole === "admin" ? existingRole : "member";
+          const role: "member" | "admin" | "owner" =
+            existingRole === "owner" || existingRole === "admin" ? existingRole : "member";
           return {
-            ok: true,
+            ok: true as const,
             alreadyMember: true,
             familyId: fam.id,
             familyName: fam.name,
@@ -927,21 +1211,37 @@ export class FamilyInviteCoordinator {
         await tx.updateUserActiveFamily(uid, fam.id, nowMs);
 
         return {
-          ok: true,
+          ok: true as const,
           alreadyMember: false,
           familyId: fam.id,
           familyName: fam.name,
           spaceType: fam.spaceType,
-          role: "member",
+          role: "member" as const,
           inviteCode: cleanCode,
           remainingUses: Math.max(0, inv.maxUses - nextUsed)
         };
       });
+
+      await this.store.releaseRateLimitReservation(uid, reservation.windowStartMs, nowMs);
+      settled = true;
+      return res;
     } catch (err) {
-      if (err instanceof FamilyInviteError) {
-        await this.recordFailedAttempt(uid, nowMs);
+      if (err instanceof FamilyInviteError && !err.message.startsWith("ACCOUNT_DELETION_IN_PROGRESS")) {
+        await this.store.incrementRateLimitAtomic(
+          uid,
+          nowMs,
+          RATE_LIMIT_WINDOW_MS,
+          reservation.windowStartMs
+        );
+        settled = true;
       }
       throw err;
+    } finally {
+      if (!settled) {
+        await this.store
+          .releaseRateLimitReservation(uid, reservation.windowStartMs, nowMs)
+          .catch(() => undefined);
+      }
     }
   }
 
@@ -957,9 +1257,11 @@ export class FamilyInviteCoordinator {
     if (!familyId || cleanCode.length < 4) {
       throw new FamilyInviteError("INVALID_ARGUMENT", "Thiếu familyId hoặc inviteCode hợp lệ.");
     }
+    await this.assertNotFrozenForDeletion(uid);
 
     const nowMs = this.nowProvider();
     return this.store.runTransaction(async (tx) => {
+      await this.assertNotFrozenForDeletion(uid, tx);
       const fam = await tx.getFamily(familyId);
       if (!fam) {
         throw new FamilyInviteError("NOT_FOUND", "Không tìm thấy nhóm.");

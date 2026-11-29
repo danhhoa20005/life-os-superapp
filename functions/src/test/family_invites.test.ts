@@ -1,5 +1,8 @@
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import * as admin from "firebase-admin";
+import { Timestamp } from "firebase-admin/firestore";
+import { runAccountDeletion, verifySharedReferencesClean } from "../accountDeletion";
 import {
   FamilyInviteCoordinator,
   FamilyInviteError,
@@ -61,10 +64,27 @@ describe("Family Invites Cloud Functions — FIX-002 & FIX-003 (3 Modes, Race Co
     assert.equal("inviteeContact" in internalPending, false);
     assert.equal(internalPending.inviteeContactMasked, "*******3456");
 
-    // Preview returns minimal safe payload without intendedRecipientHash or family memberIds
+    // Preview rejects outsider on targeted invite WITHOUT leaking familyName/invitedByName/inviteeName
+    await assert.rejects(
+      () =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "uid_intruder",
+          inviteCode: `Mời bạn tham gia: ${created.inviteCode.toLowerCase()}`,
+          authPhone: "0911111111"
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "PERMISSION_DENIED" &&
+        !err.message.includes("Tổ ấm Minh & Lan") &&
+        !err.message.includes("Minh") &&
+        !err.message.includes("Trần Lan")
+    );
+
+    // Authorized targeted recipient (matching normalized VN phone) CAN preview minimal safe payload
     const preview = await coordinator.previewFamilyInvite({
       actorUserId: "uid_lan",
-      inviteCode: `Mời bạn tham gia: ${created.inviteCode.toLowerCase()}`
+      inviteCode: `Mời bạn tham gia: ${created.inviteCode.toLowerCase()}`,
+      authPhone: "0909 123 456"
     });
     assert.equal(preview.familyName, "Tổ ấm Minh & Lan");
     assert.equal(preview.isTargeted, true);
@@ -426,5 +446,431 @@ describe("Family Invites Cloud Functions — FIX-002 & FIX-003 (3 Modes, Race Co
       inviteCode: openInv.inviteCode
     });
     assert.equal(openJoin.ok, true);
+  });
+
+  it("5. FAM-002 — Enforces targeted recipient policy on previewFamilyInvite without leaking group metadata and charges rate limit", async () => {
+    const nowMs = Date.parse("2026-11-28T10:00:00Z");
+    const { store, coordinator } = seedStore(nowMs);
+
+    const hashEmailInv = await coordinator.createFamilyInvite({
+      actorUserId: "owner_1",
+      familyId: "fam_1",
+      invitedByName: "Minh Chủ Nhóm",
+      inviteKind: "targeted",
+      inviteeName: "Bích Ngọc",
+      inviteeContact: "ngoc@lifeos.vn"
+    });
+    const uidInv = await coordinator.createFamilyInvite({
+      actorUserId: "owner_1",
+      familyId: "fam_1",
+      invitedByName: "Minh Chủ Nhóm",
+      inviteKind: "targeted",
+      inviteeName: "Tuấn UID",
+      inviteeUid: "u_tuan_target"
+    });
+
+    // Outsider with no matching claim -> PERMISSION_DENIED, no metadata leak, rate-limit incremented
+    await assert.rejects(
+      () =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "u_outsider_preview",
+          inviteCode: hashEmailInv.inviteCode,
+          authEmail: "other@lifeos.vn",
+          authEmailVerified: true
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "PERMISSION_DENIED" &&
+        !err.message.includes("Tổ ấm Minh & Lan") &&
+        !err.message.includes("Minh Chủ Nhóm") &&
+        !err.message.includes("Bích Ngọc")
+    );
+    assert.equal((await store.getRateLimit("u_outsider_preview"))?.failedCount, 1);
+
+    // Matching email WITHOUT email_verified === true -> PERMISSION_DENIED, no metadata leak, rate-limit incremented
+    await assert.rejects(
+      () =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "u_ngoc_unverified",
+          inviteCode: hashEmailInv.inviteCode,
+          authEmail: "ngoc@lifeos.vn",
+          authEmailVerified: false
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "PERMISSION_DENIED" &&
+        !err.message.includes("Tổ ấm Minh & Lan") &&
+        !err.message.includes("Minh Chủ Nhóm") &&
+        !err.message.includes("Bích Ngọc")
+    );
+    assert.equal((await store.getRateLimit("u_ngoc_unverified"))?.failedCount, 1);
+
+    // Matching verified email -> succeeds and releases reservation without incrementing failedCount
+    const verifiedPreview = await coordinator.previewFamilyInvite({
+      actorUserId: "u_ngoc_verified",
+      inviteCode: hashEmailInv.inviteCode,
+      authEmail: "Ngoc@LifeOS.vn",
+      authEmailVerified: true
+    });
+    assert.equal(verifiedPreview.familyName, "Tổ ấm Minh & Lan");
+    assert.equal(verifiedPreview.inviteeName, "Bích Ngọc");
+    assert.equal((await store.getRateLimit("u_ngoc_verified"))?.failedCount ?? 0, 0);
+    assert.equal((await store.getRateLimit("u_ngoc_verified"))?.reservedCount ?? 0, 0);
+
+    // UID-targeted invite rejects wrong UID on preview and allows matching UID
+    await assert.rejects(
+      () =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "u_wrong_uid",
+          inviteCode: uidInv.inviteCode
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "PERMISSION_DENIED" &&
+        !err.message.includes("Tổ ấm Minh & Lan") &&
+        !err.message.includes("Tuấn UID")
+    );
+    const uidPreview = await coordinator.previewFamilyInvite({
+      actorUserId: "u_tuan_target",
+      inviteCode: uidInv.inviteCode
+    });
+    assert.equal(uidPreview.familyName, "Tổ ấm Minh & Lan");
+  });
+
+  it("6. FAM-003 — Enforces atomic rate limit across concurrent previewFamilyInvite & joinFamilyByInvite bursts (zero lost updates)", async () => {
+    const nowMs = Date.parse("2026-11-28T11:00:00Z");
+    const { store, coordinator } = seedStore(nowMs);
+
+    // 20 concurrent invalid previewFamilyInvite calls: strictly 10 reach lookup (NOT_FOUND), 10 rejected upfront (RESOURCE_EXHAUSTED)
+    const previewBurst = await Promise.allSettled(
+      Array.from({ length: 20 }, (_, i) =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "u_burst_preview",
+          inviteCode: `FAM-BRST${String(i).padStart(2, "0")}`
+        })
+      )
+    );
+    const previewNotFound = previewBurst.filter(
+      (r) => r.status === "rejected" && r.reason instanceof FamilyInviteError && r.reason.code === "NOT_FOUND"
+    );
+    const previewExhausted = previewBurst.filter(
+      (r) =>
+        r.status === "rejected" &&
+        r.reason instanceof FamilyInviteError &&
+        r.reason.code === "RESOURCE_EXHAUSTED"
+    );
+    assert.equal(previewNotFound.length, 10);
+    assert.equal(previewExhausted.length, 10);
+    const rlPreview = await store.getRateLimit("u_burst_preview");
+    assert.equal(rlPreview?.failedCount, 10);
+    assert.equal(rlPreview?.reservedCount ?? 0, 0);
+
+    // 15 concurrent invalid joinFamilyByInvite calls: strictly 10 fail at lookup, 5 blocked with RESOURCE_EXHAUSTED
+    const joinBurst = await Promise.allSettled(
+      Array.from({ length: 15 }, (_, i) =>
+        coordinator.joinFamilyByInvite({
+          actorUserId: "u_burst_join",
+          userName: "Attacker",
+          inviteCode: `FAM-JOIN${String(i).padStart(2, "0")}`
+        })
+      )
+    );
+    const joinNotFound = joinBurst.filter(
+      (r) => r.status === "rejected" && r.reason instanceof FamilyInviteError && r.reason.code === "NOT_FOUND"
+    );
+    const joinExhausted = joinBurst.filter(
+      (r) =>
+        r.status === "rejected" &&
+        r.reason instanceof FamilyInviteError &&
+        r.reason.code === "RESOURCE_EXHAUSTED"
+    );
+    assert.equal(joinNotFound.length, 10);
+    assert.equal(joinExhausted.length, 5);
+    const rlJoin = await store.getRateLimit("u_burst_join");
+    assert.equal(rlJoin?.failedCount, 10);
+    assert.equal(rlJoin?.reservedCount ?? 0, 0);
+  });
+
+  it("7. FAM-004 — Blocks create/preview/join/revoke when account_deletion_tombstones/{uid} exists (Admin SDK freeze)", async () => {
+    const nowMs = Date.parse("2026-11-28T12:00:00Z");
+    const { store, coordinator } = seedStore(nowMs);
+
+    const activeInv = await coordinator.createFamilyInvite({
+      actorUserId: "owner_1",
+      familyId: "fam_1",
+      inviteKind: "reusableGroup",
+      maxUses: 5
+    });
+
+    // Freeze owner_1 and u_frozen_joiner via deletion tombstones
+    store.accountDeletionTombstones.set("owner_1", { uid: "owner_1", status: "deleting" });
+    store.accountDeletionTombstones.set("u_frozen_joiner", { uid: "u_frozen_joiner", status: "deleting" });
+
+    // Frozen owner CANNOT create or revoke invites
+    await assert.rejects(
+      () =>
+        coordinator.createFamilyInvite({
+          actorUserId: "owner_1",
+          familyId: "fam_1",
+          inviteKind: "oneTime"
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "FAILED_PRECONDITION" &&
+        err.message.includes("ACCOUNT_DELETION_IN_PROGRESS")
+    );
+    await assert.rejects(
+      () =>
+        coordinator.revokeFamilyInvite({
+          actorUserId: "owner_1",
+          familyId: "fam_1",
+          inviteCode: activeInv.inviteCode
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "FAILED_PRECONDITION" &&
+        err.message.includes("ACCOUNT_DELETION_IN_PROGRESS")
+    );
+    assert.equal(store.invites.get(activeInv.inviteCode)?.revoked, false);
+
+    // Frozen joiner CANNOT preview or join active invite, and does NOT mutate rateLimits
+    await assert.rejects(
+      () =>
+        coordinator.previewFamilyInvite({
+          actorUserId: "u_frozen_joiner",
+          inviteCode: activeInv.inviteCode
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "FAILED_PRECONDITION" &&
+        err.message.includes("ACCOUNT_DELETION_IN_PROGRESS")
+    );
+    await assert.rejects(
+      () =>
+        coordinator.joinFamilyByInvite({
+          actorUserId: "u_frozen_joiner",
+          userName: "Frozen User",
+          inviteCode: activeInv.inviteCode
+        }),
+      (err: unknown) =>
+        err instanceof FamilyInviteError &&
+        err.code === "FAILED_PRECONDITION" &&
+        err.message.includes("ACCOUNT_DELETION_IN_PROGRESS")
+    );
+    assert.equal(store.invites.get(activeInv.inviteCode)?.usedCount, 0);
+    assert.equal(store.families.get("fam_1")?.memberIds.includes("u_frozen_joiner"), false);
+    assert.equal(await store.getRateLimit("u_frozen_joiner"), null);
+  });
+
+  it("8. FAM-004 — Multi-member account deletion purges departing user's pendingInvites, family_invites & availability and verifies clean", async () => {
+    const docs = new Map<string, Record<string, unknown>>();
+    const cloneVal = <T>(v: T): T => {
+      if (v === null || v === undefined) return v;
+      if (v instanceof Timestamp) return Timestamp.fromMillis(v.toMillis()) as unknown as T;
+      if (Array.isArray(v)) return v.map((i) => cloneVal(i)) as unknown as T;
+      if (typeof v === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [k, val] of Object.entries(v as Record<string, unknown>)) out[k] = cloneVal(val);
+        return out as T;
+      }
+      return v;
+    };
+    const isSentinel = (v: unknown, name: string) => {
+      if (!v || typeof v !== "object") return false;
+      const ctor = (v as { constructor?: { name?: string } }).constructor?.name ?? "";
+      const method = (v as { methodName?: string }).methodName ?? "";
+      return ctor.toLowerCase().includes(name.toLowerCase()) || method.toLowerCase().includes(name.toLowerCase());
+    };
+    const applyPatch = (base: Record<string, unknown>, patch: Record<string, unknown>) => {
+      const next = cloneVal(base);
+      for (const [rawKey, rawVal] of Object.entries(patch)) {
+        const parts = rawKey.split(".");
+        let cursor: Record<string, unknown> = next;
+        for (let i = 0; i < parts.length - 1; i++) {
+          const p = parts[i];
+          if (!cursor[p] || typeof cursor[p] !== "object" || Array.isArray(cursor[p])) cursor[p] = {};
+          cursor = cursor[p] as Record<string, unknown>;
+        }
+        const leaf = parts[parts.length - 1];
+        if (isSentinel(rawVal, "delete")) {
+          delete cursor[leaf];
+        } else if (isSentinel(rawVal, "arrayRemove")) {
+          const els = ((rawVal as { elements?: unknown[] }).elements ?? []) as unknown[];
+          const cur = Array.isArray(cursor[leaf]) ? (cursor[leaf] as unknown[]) : [];
+          cursor[leaf] = cur.filter((item) => !els.includes(item));
+        } else {
+          cursor[leaf] = cloneVal(rawVal);
+        }
+      }
+      return next;
+    };
+    const makeDocRef = (path: string) => ({
+      path,
+      id: path.split("/").pop()!,
+      collection: (sub: string) => makeColRef(`${path}/${sub}`),
+      listCollections: async () => {
+        const prefix = `${path}/`;
+        const names = new Set<string>();
+        for (const k of docs.keys()) {
+          if (!k.startsWith(prefix)) continue;
+          const rest = k.slice(prefix.length);
+          const idx = rest.indexOf("/");
+          if (idx > 0) names.add(rest.slice(0, idx));
+        }
+        return Array.from(names).map((n) => makeColRef(`${path}/${n}`));
+      },
+      get: async () => {
+        const raw = docs.get(path);
+        return { id: path.split("/").pop()!, ref: makeDocRef(path), exists: raw !== undefined, data: () => (raw ? cloneVal(raw) : undefined) };
+      },
+      set: async (data: Record<string, unknown>, opts?: { merge?: boolean }) => {
+        const ex = docs.get(path);
+        docs.set(path, opts?.merge && ex ? { ...cloneVal(ex), ...cloneVal(data) } : cloneVal(data));
+      },
+      update: async (patch: Record<string, unknown>) => {
+        const ex = docs.get(path);
+        if (!ex) throw new Error(`NOT_FOUND: ${path}`);
+        docs.set(path, applyPatch(ex, patch));
+      },
+      delete: async () => {
+        docs.delete(path);
+      }
+    });
+    const makeQuery = (colPath: string, filters: Array<{ f: string; op: string; v: unknown }> = [], lim?: number) => ({
+      where: (f: string, op: string, v: unknown) => makeQuery(colPath, [...filters, { f, op, v }], lim),
+      limit: (n: number) => makeQuery(colPath, filters, n),
+      get: async () => {
+        const prefix = `${colPath}/`;
+        const matched = [];
+        for (const [p, data] of docs.entries()) {
+          if (!p.startsWith(prefix)) continue;
+          const rest = p.slice(prefix.length);
+          if (rest.includes("/")) continue;
+          const ok = filters.every(({ f, op, v }) => {
+            const val = data[f];
+            if (op === "==") return val === v;
+            if (op === "<=") return typeof val === "number" && typeof v === "number" && val <= v;
+            if (op === "array-contains") return Array.isArray(val) && val.includes(v);
+            return false;
+          });
+          if (ok) {
+            matched.push({ id: rest, ref: makeDocRef(p), exists: true, data: () => cloneVal(data) });
+          }
+        }
+        const sliced = lim !== undefined ? matched.slice(0, lim) : matched;
+        return { docs: sliced, empty: sliced.length === 0, size: sliced.length };
+      }
+    });
+    const makeColRef = (colPath: string) => ({
+      ...makeQuery(colPath),
+      doc: (id: string) => makeDocRef(`${colPath}/${id}`)
+    });
+    const miniDb = {
+      collection: (colPath: string) => makeColRef(colPath),
+      doc: (p: string) => makeDocRef(p),
+      batch: () => {
+        const ops: Array<() => void> = [];
+        return {
+          delete: (ref: { path: string }) => ops.push(() => docs.delete(ref.path)),
+          commit: async () => {
+            for (const op of ops) op();
+          }
+        };
+      },
+      recursiveDelete: async (ref: { path: string }) => {
+        docs.delete(ref.path);
+        const prefix = `${ref.path}/`;
+        for (const k of Array.from(docs.keys())) {
+          if (k.startsWith(prefix)) docs.delete(k);
+        }
+      },
+      runTransaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+        const ops: Array<() => void> = [];
+        const tx = {
+          get: async (target: { get: () => Promise<unknown> }) => target.get(),
+          set: (ref: { path: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) =>
+            ops.push(() => {
+              const ex = docs.get(ref.path);
+              docs.set(ref.path, opts?.merge && ex ? { ...cloneVal(ex), ...cloneVal(data) } : cloneVal(data));
+            }),
+          update: (ref: { path: string }, patch: Record<string, unknown>) =>
+            ops.push(() => {
+              const ex = docs.get(ref.path);
+              if (!ex) throw new Error(`NOT_FOUND: ${ref.path}`);
+              docs.set(ref.path, applyPatch(ex, patch));
+            }),
+          delete: (ref: { path: string }) => ops.push(() => docs.delete(ref.path))
+        };
+        const out = await fn(tx);
+        for (const op of ops) op();
+        return out;
+      }
+    } as unknown as admin.firestore.Firestore;
+
+    const uid = "u_depart_admin";
+    const ownerUid = "u_keep_owner";
+    const famId = "fam_multi_cleanup";
+    const nowMs = Date.parse("2026-11-28T13:00:00Z");
+
+    await miniDb.collection("users").doc(uid).set({ id: uid, fullName: "Departing Admin" });
+    await miniDb.collection("families").doc(famId).set({
+      id: famId,
+      createdBy: ownerUid,
+      memberIds: [ownerUid, uid],
+      memberRoles: { [ownerUid]: "owner", [uid]: "admin" },
+      memberNames: { [ownerUid]: "Owner", [uid]: "Departing Admin" },
+      pendingInvites: {
+        "FAM-DEPART1": { inviteCode: "FAM-DEPART1", createdBy: uid, invitedByUserId: uid },
+        "FAM-OWNERKEEP": { inviteCode: "FAM-OWNERKEEP", createdBy: ownerUid, invitedByUserId: ownerUid }
+      }
+    });
+    await miniDb.collection("families").doc(famId).collection("availability").doc("av_depart").set({ ownerId: uid });
+    await miniDb.collection("families").doc(famId).collection("availability").doc("av_owner").set({ ownerId: ownerUid });
+    await miniDb.collection("family_invites").doc("FAM-DEPART1").set({
+      inviteCode: "FAM-DEPART1",
+      familyId: famId,
+      createdBy: uid,
+      invitedByUserId: uid
+    });
+    await miniDb.collection("family_invites").doc("FAM-TARGET-DEL").set({
+      inviteCode: "FAM-TARGET-DEL",
+      familyId: famId,
+      createdBy: ownerUid,
+      invitedByUserId: ownerUid,
+      inviteeUid: uid
+    });
+    await miniDb.collection("family_invites").doc("FAM-OWNERKEEP").set({
+      inviteCode: "FAM-OWNERKEEP",
+      familyId: famId,
+      createdBy: ownerUid,
+      invitedByUserId: ownerUid
+    });
+
+    const delRes = await runAccountDeletion(miniDb, uid, { nowMs, requireAuthDeletion: false });
+    assert.equal(delRes.ok, true);
+    assert.equal(delRes.verifiedClean, true);
+
+    const famAfter = (await miniDb.collection("families").doc(famId).get()).data()!;
+    assert.deepEqual(famAfter.memberIds, [ownerUid]);
+    assert.equal((famAfter.memberRoles as Record<string, unknown>)[uid], undefined);
+    assert.equal((famAfter.pendingInvites as Record<string, unknown>)["FAM-DEPART1"], undefined);
+    assert.ok((famAfter.pendingInvites as Record<string, unknown>)["FAM-OWNERKEEP"]);
+    assert.equal((await miniDb.collection("families").doc(famId).collection("availability").doc("av_depart").get()).exists, false);
+    assert.equal((await miniDb.collection("families").doc(famId).collection("availability").doc("av_owner").get()).exists, true);
+    assert.equal((await miniDb.collection("family_invites").doc("FAM-DEPART1").get()).exists, false);
+    assert.equal((await miniDb.collection("family_invites").doc("FAM-TARGET-DEL").get()).exists, false);
+    assert.equal((await miniDb.collection("family_invites").doc("FAM-OWNERKEEP").get()).exists, true);
+
+    // verifySharedReferencesClean detects any leftover pendingInvites or family_invites for departing user
+    const targets = [{ familyId: famId, action: "remove_member" as const }];
+    assert.equal(await verifySharedReferencesClean(miniDb, uid, targets), true);
+    await miniDb.collection("families").doc(famId).update({
+      "pendingInvites.FAM-STRAGGLER": { inviteCode: "FAM-STRAGGLER", createdBy: uid }
+    });
+    assert.equal(await verifySharedReferencesClean(miniDb, uid, targets), false);
+    await miniDb.collection("families").doc(famId).update({
+      "pendingInvites.FAM-STRAGGLER": admin.firestore.FieldValue.delete()
+    });
+    assert.equal(await verifySharedReferencesClean(miniDb, uid, targets), true);
   });
 });

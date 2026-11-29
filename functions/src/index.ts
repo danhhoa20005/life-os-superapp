@@ -575,11 +575,19 @@ export const previewFamilyInvite = onCall(
     if (!uid) {
       throw new HttpsError("unauthenticated", "Vui lòng đăng nhập để kiểm tra mã mời.");
     }
+    await assertNotAccountDeletionFrozen(admin.firestore(), uid);
     const data = (request.data ?? {}) as Record<string, unknown>;
+    const token = (request.auth?.token ?? {}) as Record<string, unknown>;
+    const authEmailVerified = token.email_verified === true;
+    const authEmail = typeof token.email === "string" ? token.email : undefined;
+    const authPhone = typeof token.phone_number === "string" ? token.phone_number : undefined;
     try {
       const res = await createFamilyInviteCoordinator().previewFamilyInvite({
         actorUserId: uid,
-        inviteCode: String(data.inviteCode ?? "")
+        inviteCode: String(data.inviteCode ?? ""),
+        authEmail,
+        authEmailVerified,
+        authPhone
       });
       return res as {
         ok: true;
