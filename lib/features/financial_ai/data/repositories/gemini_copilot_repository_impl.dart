@@ -106,15 +106,30 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
     String? modelId,
   }) async {
     try {
+      final uidAtStart = _resolveUserId();
       final msg = await _remote.verifyConnection(
-        userId: _resolveUserId(),
+        userId: uidAtStart,
         candidateApiKey: candidateApiKey,
         modelId: modelId,
+        expectedUidProvider: _resolveUserId,
       );
+      if (_resolveUserId() != uidAtStart) {
+        return const Err(
+          ConflictFailure(
+            code: 'GEMINI_SESSION_STALE_OR_REVOKED',
+            message:
+                'Phiên tài khoản đã thay đổi trong lúc kiểm tra kết nối Gemini; kết quả vừa nhận đã bị hủy bỏ.',
+          ),
+        );
+      }
       return Success(msg);
     } on AppException catch (e) {
+      if (e.code == 'GEMINI_SESSION_STALE_OR_REVOKED') {
+        return Err(ConflictFailure(message: e.message, code: e.code));
+      }
       if (e.code == 'GEMINI_KEY_MISSING' ||
           e.code == 'GEMINI_STRICT_OFFLINE' ||
+          e.code == 'GEMINI_INVALID_MODEL' ||
           e.code.startsWith('GEMINI_HTTP_4')) {
         return Err(ValidationFailure(message: e.message, code: e.code));
       }
@@ -163,10 +178,13 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
               .toList(growable: false)
         : parsedOfflineDrafts;
 
-    final config = await _remote.readConfig(userId: _resolveUserId());
-    final consentGranted = await _remote.readCloudAiConsent(
-      userId: _resolveUserId(),
-    );
+    final uidAtStart = _resolveUserId();
+    final config = await _remote.readConfig(userId: uidAtStart);
+    final consentGranted =
+        config.cloudAiConsentGranted &&
+        config.consentVersion >=
+            GeminiRemoteDataSource.kCurrentCloudAiConsentVersion &&
+        await _remote.readCloudAiConsent(userId: uidAtStart);
     final gateDecision = SmartHybridGate.evaluate(
       rawInput: trimmed,
       localDrafts: rawOfflineDrafts,
@@ -176,15 +194,34 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
     if (!config.strictOfflineMode &&
         consentGranted &&
         gateDecision.shouldUseCloud &&
-        config.isReadyForCloud) {
+        config.isReadyForCloud &&
+        GeminiRemoteDataSource.isAllowedModelId(config.modelId)) {
+      final requestSnapshot = _remote.captureRequestSnapshot(
+        uid: uidAtStart,
+        config: config,
+        modelId: config.modelId,
+        redactionEnabled: config.maskSensitiveInfo,
+      );
       try {
         final cloudRes = await _remote.generateMultiDomainPlan(
-          userId: _resolveUserId(),
+          userId: uidAtStart,
           rawInput: trimmed,
           config: config,
           referenceNow: refNow,
           contextSnapshot: contextSnapshot,
+          expectedUidProvider: _resolveUserId,
         );
+        if (_resolveUserId() != uidAtStart ||
+            _remote.sessionGeneration != requestSnapshot.sessionGeneration) {
+          sw.stop();
+          return const Err(
+            ConflictFailure(
+              code: 'GEMINI_SESSION_STALE_OR_REVOKED',
+              message:
+                  'Phiên tài khoản hoặc đồng ý Gemini Cloud đã thay đổi trong lúc chờ phản hồi; kết quả cũ đã bị loại bỏ an toàn.',
+            ),
+          );
+        }
 
         // Preserve any non-financial offline drafts if cloud returned empty on an actionable command
         final resolvedDrafts = injectionDetected
@@ -208,6 +245,10 @@ class GeminiCopilotRepositoryImpl implements GeminiCopilotRepository {
           ),
         );
       } on AppException catch (e) {
+        if (e.code == 'GEMINI_SESSION_STALE_OR_REVOKED') {
+          sw.stop();
+          return Err(ConflictFailure(message: e.message, code: e.code));
+        }
         final enrichedOffline = await _enrichOfflineDrafts(rawOfflineDrafts);
         sw.stop();
         return Success(

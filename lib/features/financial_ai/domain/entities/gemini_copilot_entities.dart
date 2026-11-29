@@ -16,6 +16,12 @@ enum GeminiModelPreset {
       orElse: () => GeminiModelPreset.flash25,
     );
   }
+
+  static bool isAllowedModelId(String? id) {
+    if (id == null) return false;
+    final clean = id.trim();
+    return GeminiModelPreset.values.any((m) => m.modelId == clean);
+  }
 }
 
 class GeminiConnectionConfig extends Equatable {
@@ -26,6 +32,10 @@ class GeminiConnectionConfig extends Equatable {
   final bool maskSensitiveInfo;
   final bool strictOfflineMode;
   final DateTime? lastVerifiedAt;
+  final int consentVersion;
+  final bool cloudAiConsentGranted;
+  final bool requiresConsentReaffirmation;
+  final DateTime? consentUpdatedAtUtc;
 
   const GeminiConnectionConfig({
     this.enabled = false,
@@ -35,9 +45,17 @@ class GeminiConnectionConfig extends Equatable {
     this.maskSensitiveInfo = true,
     this.strictOfflineMode = false,
     this.lastVerifiedAt,
+    this.consentVersion = 0,
+    this.cloudAiConsentGranted = false,
+    this.requiresConsentReaffirmation = false,
+    this.consentUpdatedAtUtc,
   });
 
-  bool get isReadyForCloud => !strictOfflineMode && enabled && hasApiKey;
+  bool get isReadyForCloud =>
+      !strictOfflineMode &&
+      enabled &&
+      hasApiKey &&
+      !requiresConsentReaffirmation;
 
   GeminiConnectionConfig copyWith({
     bool? enabled,
@@ -48,6 +66,11 @@ class GeminiConnectionConfig extends Equatable {
     bool? strictOfflineMode,
     DateTime? lastVerifiedAt,
     bool clearVerifiedAt = false,
+    int? consentVersion,
+    bool? cloudAiConsentGranted,
+    bool? requiresConsentReaffirmation,
+    DateTime? consentUpdatedAtUtc,
+    bool clearConsentUpdatedAt = false,
   }) {
     return GeminiConnectionConfig(
       enabled: enabled ?? this.enabled,
@@ -59,6 +82,14 @@ class GeminiConnectionConfig extends Equatable {
       lastVerifiedAt: clearVerifiedAt
           ? null
           : (lastVerifiedAt ?? this.lastVerifiedAt),
+      consentVersion: consentVersion ?? this.consentVersion,
+      cloudAiConsentGranted:
+          cloudAiConsentGranted ?? this.cloudAiConsentGranted,
+      requiresConsentReaffirmation:
+          requiresConsentReaffirmation ?? this.requiresConsentReaffirmation,
+      consentUpdatedAtUtc: clearConsentUpdatedAt
+          ? null
+          : (consentUpdatedAtUtc ?? this.consentUpdatedAtUtc),
     );
   }
 
@@ -78,6 +109,10 @@ class GeminiConnectionConfig extends Equatable {
     maskSensitiveInfo,
     strictOfflineMode,
     lastVerifiedAt,
+    consentVersion,
+    cloudAiConsentGranted,
+    requiresConsentReaffirmation,
+    consentUpdatedAtUtc,
   ];
 }
 
