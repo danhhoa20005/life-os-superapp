@@ -318,10 +318,11 @@ class FcmBankingMessagingService {
     }
   }
 
-  /// Guards Soundbox TTS announcements (`BANK-08`):
+  /// Guards Soundbox TTS announcements (`BANK-08` / `PRIV-002`):
   /// NEVER speaks amounts if `activeUserId` is null/empty, session generation
-  /// mismatched, `targetUid` mismatched, device is locked, or `privacyMode == 'neutral'`
-  /// lacks verified foreground consent (or no positive verified amount is known).
+  /// mismatched, `targetUid` is null/empty/mismatched, device is locked, or
+  /// `privacyMode == 'neutral'` lacks verified foreground consent (or no positive
+  /// verified amount is known).
   Future<bool> maybeSpeakBankingPushAnnouncement({
     required IncomingBankingPushPayload payload,
     required int expectedSessionGeneration,
@@ -339,10 +340,7 @@ class FcmBankingMessagingService {
       return false;
     }
     final target = payload.targetUid?.trim();
-    if (payload.targetUid != null && target != activeUid) {
-      return false;
-    }
-    if (payload.isNeutralPrivacy && (target == null || target.isEmpty)) {
+    if (target == null || target.isEmpty || target != activeUid) {
       return false;
     }
     if (!voiceSoundboxEnabled || isDeviceLocked) {
@@ -400,15 +398,19 @@ class FcmBankingMessagingService {
     return 'dev_$digest';
   }
 
+  /// Fail-closed audience check (`PRIV-002`):
+  /// Financial/banking pushes MUST carry a non-empty `targetUid` that exactly
+  /// matches the active authenticated user ID (`expectedUserId`).
   static bool _isAudienceMatch(
     IncomingBankingPushPayload payload,
     String expectedUserId,
   ) {
+    final expected = expectedUserId.trim();
     final target = payload.targetUid?.trim();
-    if (target != null && target.isNotEmpty && target != expectedUserId) {
+    if (expected.isEmpty || target == null || target.isEmpty) {
       return false;
     }
-    return true;
+    return target == expected;
   }
 
   /// Registers FCM listeners and device token strictly scoped to `userId`.

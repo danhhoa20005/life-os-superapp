@@ -36,10 +36,17 @@ typedef CloudFunctionsInvoker =
 class NotificationsRemoteDataSource {
   static const String _pendingLocalDeletionPrefix =
       'lifeos_pending_local_deletion_v1__u_';
+  static const String _pendingCloudRevokePrefix =
+      'lifeos_pending_cloud_revoke_v1__u_';
+  static const int _maxConsentRevokeBatchWrites = 400;
 
   @visibleForTesting
   static String pendingLocalDeletionMarkerKey(String userId) =>
       '$_pendingLocalDeletionPrefix${userId.trim()}';
+
+  @visibleForTesting
+  static String pendingCloudRevokeMarkerKey(String userId) =>
+      '$_pendingCloudRevokePrefix${userId.trim()}';
 
   final FirebaseFirestore _firestore;
   final FirebaseAuth _firebaseAuth;
@@ -49,6 +56,8 @@ class NotificationsRemoteDataSource {
   final Future<void> Function(String userId)? _clearUserVaultOverride;
   final NativeSecureVaultBridge? _vaultOverride;
   final bool _allowLocalEmulatorlessFallbackForTest;
+  final Map<String, int> _consentVersions = <String, int>{};
+  final Set<String> _pendingCloudRevokeUsers = <String>{};
 
   NotificationsRemoteDataSource({
     required FirebaseFirestore firestore,
@@ -143,8 +152,30 @@ class NotificationsRemoteDataSource {
   Stream<Map<String, dynamic>> watchLiveNativeSignals() =>
       _bridge.watchIncomingBankNotifications();
 
-  Future<List<Map<String, dynamic>>> drainQueuedNativeSignals() =>
-      _bridge.drainQueuedBackgroundNotifications();
+  Future<List<Map<String, dynamic>>> drainQueuedNativeSignals({
+    String? userId,
+  }) {
+    final cleanUid = userId?.trim();
+    final authUid = _firebaseAuth.currentUser?.uid.trim();
+    final effectiveUid = (cleanUid != null && cleanUid.isNotEmpty)
+        ? cleanUid
+        : (authUid != null && authUid.isNotEmpty ? authUid : null);
+    return _bridge.drainQueuedBackgroundNotifications(ownerUid: effectiveUid);
+  }
+
+  @visibleForTesting
+  bool isPendingCloudRevoke(String userId) =>
+      _pendingCloudRevokeUsers.contains(userId.trim());
+
+  Future<bool> hasPendingCloudRevokeMarker(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return false;
+    if (_pendingCloudRevokeUsers.contains(cleanUid)) return true;
+    final marker = await _vault.readSecret(
+      pendingCloudRevokeMarkerKey(cleanUid),
+    );
+    return marker != null && marker.trim().isNotEmpty;
+  }
 
   DocumentReference<Map<String, dynamic>> _consentRef(String userId) =>
       _firestore
@@ -182,6 +213,10 @@ class NotificationsRemoteDataSource {
       _firestore.collection('users').doc(userId).collection('payment_orders');
 
   Stream<SourceConsentEntity> watchConsent(String userId) {
+    final cleanUid = userId.trim();
+    if (cleanUid.isNotEmpty && _bridge.activeOwnerUid != cleanUid) {
+      _bridge.beginSession(cleanUid);
+    }
     return _consentRef(userId).snapshots().map((snap) {
       final d = snap.data() ?? const <String, dynamic>{};
       final rawPkgs =
@@ -214,50 +249,186 @@ class NotificationsRemoteDataSource {
     final sanitizedPackages =
         BankNotificationParser.sanitizeAllowedBankPackages(allowedPackages);
     final now = DateTime.now();
-    final batch = _firestore.batch();
+    final cleanUid = userId.trim();
+    final nextConsentVersion = (_consentVersions[cleanUid] ?? 0) + 1;
+    _consentVersions[cleanUid] = nextConsentVersion;
+
     final effectivePackages = enabled ? sanitizedPackages : const <String>[];
     final effectiveAutoConfirm = enabled ? autoConfirmSignals : false;
     final effectiveSoundbox = enabled ? voiceSoundboxEnabled : false;
+
+    if (!enabled) {
+      // PRIV-004: Disable local listener & soundbox and clear native queue FIRST
+      // BEFORE touching Firestore so network/cloud failures never leave capture active.
+      if (cleanUid.isNotEmpty) {
+        _bridge.beginSession(cleanUid, consentVersion: nextConsentVersion);
+      }
+      await _bridge.syncConsentConfig(
+        enabled: false,
+        allowedPackages: const <String>[],
+        voiceSoundboxEnabled: false,
+        ownerUid: cleanUid,
+        consentVersion: nextConsentVersion,
+      );
+      final cleared = await _bridge.clearAllQueuedNotifications(
+        ownerUid: cleanUid,
+        consentVersion: nextConsentVersion,
+      );
+
+      _pendingCloudRevokeUsers.add(cleanUid);
+      await _vault.writeSecret(
+        key: pendingCloudRevokeMarkerKey(cleanUid),
+        value: jsonEncode(<String, Object?>{
+          'userId': cleanUid,
+          'consentVersion': nextConsentVersion,
+          'localQueueCleared': cleared,
+          'recordedAt': now.toIso8601String(),
+        }),
+      );
+
+      try {
+        await _commitRevokeConsentAndPaginatedCleanup(
+          userId: cleanUid,
+          sanitizedPackages: sanitizedPackages,
+          syncObservedBalance: syncObservedBalance,
+          consentVersion: nextConsentVersion,
+          now: now,
+        );
+        _pendingCloudRevokeUsers.remove(cleanUid);
+        await _vault.deleteSecret(pendingCloudRevokeMarkerKey(cleanUid));
+      } catch (e) {
+        if (e is AppException) rethrow;
+        final isTimeout =
+            e is TimeoutException ||
+            (e is FirebaseException && e.code == 'deadline-exceeded');
+        throw AppException(
+          code: isTimeout ? 'TIMEOUT_FAILURE' : 'NETWORK_FAILURE',
+          message:
+              'Đã khóa thu thập trên thiết bị, nhưng chưa đồng bộ thu hồi lên máy chủ. Vui lòng thử lại khi có mạng.',
+          retryable: true,
+        );
+      }
+      return;
+    }
+
+    final batch = _firestore.batch();
     batch.set(_consentRef(userId), {
       'sourceId': 'android_notification',
       'ownerId': userId,
-      'enabled': enabled,
+      'enabled': true,
       if (effectiveAutoConfirm != null)
         'autoConfirmSignals': effectiveAutoConfirm,
       if (effectiveSoundbox != null) 'voiceSoundboxEnabled': effectiveSoundbox,
       if (syncObservedBalance != null)
         'syncObservedBalance': syncObservedBalance,
       'allowedPackages': sanitizedPackages,
+      'consentVersion': nextConsentVersion,
       'updatedAt': Timestamp.fromDate(now),
     }, SetOptions(merge: true));
 
-    // When consent is revoked, immediately stop listener & reject unconfirmed provisional items
-    if (!enabled) {
-      final provSnap = await _firestore
-          .collection('users')
-          .doc(userId)
-          .collection('transactions')
-          .where('verification', isEqualTo: 'provisional')
-          .get();
-      for (final doc in provSnap.docs) {
-        if (doc.data()['sourceKind'] == 'androidNotification') {
-          batch.update(doc.reference, {
-            'verification': 'rejected',
-            'verificationStatus': 'REJECTED',
-            'updatedAt': Timestamp.fromDate(now),
-          });
-        }
-      }
-    }
-
     await batch.commit();
+    _pendingCloudRevokeUsers.remove(cleanUid);
+    await _vault.deleteSecret(pendingCloudRevokeMarkerKey(cleanUid));
+
+    if (cleanUid.isNotEmpty) {
+      _bridge.beginSession(cleanUid, consentVersion: nextConsentVersion);
+    }
     await _bridge.syncConsentConfig(
-      enabled: enabled,
+      enabled: true,
       allowedPackages: effectivePackages,
       voiceSoundboxEnabled: effectiveSoundbox,
+      ownerUid: cleanUid,
+      consentVersion: nextConsentVersion,
     );
-    if (!enabled) {
-      await _bridge.clearAllQueuedNotifications();
+  }
+
+  Future<void> _commitRevokeConsentAndPaginatedCleanup({
+    required String userId,
+    required List<String> sanitizedPackages,
+    required bool? syncObservedBalance,
+    required int consentVersion,
+    required DateTime now,
+  }) async {
+    final txCol = _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('transactions');
+    final pendingUpdates =
+        <
+          ({
+            DocumentReference<Map<String, dynamic>> ref,
+            Map<String, dynamic> data,
+          })
+        >[];
+    DocumentSnapshot<Map<String, dynamic>>? cursor;
+
+    while (true) {
+      var query = txCol
+          .where('verification', isEqualTo: 'provisional')
+          .orderBy(FieldPath.documentId);
+      if (cursor != null) {
+        query = query.startAfterDocument(cursor);
+      }
+      final pageSnap = await query.limit(_maxConsentRevokeBatchWrites).get();
+      if (pageSnap.docs.isEmpty) break;
+      for (final doc in pageSnap.docs) {
+        final data = doc.data();
+        if (data['sourceKind'] != 'androidNotification') continue;
+        if (data['ledgerApplied'] == true) {
+          // PRIV-004: Protect ledger balances by flagging ledger-applied rows for
+          // proper reversal instead of overwriting them directly to 'rejected'.
+          pendingUpdates.add((
+            ref: doc.reference,
+            data: <String, dynamic>{
+              'verification': 'needsReview',
+              'verificationStatus': 'NEEDS_REVIEW',
+              'reconciliationStatus': 'revocation_reversal_required',
+              'reversalRequired': true,
+              'updatedAt': Timestamp.fromDate(now),
+            },
+          ));
+        } else {
+          pendingUpdates.add((
+            ref: doc.reference,
+            data: <String, dynamic>{
+              'verification': 'rejected',
+              'verificationStatus': 'REJECTED',
+              'updatedAt': Timestamp.fromDate(now),
+            },
+          ));
+        }
+      }
+      if (pageSnap.docs.length < _maxConsentRevokeBatchWrites) break;
+      cursor = pageSnap.docs.last;
+    }
+
+    var currentBatch = _firestore.batch();
+    currentBatch.set(_consentRef(userId), {
+      'sourceId': 'android_notification',
+      'ownerId': userId,
+      'enabled': false,
+      'autoConfirmSignals': false,
+      'voiceSoundboxEnabled': false,
+      if (syncObservedBalance != null)
+        'syncObservedBalance': syncObservedBalance,
+      'allowedPackages': sanitizedPackages,
+      'consentVersion': consentVersion,
+      'updatedAt': Timestamp.fromDate(now),
+    }, SetOptions(merge: true));
+    var opsInBatch = 1;
+
+    for (final upd in pendingUpdates) {
+      if (opsInBatch >= _maxConsentRevokeBatchWrites) {
+        await currentBatch.commit();
+        currentBatch = _firestore.batch();
+        opsInBatch = 0;
+      }
+      currentBatch.update(upd.ref, upd.data);
+      opsInBatch += 1;
+    }
+
+    if (opsInBatch > 0) {
+      await currentBatch.commit();
     }
   }
 
@@ -559,7 +730,10 @@ class NotificationsRemoteDataSource {
     // Step 0: Hard SMS / Messaging package block BEFORE reading title/body or touching database!
     if (BankNotificationParser.isBlockedSmsOrMessagingPackage(packageName)) {
       if (notificationId != null && notificationId.isNotEmpty) {
-        await _bridge.acknowledgeQueuedNotification(notificationId);
+        await _bridge.acknowledgeQueuedNotification(
+          notificationId,
+          ownerUid: userId,
+        );
       }
       return const IngestionOutcome(
         kind: IngestionOutcomeKind.blockedConsentDisabled,
@@ -571,7 +745,10 @@ class NotificationsRemoteDataSource {
     // Step 1: Hard OTP / secret filter BEFORE touching any database or log!
     if (OtpRedactor.containsOtpOrSecret('$title $body')) {
       if (notificationId != null && notificationId.isNotEmpty) {
-        await _bridge.acknowledgeQueuedNotification(notificationId);
+        await _bridge.acknowledgeQueuedNotification(
+          notificationId,
+          ownerUid: userId,
+        );
       }
       return const IngestionOutcome(
         kind: IngestionOutcomeKind.blockedOtpOrSecret,
@@ -597,7 +774,10 @@ class NotificationsRemoteDataSource {
         BankNotificationParser.isBlockedSmsOrMessagingPackage(packageName) ||
         !allowedPackagesLower.contains(cleanPkgLower)) {
       if (notificationId != null && notificationId.isNotEmpty) {
-        await _bridge.acknowledgeQueuedNotification(notificationId);
+        await _bridge.acknowledgeQueuedNotification(
+          notificationId,
+          ownerUid: userId,
+        );
       }
       return const IngestionOutcome(
         kind: IngestionOutcomeKind.blockedConsentDisabled,
@@ -618,7 +798,10 @@ class NotificationsRemoteDataSource {
 
     if (parsed.dropReason == BankSignalDropReason.otpOrSecret) {
       if (notificationId != null && notificationId.isNotEmpty) {
-        await _bridge.acknowledgeQueuedNotification(notificationId);
+        await _bridge.acknowledgeQueuedNotification(
+          notificationId,
+          ownerUid: userId,
+        );
       }
       return const IngestionOutcome(
         kind: IngestionOutcomeKind.blockedOtpOrSecret,
@@ -628,7 +811,10 @@ class NotificationsRemoteDataSource {
     final signal = parsed.signal;
     if (signal == null) {
       if (notificationId != null && notificationId.isNotEmpty) {
-        await _bridge.acknowledgeQueuedNotification(notificationId);
+        await _bridge.acknowledgeQueuedNotification(
+          notificationId,
+          ownerUid: userId,
+        );
       }
       return const IngestionOutcome(
         kind: IngestionOutcomeKind.ignoredPackageOrFormat,
@@ -1372,7 +1558,10 @@ class NotificationsRemoteDataSource {
 
     // F10 / BG-01: Explicitly ACK durable Android SQLite queue ONLY AFTER Firestore transaction succeeds!
     if (notificationId != null && notificationId.isNotEmpty) {
-      await _bridge.acknowledgeQueuedNotification(notificationId);
+      await _bridge.acknowledgeQueuedNotification(
+        notificationId,
+        ownerUid: userId,
+      );
     }
 
     if (isDuplicate) {
@@ -2172,12 +2361,15 @@ class NotificationsRemoteDataSource {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
 
-    await _bridge.clearAllQueuedNotifications();
+    await _bridge.clearAllQueuedNotifications(ownerUid: cleanUid);
     await _bridge.syncConsentConfig(
       enabled: false,
       allowedPackages: const [],
       voiceSoundboxEnabled: false,
+      ownerUid: cleanUid,
     );
+    _pendingCloudRevokeUsers.remove(cleanUid);
+    await _vault.deleteSecret(pendingCloudRevokeMarkerKey(cleanUid));
 
     // Cancel ONLY this user's scheduled OS alarms while keeping any other user's alarms intact.
     final userAlarmPrefix = PersonalAlarmStore.osAlarmPrefixForUser(cleanUid);

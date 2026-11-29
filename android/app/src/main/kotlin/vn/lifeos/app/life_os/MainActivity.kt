@@ -216,8 +216,12 @@ class MainActivity : FlutterActivity() {
                     }
                     "updateConfig" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: false
-                        if (enabled) {
-                            LifeOsBridgeSecurity.beginSession(null)
+                        val ownerUid = call.argument<String>("ownerUid")?.trim().orEmpty()
+                        val sessionGeneration = call.argument<Number>("sessionGeneration")?.toLong() ?: 0L
+                        val consentVersion = call.argument<Number>("consentVersion")?.toLong() ?: 0L
+                        val effectiveEnabled = enabled && ownerUid.isNotEmpty()
+                        if (effectiveEnabled) {
+                            LifeOsBridgeSecurity.beginSession(ownerUid)
                         }
                         val soundbox = call.argument<Boolean>("voiceSoundboxEnabled")
                         val packages = call.argument<List<String>>("allowedPackages") ?: emptyList()
@@ -227,9 +231,17 @@ class MainActivity : FlutterActivity() {
                             Context.MODE_PRIVATE
                         )
                         val editor = prefs.edit()
-                            .putBoolean(BankNotificationListenerService.KEY_ENABLED, enabled)
-                            .putStringSet(BankNotificationListenerService.KEY_PACKAGES, sanitizedPackages)
-                        if (soundbox != null) {
+                            .putBoolean(BankNotificationListenerService.KEY_ENABLED, effectiveEnabled)
+                            .putString(BankNotificationListenerService.KEY_OWNER_UID, ownerUid)
+                            .putLong(BankNotificationListenerService.KEY_SESSION_GENERATION, sessionGeneration)
+                            .putLong(BankNotificationListenerService.KEY_CONSENT_VERSION, consentVersion)
+                            .putStringSet(
+                                BankNotificationListenerService.KEY_PACKAGES,
+                                if (effectiveEnabled) sanitizedPackages else emptySet()
+                            )
+                        if (!effectiveEnabled) {
+                            editor.putBoolean(BankNotificationListenerService.KEY_SOUNDBOX_ENABLED, false)
+                        } else if (soundbox != null) {
                             editor.putBoolean(BankNotificationListenerService.KEY_SOUNDBOX_ENABLED, soundbox)
                         }
                         editor.apply()
@@ -243,25 +255,72 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "drainQueuedNotifications" -> {
-                        val list = LifeOsBankSignalQueueDb
-                            .getInstance(applicationContext)
-                            .claimDrainableBatch(200)
+                        val hasExplicitOwner = call.hasArgument("ownerUid")
+                        val argOwnerUid = call.argument<String>("ownerUid")?.trim()?.takeIf { it.isNotEmpty() }
+                        val prefs = applicationContext.getSharedPreferences(
+                            BankNotificationListenerService.PREFS_NAME,
+                            Context.MODE_PRIVATE
+                        )
+                        val prefsOwnerUid = if (prefs.getBoolean(BankNotificationListenerService.KEY_ENABLED, false)) {
+                            prefs.getString(BankNotificationListenerService.KEY_OWNER_UID, null)
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        }
+                        val effectiveOwnerUid = if (hasExplicitOwner) {
+                            argOwnerUid
+                        } else {
+                            LifeOsBridgeSecurity.currentActiveUserId()?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: prefsOwnerUid
+                        }
+                        val db = LifeOsBankSignalQueueDb.getInstance(applicationContext)
+                        val list = if (effectiveOwnerUid != null) {
+                            db.drainQueued(ownerUid = effectiveOwnerUid, limit = 200)
+                        } else {
+                            db.quarantineUnownedLegacyRows()
+                            emptyList()
+                        }
                         result.success(list)
                     }
                     "acknowledgeQueuedNotifications" -> {
                         val keys = (call.argument<List<String>>("keys") ?: emptyList())
                             .mapNotNull { it.trim().takeIf { k -> k.isNotEmpty() && k.length <= 256 } }
                             .take(500)
-                        val acked = LifeOsBankSignalQueueDb
-                            .getInstance(applicationContext)
-                            .acknowledgeKeys(keys)
+                        val hasExplicitOwner = call.hasArgument("ownerUid")
+                        val argOwnerUid = call.argument<String>("ownerUid")?.trim()?.takeIf { it.isNotEmpty() }
+                        val prefs = applicationContext.getSharedPreferences(
+                            BankNotificationListenerService.PREFS_NAME,
+                            Context.MODE_PRIVATE
+                        )
+                        val prefsOwnerUid = prefs.getString(BankNotificationListenerService.KEY_OWNER_UID, null)
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        val effectiveOwnerUid = if (hasExplicitOwner) {
+                            argOwnerUid
+                        } else {
+                            LifeOsBridgeSecurity.currentActiveUserId()?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: prefsOwnerUid
+                        }
+                        val acked = if (effectiveOwnerUid != null) {
+                            LifeOsBankSignalQueueDb
+                                .getInstance(applicationContext)
+                                .ackDelivered(keys, effectiveOwnerUid)
+                        } else {
+                            0
+                        }
                         result.success(acked)
                     }
                     "clearBankSignalQueue" -> {
+                        val ownerUid = call.argument<String>("ownerUid")?.trim()?.takeIf { it.isNotEmpty() }
+                        val clearAllRequested = call.argument<Boolean>("clearAll") ?: (ownerUid == null)
                         LifeOsBridgeSecurity.invalidateSession()
-                        val cleared = LifeOsBankSignalQueueDb
-                            .getInstance(applicationContext)
-                            .clearAll()
+                        val db = LifeOsBankSignalQueueDb.getInstance(applicationContext)
+                        val cleared = if (clearAllRequested || ownerUid == null) {
+                            db.clearAll()
+                        } else {
+                            db.clearAll(ownerUid)
+                        }
                         BankNotificationListenerService.clearListenerPreferences(applicationContext)
                         result.success(cleared)
                     }
