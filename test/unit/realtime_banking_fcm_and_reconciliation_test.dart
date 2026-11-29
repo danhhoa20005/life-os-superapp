@@ -283,6 +283,7 @@ void main() {
               title: '💰 Life OS — Tiền vừa về!',
               body: 'Giao dịch mới đã xác minh',
               openedFromSystemTray: true,
+              targetUid: 'user_a',
             );
 
           final fcmService = FcmBankingMessagingService(
@@ -329,6 +330,7 @@ void main() {
             title: '💰 Life OS — Tiền vừa về!',
             body: '+500.000đ',
             openedFromSystemTray: false,
+            targetUid: 'user_a',
           );
           driver.foregroundCtrl.add(fgPush);
           driver.foregroundCtrl.add(fgPush);
