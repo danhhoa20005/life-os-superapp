@@ -2,7 +2,7 @@
 
 - **Phạm vi đặc tả:** LifeOS Master Upgrade Spec v2 — **`X14.03` [P0]** (Release Artifact Check) & **`X12.05` [P1]** (CI Evidence & Regression Prevention)
 - **Baseline / Branch gốc:** `agy/v3.27.4-security-stabilization` @ `a5f6cfb`
-- **Gói ứng dụng (`pubspec.yaml` & `build.gradle.kts`):** `vn.lifeos.app.life_os` | `version: 3.27.3+48` (`versionName = 3.27.3`, `versionCode = 48`)
+- **Gói ứng dụng (`pubspec.yaml` & `build.gradle.kts`):** `vn.lifeos.app.life_os` | `version: 3.27.4+49` (`versionName = 3.27.4`, `versionCode = 49`)
 - **Công cụ kiểm chứng tự động:** [`scripts/verify_release_artifacts.py`](../../scripts/verify_release_artifacts.py)
 - **Kiểm thử hồi quy tự động:** [`test/unit/v2_w7_release_artifact_and_ci_evidence_test.dart`](../../test/unit/v2_w7_release_artifact_and_ci_evidence_test.dart)
 - **Nguyên tắc trung thực:** Tuyệt đối **không** tạo khóa ký giả, **không** sửa `docs/upgrade_v2/state/owner_approvals.json`, **không** push/tag/publish GitHub Release. Các bản ký phát hành chính thức (`M15.05`, `X12.04`, `X14.05`), kiểm thử Play Console (`X14.04`) và thiết bị vật lý 16 KB (`X11.05`) giữ nguyên trạng thái **`BLOCKED` / `NOT RUN`**.
@@ -37,7 +37,7 @@ Trên worktree nền (`a5f6cfb`), cấu hình nguồn và **merged manifests do 
 |---|---|---|---|
 | **`applicationId` / `package` / `namespace`** | `vn.lifeos.app.life_os` | `vn.lifeos.app.life_os` | `android/app/build.gradle.kts`, `google-services.json`, merged `<manifest package="vn.lifeos.app.life_os">` |
 | **`minSdk` / `targetSdk` / `compileSdk`** | `24` / `36` / `36` | `24` / `36` / `36` | `build.gradle.kts` (`flutter.*`), `FlutterExtension.kt` (`Flutter 3.47.0`), merged `<uses-sdk android:minSdkVersion="24" android:targetSdkVersion="36" />` |
-| **`versionName` & `versionCode`** | `3.27.3` & `48` *(qua `pubspec.yaml` + Flutter CLI)* | `3.27.3` & `48` *(qua `pubspec.yaml` + Flutter CLI)* | `pubspec.yaml` (`version: 3.27.3+48`) $\leftrightarrow$ `build.gradle.kts` (`flutter.versionName` / `flutter.versionCode`) |
+| **`versionName` & `versionCode`** | `3.27.4` & `49` *(qua `pubspec.yaml` + Flutter CLI)* | `3.27.4` & `49` *(qua `pubspec.yaml` + Flutter CLI)* | `pubspec.yaml` (`version: 3.27.4+49`) $\leftrightarrow$ `build.gradle.kts` (`flutter.versionName` / `flutter.versionCode`) |
 | **`BuildConfig.DISTRIBUTION_FLAVOR`** | `"play"` | `"github"` | `android/app/build.gradle.kts` (`productFlavors`) |
 | **`BuildConfig.ENABLE_GITHUB_OTA`** | **`false`** (tắt hoàn toàn tự cập nhật APK) | **`true`** (kèm xác minh SHA-256 + signing lineage) | `android/app/build.gradle.kts`, `LifeOsApkSignatureVerifier.kt` |
 | **`REQUEST_INSTALL_PACKAGES`** | **KHÔNG CÓ** (gỡ chủ động qua `tools:node="remove"`) | **CÓ** (`android/app/src/github/AndroidManifest.xml`) | `play/AndroidManifest.xml` vs `github/AndroidManifest.xml` + merged manifest |

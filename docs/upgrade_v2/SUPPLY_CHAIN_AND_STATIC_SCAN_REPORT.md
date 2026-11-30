@@ -1,10 +1,10 @@
 # LIFE OS — SUPPLY CHAIN, SBOM & STATIC READINESS SCAN REPORT (`X12.02`, `X12.03`)
 
-- **Thời điểm tạo báo cáo:** `2026-11-27T22:19:41+07:00`
-- **Nhánh / HEAD:** `subagent-W6-SupplyChain-CI-Runbook-Eng-developer-d33425f9` @ `ea46c8de14c5fa474d033b93e6721ff84b17ece9`
+- **Thời điểm tạo báo cáo:** `2026-11-30T09:57:54+07:00`
+- **Nhánh / HEAD:** `agy/v3.27.4-security-stabilization` @ `d78d525cd70f9c1f3970c74d5af90144be6e610c`
 - **Script sinh tự động:** `scripts/generate_sbom_and_supply_chain_audit.py`
 - **Tệp SBOM chuẩn CycloneDX 1.5:** [`docs/upgrade_v2/SBOM_CYCLONEDX.json`](./SBOM_CYCLONEDX.json)
-- **Serial Number SBOM:** `urn:uuid:9be0bc88-0cce-5c56-b724-45ba17ebac2a`
+- **Serial Number SBOM:** `urn:uuid:fb8456e9-60ec-504a-b69e-04581c5d020c`
 - **Nguyên tắc trung thực:** Mọi số liệu bên dưới được trích trực tiếp từ `pubspec.lock`, `functions/package-lock.json`, `assets/models/`, lệnh `npm audit --json --omit=dev` và kiểm tra tĩnh tệp cấu hình Android trên worktree hiện tại. Mọi công cụ bên ngoài chưa cài đặt hoặc thiếu artifact build (`MobSF`, `JADX`, `gitleaks`, `osv-scanner`, `semgrep`, `bundletool`, dynamic device scan) được ghi rõ **`NOT RUN`**.
 
 ---
@@ -35,14 +35,13 @@
 ## 2. Kết quả `npm audit --json --omit=dev` & Phân loại Triage (`functions/`)
 
 - **Lệnh thực thi:** `npm --prefix functions audit --json --omit=dev` (exit code `1`)
-- **Tổng hợp lỗ hổng production (`--omit=dev`):** **Critical: `0`**, **High: `0`**, **Moderate: `9`**, **Low: `0`**, **Info: `0`** (Total: **`9`**).
+- **Tổng hợp lỗ hổng production (`--omit=dev`):** **Critical: `0`**, **High: `0`**, **Moderate: `8`**, **Low: `0`**, **Info: `0`** (Total: **`8`**).
 
 | Package | Severity | Direct? | Chuỗi phụ thuộc / Advisory | Exploitability & Triage tại LifeOS | Hướng khắc phục |
 |---|---|---|---|---|---|
 | `@google-cloud/firestore` | `moderate` | `False` | Transitive via: google-gax | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-admin@14.5.1 (major=True)` |
 | `@google-cloud/storage` | `moderate` | `False` | Transitive via: retry-request, teeny-request | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-admin@14.5.1 (major=True)` |
 | `firebase-admin` | `moderate` | `True` | Transitive via: @google-cloud/firestore, @google-cloud/storage | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-admin@14.5.1 (major=True)` |
-| `firebase-functions` | `moderate` | `True` | Transitive via: firebase-admin | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-functions@7.4.0 (major=True)` |
 | `gaxios` | `moderate` | `False` | Transitive via: uuid | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `minor/patch update (constrained by parent firebase-admin@14.5.1)` |
 | `google-gax` | `moderate` | `False` | Transitive via: retry-request, uuid | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-admin@14.5.1 (major=True)` |
 | `retry-request` | `moderate` | `False` | Transitive via: teeny-request | Không khai thác được trực tiếp trong `functions/src/`: mã nguồn chỉ dùng `node:crypto` (`randomUUID`/`randomBytes`/`sha256Hex`), không gọi `uuid` v3/v5/v6 với `buf` tùy chỉnh. | `firebase-admin@14.5.1 (major=True)` |
@@ -55,11 +54,11 @@
 
 ## 3. Kiểm tra Secret Patterns trong Working Tree (`X12.02` / `X02.05`)
 
-- **Số tệp văn bản đã quét:** `802` (theo `git ls-files --cached --others --exclude-standard`).
+- **Số tệp văn bản đã quét:** `835` (theo `git ls-files --cached --others --exclude-standard`).
 - **Phát hiện khóa bí mật cứng (`PEM private key`, `ghp_`, `sk-`, `AKIA`, `xox`, `ya29.`, raw JWT, service account `private_key`):** **`0`**.
 - **Phát hiện `AIza...` ngoài danh sách public Firebase config / test fixture:** **`0`**.
 - **Khóa cấu hình công khai Firebase SDK (INFO, không phải secret server):** `5` dòng trong `lib/firebase_options.dart`, `android/app/google-services.json`, `ios/Runner/GoogleService-Info.plist` (bắt buộc bảo vệ bằng Firestore Security Rules + App Check `X02.04`).
-- **Chuỗi mẫu tổng hợp trong `test/` (INFO):** `13` dòng dùng để kiểm thử bộ lọc `ErrorMapper` / `GeminiPrivacySanitizer`.
+- **Chuỗi mẫu tổng hợp trong `test/` (INFO):** `16` dòng dùng để kiểm thử bộ lọc `ErrorMapper` / `GeminiPrivacySanitizer`.
 - **Gitleaks toàn lịch sử commit Git:** **`NOT RUN (MISSING_TOOL)`** — `gitleaks` chưa được cài trên máy hiện tại.
 
 ---

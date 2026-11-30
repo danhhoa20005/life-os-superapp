@@ -22,11 +22,11 @@ abstract final class AppUpdateCompileTimePolicy {
   );
   static const String compileTimeVersion = String.fromEnvironment(
     'APP_VERSION_NAME',
-    defaultValue: '3.27.3',
+    defaultValue: '3.27.4',
   );
   static const int compileTimeBuildNumber = int.fromEnvironment(
     'APP_BUILD_NUMBER',
-    defaultValue: 48,
+    defaultValue: 49,
   );
 
   static AppDistributionChannel resolveCompileTimeChannel({

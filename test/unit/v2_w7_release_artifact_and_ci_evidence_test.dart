@@ -255,8 +255,8 @@ void main() {
         );
 
         final pubspecMeta = decoded['pubspec'] as Map<String, dynamic>;
-        expect(pubspecMeta['version_name'], equals('3.27.3'));
-        expect(pubspecMeta['version_code'], equals(48));
+        expect(pubspecMeta['version_name'], equals('3.27.4'));
+        expect(pubspecMeta['version_code'], equals(49));
 
         final checks = (decoded['checks'] as List).cast<Map<String, dynamic>>();
         final byId = <String, Map<String, dynamic>>{
