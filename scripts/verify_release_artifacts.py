@@ -1028,8 +1028,11 @@ def inspect_artifact(
         else:
             if f"package: name='{EXPECTED_APP_ID}'" not in out:
                 failures.append(f"aapt2 package name mismatch (expected {EXPECTED_APP_ID})")
-            if f"sdkVersion:'{EXPECTED_MIN_SDK}'" not in out:
-                failures.append(f"aapt2 sdkVersion mismatch (expected {EXPECTED_MIN_SDK})")
+            if (
+                f"sdkVersion:'{EXPECTED_MIN_SDK}'" not in out
+                and f"minSdkVersion:'{EXPECTED_MIN_SDK}'" not in out
+            ):
+                failures.append(f"aapt2 sdkVersion/minSdkVersion mismatch (expected {EXPECTED_MIN_SDK})")
             if f"targetSdkVersion:'{EXPECTED_TARGET_SDK}'" not in out:
                 failures.append(f"aapt2 targetSdkVersion mismatch (expected {EXPECTED_TARGET_SDK})")
             if "-debugsigned" in out:
